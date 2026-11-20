@@ -108,3 +108,4 @@
 }
 .ca-chip-remove:hover { border-color: var(--axis-danger); color: var(--axis-danger); }
 .ca-row-actions { display: flex; gap: var(--axis-space-1); }
+.ca-confirm-list { margin: var(--axis-space-2) 0 var(--axis-space-3); padding-left: 1.2rem; display: grid; gap: var(--axis-space-1); max-height: 320px; overflow: auto; font-size: var(--axis-text-sm); }

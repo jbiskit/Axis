@@ -1906,6 +1906,19 @@ pub async fn fetch_signed_in_user_cmd(state: State<'_, AppState>) -> Result<serd
 }
 
 #[tauri::command]
+pub async fn update_conditional_access_policy_cmd(
+    state: State<'_, AppState>,
+    id: String,
+    policy: serde_json::Value,
+) -> Result<(), String> {
+    ensure_write_allowed(&state).await?;
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::update_conditional_access_policy(&token, &id, policy)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn create_conditional_access_policy_cmd(
     state: State<'_, AppState>,
     policy: serde_json::Value,

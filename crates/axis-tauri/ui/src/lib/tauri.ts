@@ -671,6 +671,11 @@ export async function fetchSignedInUser(): Promise<{ id: string; displayName: st
   return invoke("fetch_signed_in_user_cmd");
 }
 
+/** PATCH /beta/identity/conditionalAccess/policies/{id} with a full policy body. */
+export async function updateConditionalAccessPolicy(id: string, policy: Record<string, unknown>): Promise<void> {
+  return invoke("update_conditional_access_policy_cmd", { id, policy });
+}
+
 /** POST /beta/identity/conditionalAccess/policies; returns the created policy. */
 export async function createConditionalAccessPolicy(policy: Record<string, unknown>): Promise<Record<string, unknown>> {
   return invoke("create_conditional_access_policy_cmd", { policy });

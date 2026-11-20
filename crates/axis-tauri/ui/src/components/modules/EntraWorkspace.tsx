@@ -1016,7 +1016,7 @@ export function EntraWorkspace({ route, signedIn }: { route: { pathname: string;
       resolveNames={resolvePolicyNames}
       headerActions={
         <button type="button" className="axis-btn axis-btn-primary" onClick={() => navigate(NEW_POLICIES_PATH)}>
-          New / import
+          Create / edit
         </button>
       }
       summary={(row, names) => <ReviewSections sections={policySections(row, names)} />}

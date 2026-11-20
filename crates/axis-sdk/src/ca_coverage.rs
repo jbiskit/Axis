@@ -309,6 +309,28 @@ pub async fn search_conditional_access_apps(access_token: &str, query: &str) -> 
 
 /// POST a new Conditional Access policy. Read-only fields from an export are dropped here.
 pub async fn create_conditional_access_policy(access_token: &str, mut policy: Value) -> Result<Value, GraphError> {
+    sanitize_policy(&mut policy)?;
+    GraphClient::new()
+        .post(access_token, "/identity/conditionalAccess/policies", "beta", &policy)
+        .await
+        .map_err(|error| annotate_scope(error, "Policy.ReadWrite.ConditionalAccess"))
+}
+
+/// PATCH an existing Conditional Access policy with a full policy body (same clean-up as create).
+pub async fn update_conditional_access_policy(access_token: &str, id: &str, mut policy: Value) -> Result<(), GraphError> {
+    let id = id.trim();
+    if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-') {
+        return Err(input_error("A policy id must be a GUID."));
+    }
+    sanitize_policy(&mut policy)?;
+    GraphClient::new()
+        .patch_no_content(access_token, &format!("/identity/conditionalAccess/policies/{id}"), "beta", &policy)
+        .await
+        .map_err(|error| annotate_scope(error, "Policy.ReadWrite.ConditionalAccess"))
+}
+
+/// Drop read-only fields an export carries; require a name.
+fn sanitize_policy(policy: &mut Value) -> Result<(), GraphError> {
     let Some(fields) = policy.as_object_mut() else {
         return Err(input_error("A policy must be a JSON object."));
     };
@@ -319,10 +341,7 @@ pub async fn create_conditional_access_policy(access_token: &str, mut policy: Va
         fields.remove(key);
     }
     fields.retain(|key, _| !key.contains("@odata"));
-    GraphClient::new()
-        .post(access_token, "/identity/conditionalAccess/policies", "beta", &policy)
-        .await
-        .map_err(|error| annotate_scope(error, "Policy.ReadWrite.ConditionalAccess"))
+    Ok(())
 }
 
 fn input_error(message: impl Into<String>) -> GraphError {

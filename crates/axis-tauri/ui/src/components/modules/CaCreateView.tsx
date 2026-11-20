@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useInventory } from "../../hooks/useInventory";
 import { navigate } from "../../lib/route";
-import { createConditionalAccessPolicy, fetchSignedInUser, saveTextFile } from "../../lib/tauri";
+import { createConditionalAccessPolicy, fetchSignedInUser, saveTextFile, updateConditionalAccessPolicy } from "../../lib/tauri";
 import { FilePickButton } from "../ui/FilePickButton";
 import { PageHeader, Panel, PanelHead } from "../ui/PageChrome";
 import { SelectCheckbox, useCheckedIds } from "../workbench/PolicyBulkAssign";
@@ -11,7 +11,17 @@ import { asRecord, loaderFor, rowTitle, type ReviewRow } from "./ReviewWorkbench
 import "../../styles/ca-viewer.css";
 
 type Policy = Record<string, unknown>;
-type Draft = { key: string; source: string; policy: Policy; status?: "creating" | "created" | "error"; message?: string; created?: Policy };
+/** `targetId` marks an edit of an existing tenant policy (PATCH); `original` is its body as loaded, for the change list. */
+type Draft = {
+  key: string;
+  source: string;
+  policy: Policy;
+  targetId?: string;
+  original?: Policy;
+  status?: "creating" | "created" | "error";
+  message?: string;
+  created?: Policy;
+};
 type StateMode = "enabledForReportingButNotEnforced" | "disabled" | "source";
 
 const READ_ONLY = ["id", "createdDateTime", "modifiedDateTime", "deletedDateTime", "templateId", "partialEnablementStrategy"];
@@ -73,11 +83,45 @@ function parsePolicies(text: string): Policy[] {
 const STATE_TEXT: Record<string, string> = { enabled: "On", enabledForReportingButNotEnforced: "Report-only", disabled: "Off" };
 let nextKey = 0;
 const draftOf = (source: string, policy: Policy): Draft => ({ key: `draft-${nextKey++}`, source, policy });
+const editDraftOf = (row: ReviewRow): Draft => {
+  const policy = structuredClone(row) as Policy;
+  return { ...draftOf("Existing policy", policy), targetId: String(row.id), original: createBody(policy, "source") };
+};
+/** Body sent for a draft: edits keep their own state, new policies use the "Create as" choice. */
+function bodyFor(draft: Draft, mode: StateMode): Policy {
+  if (!draft.targetId) return createBody(draft.policy, mode);
+  const body = createBody(draft.policy, "source");
+  // createBody drops nulls; an edit must send them so a cleared control or condition is removed, not left as it was.
+  // Only fields that had a value before: Graph's always-null preview fields stay out of the request.
+  const original = draft.original ?? {};
+  for (const key of ["grantControls", "sessionControls"]) if (original[key] && body[key] === undefined) body[key] = null;
+  const before = asRecord(original.conditions);
+  const sent = asRecord(body.conditions);
+  for (const key of Object.keys(before)) if (sent[key] === undefined) sent[key] = null;
+  return body;
+}
+const SECTION_LABEL: Record<string, string> = {
+  displayName: "name",
+  state: "state",
+  conditions: "conditions",
+  grantControls: "grant controls",
+  sessionControls: "session controls",
+};
+/** Top-level sections an edit changes, e.g. ["state Report-only → On", "conditions"]. */
+function changesOf(draft: Draft): string[] {
+  if (!draft.original) return [];
+  const body = createBody(draft.policy, "source");
+  return Object.keys(SECTION_LABEL)
+    .filter((key) => JSON.stringify(body[key] ?? null) !== JSON.stringify(draft.original?.[key] ?? null))
+    .map((key) =>
+      key === "state" ? `state ${STATE_TEXT[String(draft.original?.state)] ?? "?"} → ${STATE_TEXT[String(body.state)] ?? "?"}` : SECTION_LABEL[key],
+    );
+}
 
 export function CaCreateView({ signedIn }: { signedIn: boolean }) {
   const policies = useInventory(loaderFor("conditionalAccessPolicy"), signedIn, signedIn);
   const templates = useInventory(loaderFor("caTemplate"), signedIn, signedIn);
-  const [tab, setTab] = useState<"import" | "template" | "builder">("builder");
+  const [tab, setTab] = useState<"existing" | "import" | "template" | "builder">("builder");
   const [builder, setBuilder] = useState<{ key: string | null; policy: Policy }>(() => ({ key: null, policy: structuredClone(BLANK) }));
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [mode, setMode] = useState<StateMode>("enabledForReportingButNotEnforced");
@@ -92,6 +136,8 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
       .catch(() => undefined);
   }, []);
   const [error, setError] = useState<string | null>(null);
+  const [existingQuery, setExistingQuery] = useState("");
+  const [confirm, setConfirm] = useState<Draft[] | null>(null);
 
   const existingNames = useMemo(() => new Set(policies.items.map((row) => rowTitle(row).trim().toLowerCase())), [policies.items]);
   const templateRows = useMemo(() => {
@@ -102,6 +148,35 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }, [templates.items, templateQuery]);
   const templateSelection = useCheckedIds(templateRows.map((row) => String(row.id)));
+  const existingRows = useMemo(() => {
+    const needle = existingQuery.trim().toLowerCase();
+    return policies.items
+      .filter((row) => typeof row.id === "string")
+      .filter((row) => !needle || rowTitle(row).toLowerCase().includes(needle))
+      .sort((a, b) => rowTitle(a).localeCompare(rowTitle(b)));
+  }, [policies.items, existingQuery]);
+  const existingSelection = useCheckedIds(existingRows.map((row) => String(row.id)));
+  const pickedExisting = existingRows.filter((row) => existingSelection.checkedIds.has(String(row.id)));
+  /** Existing policies as edit drafts. A policy already being edited isn't added twice; `state` also updates those. */
+  const editExisting = (rows: ReviewRow[], state?: string) => {
+    const ids = new Set(rows.map((row) => String(row.id)));
+    const open = drafts.filter((draft) => draft.targetId && draft.status !== "created");
+    const openIds = new Set(open.map((draft) => draft.targetId));
+    const next = rows
+      .filter((row) => !openIds.has(String(row.id)))
+      .map((row) => {
+        const draft = editDraftOf(row);
+        if (state) draft.policy.state = state;
+        return draft;
+      });
+    if (state) {
+      setDrafts((current) =>
+        current.map((draft) => (draft.targetId && ids.has(draft.targetId) && draft.status !== "created" ? { ...draft, policy: { ...draft.policy, state } } : draft)),
+      );
+    }
+    add(next);
+    return [...open.filter((draft) => ids.has(String(draft.targetId))), ...next];
+  };
   const draftSelection = useCheckedIds(drafts.map((draft) => draft.key));
   const selectedDrafts = drafts.filter((draft) => draftSelection.checkedIds.has(draft.key));
 
@@ -145,7 +220,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
     );
   };
 
-  /** Creates each draft in turn; true when all of them were created. */
+  /** Creates or updates each draft in turn; true when all of them were saved. */
   const createDrafts = async (list: Draft[]) => {
     setBusy(true);
     let ok = true;
@@ -153,8 +228,13 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
     for (const draft of list.filter((item) => item.status !== "created")) {
       update(draft.key, { status: "creating", message: undefined });
       try {
-        const created = await createConditionalAccessPolicy(createBody(draft.policy, mode));
-        update(draft.key, { status: "created", created, message: undefined });
+        if (draft.targetId) {
+          await updateConditionalAccessPolicy(draft.targetId, bodyFor(draft, mode));
+          update(draft.key, { status: "created", created: { ...draft.policy, id: draft.targetId }, message: undefined });
+        } else {
+          const created = await createConditionalAccessPolicy(bodyFor(draft, mode));
+          update(draft.key, { status: "created", created, message: undefined });
+        }
       } catch (reason) {
         ok = false;
         update(draft.key, { status: "error", message: String(reason) });
@@ -164,21 +244,44 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
     policies.reload();
     return ok;
   };
-  const createSelected = () => createDrafts(selectedDrafts);
+  const finish = async (list: Draft[]) => {
+    const ok = await createDrafts(list);
+    if (ok && builder.key && list.some((draft) => draft.key === builder.key)) setBuilder({ key: null, policy: structuredClone(BLANK) });
+    return ok;
+  };
+  /** Edits overwrite live policies, so they go through a review first; new drafts save straight away. */
+  const save = async (list: Draft[]) => {
+    const pending = list.filter((item) => item.status !== "created");
+    if (pending.some((draft) => draft.targetId)) {
+      setConfirm(pending);
+      return false;
+    }
+    return finish(pending);
+  };
+  const createSelected = () => save(selectedDrafts);
   /** Builder "Create": the policy lands in the drafts list and is created straight away; on failure it stays open to fix. */
   const createFromBuilder = async () => {
-    const draft: Draft = builder.key ? { key: builder.key, source: "Builder", policy: builder.policy } : draftOf("Builder", builder.policy);
-    if (builder.key) update(draft.key, { policy: builder.policy });
+    const known = drafts.find((item) => item.key === builder.key);
+    const draft: Draft = known ? { ...known, policy: builder.policy, status: undefined } : draftOf("Builder", builder.policy);
+    if (known) update(draft.key, { policy: builder.policy });
     else add([draft]);
     setBuilder({ key: draft.key, policy: builder.policy });
-    if (await createDrafts([draft])) setBuilder({ key: null, policy: structuredClone(BLANK) });
+    await save([draft]);
   };
   const builderDraft = drafts.find((draft) => draft.key === builder.key);
 
   const warnings = (draft: Draft) => {
-    const body = createBody(draft.policy, mode);
+    const body = bodyFor(draft, mode);
     const notes: string[] = [];
-    if (existingNames.has(String(body.displayName ?? "").trim().toLowerCase())) notes.push("A policy with this name already exists");
+    const name = String(body.displayName ?? "").trim().toLowerCase();
+    const renamed = Boolean(draft.targetId) && name !== String(draft.original?.displayName ?? "").trim().toLowerCase();
+    if ((!draft.targetId || renamed) && existingNames.has(name)) notes.push("A policy with this name already exists");
+    if (draft.targetId) {
+      const changes = changesOf(draft);
+      notes.unshift(changes.length ? `Changes: ${changes.join(", ")}` : "No changes yet");
+      if (body.state === "enabled" && draft.original?.state !== "enabled") notes.push("Will be enforced (On) as soon as it's saved");
+      return notes;
+    }
     if (body.state === "enabled") notes.push("Will be enforced (On) as soon as it's created");
     const ids = new Set(JSON.stringify(body.conditions ?? {}).match(GUID) ?? []);
     if (ids.size) notes.push(`References ${ids.size} object id${ids.size === 1 ? "" : "s"} that must exist in this tenant`);
@@ -189,8 +292,8 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
     <div className="ca-viewer">
       <PageHeader
         eyebrow="Entra · Conditional Access"
-        title="New Conditional Access policies"
-        description="Build a policy with the form, import policies from JSON, or start from Microsoft's templates. Review the drafts, then create them in bulk."
+        title="Create and edit Conditional Access policies"
+        description="Edit existing policies, build one with the form, import JSON, or start from Microsoft's templates. Review the drafts, then save them in bulk."
         onRefresh={() => {
           policies.reload();
           templates.reload();
@@ -200,10 +303,11 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
       />
 
       <Panel padded>
-        <PanelHead title="Add drafts" hint="Nothing is written to the tenant until you create the drafts below." />
+        <PanelHead title="Add drafts" hint="Nothing is written to the tenant until you save the drafts below." />
         <div className="tab-row">
           {(
             [
+              ["existing", "Edit existing"],
               ["import", "Import JSON"],
               ["template", "From template"],
               ["builder", "Builder"],
@@ -215,7 +319,86 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
           ))}
         </div>
 
-        {tab === "import" ? (
+        {tab === "existing" ? (
+          <>
+            <div className="ca-form-actions">
+              <input className="axis-input" value={existingQuery} placeholder="Filter policies" onChange={(event) => setExistingQuery(event.target.value)} />
+              <button type="button" className="axis-btn" disabled={!pickedExisting.length} onClick={() => editExisting(pickedExisting)}>
+                Edit selected ({pickedExisting.length})
+              </button>
+              <select
+                className="axis-input"
+                style={{ flex: "0 0 auto", minWidth: 0 }}
+                value=""
+                disabled={!pickedExisting.length}
+                onChange={(event) => {
+                  if (event.target.value) editExisting(pickedExisting, event.target.value);
+                }}
+              >
+                <option value="">Set state of selected…</option>
+                <option value="enabled">On</option>
+                <option value="enabledForReportingButNotEnforced">Report-only</option>
+                <option value="disabled">Off</option>
+              </select>
+            </div>
+            <div className="axis-table-wrap ca-signins">
+              <table className="axis-table">
+                <thead>
+                  <tr>
+                    <th className="axis-table-check">
+                      <SelectCheckbox
+                        checked={existingSelection.allSelected}
+                        indeterminate={existingSelection.checkedIds.size > 0 && !existingSelection.allSelected}
+                        disabled={!existingRows.length}
+                        label="Select all policies"
+                        onChange={existingSelection.toggleAll}
+                      />
+                    </th>
+                    <th>Policy</th>
+                    <th>State</th>
+                    <th>Modified</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {existingRows.map((row) => {
+                    const id = String(row.id);
+                    return (
+                      <tr key={id} className="row-link" onClick={() => existingSelection.toggle(id)}>
+                        <td className="axis-table-check" onClick={(event) => event.stopPropagation()}>
+                          <SelectCheckbox checked={existingSelection.checkedIds.has(id)} label={`Select ${rowTitle(row)}`} onChange={() => existingSelection.toggle(id)} />
+                        </td>
+                        <td>{rowTitle(row)}</td>
+                        <td className="muted">{STATE_TEXT[String(row.state)] ?? String(row.state ?? "")}</td>
+                        <td className="muted">{String(row.modifiedDateTime ?? row.createdDateTime ?? "").slice(0, 10)}</td>
+                        <td onClick={(event) => event.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="axis-btn"
+                            onClick={() => {
+                              const [draft] = editExisting([row]);
+                              if (draft) setBuilder({ key: draft.key, policy: draft.policy });
+                              setTab("builder");
+                            }}
+                          >
+                            Edit in builder
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!existingRows.length ? (
+                    <tr>
+                      <td colSpan={5} className="muted">
+                        {policies.loading ? "Loading policies…" : "No policies."}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : tab === "import" ? (
           <div className="ca-import">
             <p className="muted">
               Accepts one policy, an array of policies, or a Graph list response: Axis exports, Entra portal downloads, or <code>GET /identity/conditionalAccess/policies</code>.
@@ -291,6 +474,11 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
           </>
         ) : (
           <>
+            {builderDraft?.targetId ? (
+              <div className="axis-alert">
+                Editing the existing policy “{String(builderDraft.original?.displayName ?? "")}”. Saving overwrites it in the tenant.
+              </div>
+            ) : null}
             <CaPolicyBuilder policy={builder.policy} onChange={(policy) => setBuilder({ ...builder, policy })} />
             <div className="ca-form-actions">
               <span className="ca-spacer" />
@@ -316,7 +504,11 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
                 {builder.key ? "Save to draft" : "Add to drafts"}
               </button>
               <button type="button" className="axis-btn axis-btn-primary" disabled={busy} onClick={() => void createFromBuilder()}>
-                {busy ? "Creating…" : `Create as ${mode === "source" ? STATE_TEXT[String(builder.policy.state)] ?? "set in policy" : STATE_TEXT[mode]}`}
+                {busy
+                  ? "Saving…"
+                  : builderDraft?.targetId
+                    ? "Update policy…"
+                    : `Create as ${mode === "source" ? STATE_TEXT[String(builder.policy.state)] ?? "set in policy" : STATE_TEXT[mode]}`}
               </button>
             </div>
             {builderDraft?.status === "error" ? <div className="axis-alert axis-alert-danger ca-error">{builderDraft.message}</div> : null}
@@ -326,7 +518,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
       </Panel>
 
       <Panel padded>
-        <PanelHead title={`Drafts (${drafts.length})`} hint="Every draft is created with the state you pick here. Report-only logs what it would do without enforcing it." />
+        <PanelHead title={`Drafts (${drafts.length})`} hint="New drafts are created with the state you pick here; edits keep the state set on their row. Report-only logs what a policy would do without enforcing it." />
         <div className="ca-form-actions">
           <label className="ca-toggle">
             Create as
@@ -344,7 +536,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
             onClick={() =>
               void saveTextFile({
                 contents: JSON.stringify(
-                  selectedDrafts.map((draft) => createBody(draft.policy, mode)),
+                  selectedDrafts.map((draft) => bodyFor(draft, mode)),
                   null,
                   2,
                 ),
@@ -364,7 +556,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
             Remove ({selectedDrafts.length})
           </button>
           <button type="button" className="axis-btn axis-btn-primary" disabled={selectedDrafts.length === 0 || busy} onClick={() => void createSelected()}>
-            {busy ? "Creating…" : `Create selected (${selectedDrafts.length})`}
+            {busy ? "Saving…" : `Save selected (${selectedDrafts.length})`}
           </button>
         </div>
 
@@ -391,7 +583,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
             </thead>
             <tbody>
               {drafts.map((draft) => {
-                const body = createBody(draft.policy, mode);
+                const body = bodyFor(draft, mode);
                 const open = editing?.key === draft.key;
                 return [
                   <tr key={draft.key}>
@@ -407,7 +599,22 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
                       />
                     </td>
                     <td className="muted">{draft.source}</td>
-                    <td>{STATE_TEXT[String(body.state)] ?? String(body.state ?? "—")}</td>
+                    <td>
+                      {draft.targetId ? (
+                        <select
+                          className="axis-input"
+                          value={String(draft.policy.state ?? "")}
+                          disabled={draft.status === "created"}
+                          onChange={(event) => update(draft.key, { policy: { ...draft.policy, state: event.target.value } })}
+                        >
+                          <option value="enabled">On</option>
+                          <option value="enabledForReportingButNotEnforced">Report-only</option>
+                          <option value="disabled">Off</option>
+                        </select>
+                      ) : (
+                        STATE_TEXT[String(body.state)] ?? String(body.state ?? "—")
+                      )}
+                    </td>
                     <td className="ca-reason">
                       {warnings(draft).map((note) => (
                         <div key={note} className="ca-warn">
@@ -418,10 +625,10 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
                     <td>
                       {draft.status === "created" && draft.created ? (
                         <button type="button" className="axis-link" onClick={() => navigate(policyLink(draft.created as ReviewRow).href)}>
-                          Created · open
+                          {draft.targetId ? "Updated" : "Created"} · open
                         </button>
                       ) : draft.status === "creating" ? (
-                        <span className="muted">Creating…</span>
+                        <span className="muted">Saving…</span>
                       ) : draft.status === "error" ? (
                         <span className="ca-error">{draft.message}</span>
                       ) : null}
@@ -475,7 +682,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
               {drafts.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="muted">
-                    No drafts yet. Build a policy, import JSON, or pick templates above.
+                    No drafts yet. Edit existing policies, build one, import JSON, or pick templates above.
                   </td>
                 </tr>
               ) : null}
@@ -484,6 +691,49 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
         </div>
         {policies.error ? <div className="axis-alert axis-alert-danger">{policies.error}</div> : null}
       </Panel>
+
+      {confirm ? (
+        <div className="axis-modal-backdrop">
+          <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="ca-confirm-title">
+            <h2 id="ca-confirm-title">
+              Save {confirm.length} polic{confirm.length === 1 ? "y" : "ies"}?
+            </h2>
+            <p className="muted">Edits overwrite the existing policies in the tenant. Each write is logged under Write activity.</p>
+            <ul className="ca-confirm-list">
+              {confirm.map((draft) => {
+                const body = bodyFor(draft, mode);
+                const changes = changesOf(draft);
+                return (
+                  <li key={draft.key}>
+                    <strong>{String(body.displayName ?? "")}</strong>{" "}
+                    <span className="muted">
+                      {draft.targetId ? (changes.length ? `update: ${changes.join(", ")}` : "update: no changes") : `new, ${STATE_TEXT[String(body.state)] ?? ""}`}
+                    </span>
+                    {body.state === "enabled" && draft.original?.state !== "enabled" ? <span className="ca-warn"> · will be enforced</span> : null}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="axis-modal-actions">
+              <button type="button" className="axis-btn" disabled={busy} onClick={() => setConfirm(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="axis-btn axis-btn-primary"
+                disabled={busy}
+                onClick={() => {
+                  const list = confirm;
+                  setConfirm(null);
+                  void finish(list);
+                }}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
