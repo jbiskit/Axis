@@ -62,16 +62,24 @@ pub fn is_compliance_review_kind(kind: &str) -> bool {
     kind.starts_with("purview:")
 }
 
-/// Security & Compliance redirects to its regional host on :446, which times out from
-/// client networks; the same host answers on 443.
-fn without_port_446(location: &str) -> String {
-    match reqwest::Url::parse(location) {
-        Ok(mut parsed) if parsed.port() == Some(446) => {
-            let _ = parsed.set_port(None);
-            parsed.to_string()
-        }
-        _ => location.to_string(),
+/// Security & Compliance redirects to `{region}.admin.protection.outlook.com:446`. Port 446 times out
+/// from client networks, and that host answers 403 even for a Global Administrator. Microsoft's
+/// module sends the call to `{region}.ps.compliance.protection.outlook.com` instead; so does Axis.
+fn regional_url(location: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(location) else {
+        return location.to_string();
+    };
+    let region = parsed
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .and_then(|host| host.strip_suffix(".admin.protection.outlook.com").map(str::to_string));
+    if let Some(region) = region {
+        let _ = parsed.set_host(Some(&format!("{region}.ps.compliance.protection.outlook.com")));
     }
+    if parsed.port() == Some(446) {
+        let _ = parsed.set_port(None);
+    }
+    parsed.to_string()
 }
 
 /// reqwest's top-level message ("error sending request") hides the cause; include every source.
@@ -165,7 +173,7 @@ async fn invoke_get(
                     format!("{cmdlet}: redirect not followed [POST {url}; hops: {}]", hops.join(", ")),
                 ));
             }
-            url = without_port_446(&location);
+            url = regional_url(&location);
             continue;
         }
         let challenge = response
