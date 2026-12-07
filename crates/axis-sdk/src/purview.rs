@@ -30,8 +30,8 @@ fn entry(kind: &str) -> &'static Value {
 
 fn get_call(kind: &str) -> Option<(&'static str, Value)> {
     Some(match kind {
-        // Extended properties give the address behind each location's display name (`with_addresses`).
-        "purview:dlp" => ("Get-DlpCompliancePolicy", json!({ "IncludeExtendedProperties": true })),
+        // shortcut: lists read locations as display names (extended properties made the list slow); the inspector reads addresses.
+        "purview:dlp" => ("Get-DlpCompliancePolicy", json!({})),
         // Detailed label actions are the parameter-shaped properties the editor reads (EncryptionEnabled, ApplyContentMarking…).
         "purview:label" => ("Get-Label", json!({ "IncludeDetailedLabelActions": true })),
         "purview:labelPolicy" => ("Get-LabelPolicy", json!({})),
@@ -49,15 +49,19 @@ fn listed(row: &Value) -> bool {
 
 pub(crate) async fn fetch_rows(access_token: &str, tenant_id: &str, kind: &str) -> Result<Vec<Value>, GraphError> {
     let (cmdlet, parameters) = get_call(kind).ok_or_else(|| request_error(400, format!("Unknown review kind: {kind}")))?;
-    let rows = invoke_get(COMPLIANCE_API_BASE, access_token, tenant_id, cmdlet, parameters).await?;
+    let list = invoke_get(COMPLIANCE_API_BASE, access_token, tenant_id, cmdlet, parameters);
+    // DLP rules are read alongside their policies rather than after them.
+    let (rows, rules) = if kind == "purview:dlp" {
+        let rules = invoke_get(COMPLIANCE_API_BASE, access_token, tenant_id, "Get-DlpComplianceRule", json!({}));
+        let (rows, rules) = futures::future::try_join(list, rules).await?;
+        (rows, Some(rules))
+    } else {
+        (list.await?, None)
+    };
     let params = &entry(kind)["params"];
     let mut rows: Vec<Value> = rows.into_iter().map(|row| normalize(kind, params, row)).filter(listed).collect();
     match kind {
-        "purview:dlp" => {
-            let rules = invoke_get(COMPLIANCE_API_BASE, access_token, tenant_id, "Get-DlpComplianceRule", json!({})).await?;
-            rows.iter_mut().for_each(with_addresses);
-            join_rules(&mut rows, rules);
-        }
+        "purview:dlp" => join_rules(&mut rows, rules.unwrap_or_default()),
         "purview:label" => with_parent_names(&mut rows),
         _ => {}
     }
