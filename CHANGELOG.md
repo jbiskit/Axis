@@ -4,6 +4,10 @@ Notable user-facing changes to Axis are recorded here.
 
 ## [Unreleased]
 
+Add release notes here before preparing the next version.
+
+## [0.1.12] - 2026-12-07
+
 ### Added
 
 - **Get Started > Remote Help** sets up Remote Help in one run. It turns Remote Help on for the tenant, and sets whether unenrolled devices are allowed and whether chat is turned off. It adds the Remote Help app for Windows from the Enterprise App Catalog, with the catalog's own install commands and detection rule. If the tenant already has the app, it isn't added again. A new app can be assigned as required to a group. Helpers can be given an existing Remote Help role, such as Help Desk Operator, or a new custom role with the Remote Help permissions. Before anything is written, a review lists each Graph call and its body. If a call fails, the review stays open with Graph's error, and **Retry** continues from that call. The page warns when no subscription in the tenant has the Remote Help service plan.
@@ -29,7 +33,6 @@ Notable user-facing changes to Axis are recorded here.
 - Defender for Office and Purview changes are listed in Write activity by cmdlet. They can't be undone from Axis.
 - Retention policies and retention label policies aren't written from Axis. Microsoft now requires a search-only PowerShell session for them, which only its own PowerShell module can open.
 - Applying a kit or pack changes, restoring a snapshot and Undo are blocked in Read-only mode.
-
 ## [0.1.11] - 2026-11-20
 
 ### Added
