@@ -57,6 +57,9 @@ function TrashIcon() {
   );
 }
 
+const deletedFrom = (kind: string) =>
+  kind.startsWith("mdo:") ? "Exchange Online" : kind.startsWith("purview:") ? "Microsoft Purview" : "Microsoft Intune";
+
 export function ObjectDeleteButton({
   target,
   onDeleted,
@@ -561,7 +564,7 @@ function DeleteObjectDialog({
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <p>
-          This permanently deletes the object from Microsoft Intune. This action cannot be undone.
+          This permanently deletes the object from {deletedFrom(target.kind)}. This action cannot be undone.
         </p>
         <AppDeleteImpact targets={[target]} onReady={setLinksReady} />
         <div className="object-action-footer">
@@ -970,8 +973,8 @@ export function BulkDeleteAction({
             </div>
             {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
             <p>
-              These objects will be permanently deleted from Microsoft Intune. This action cannot
-              be undone.
+              These objects will be permanently deleted from{" "}
+              {deletedFrom(deletableTargets[0]?.kind ?? "")}. This action cannot be undone.
             </p>
             <AppDeleteImpact targets={deletableTargets} onReady={setLinksReady} />
             {deleting ? (

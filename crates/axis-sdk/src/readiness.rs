@@ -49,6 +49,8 @@ pub struct ReadinessUserHit {
     pub id: String,
     pub display_name: String,
     pub user_principal_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,7 +154,7 @@ pub async fn search_readiness_users(
         "\"displayName:{q}\" OR \"userPrincipalName:{q}\" OR \"mail:{q}\""
     );
     let path = format!(
-        "/users?$search={}&$select=id,displayName,userPrincipalName&$top=15&$count=true",
+        "/users?$search={}&$select=id,displayName,userPrincipalName,mail&$top=15&$count=true",
         urlencoding::encode(&search)
     );
     let page: GraphCollection<Value> = GraphClient::new()
@@ -165,6 +167,7 @@ pub async fn search_readiness_users(
             id,
             display_name: text(&row, "displayName").unwrap_or_else(|| "Untitled".into()),
             user_principal_name: text(&row, "userPrincipalName").unwrap_or_default(),
+            mail: text(&row, "mail"),
         });
     }
     Ok(users)
@@ -1286,6 +1289,16 @@ async fn load_verified_domains(access_token: &str) -> Result<Vec<VerifiedDomain>
     domains.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     domains.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
     Ok(domains)
+}
+
+/// The tenant's verified domain names, sorted. Defender for Office rules scope to these.
+pub async fn fetch_verified_domains(
+    access_token: &str,
+) -> Result<crate::inventory::InventoryList<String>, GraphError> {
+    let domains = load_verified_domains(access_token).await?;
+    Ok(crate::inventory::InventoryList::from_items(
+        domains.into_iter().map(|domain| domain.name).collect(),
+    ))
 }
 
 async fn verify_cname(access_token: &str, domain: &str) -> Result<bool, GraphError> {

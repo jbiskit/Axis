@@ -352,8 +352,13 @@ const PURVIEW_NAV: NavItem[] = [
     section: "Purview",
     children: [
       { href: "/purview/overview", label: "Overview", icon: "overview", section: "Overview" },
+      { href: "/purview/dlp/policies", label: "DLP policies", icon: "policies", section: "Data loss prevention" },
       { href: "/purview/information-protection/sensitivity-labels", label: "Sensitivity labels", icon: "policies", section: "Information Protection" },
+      { href: "/purview/information-protection/label-policies", label: "Label policies", icon: "policies", section: "Information Protection" },
       { href: "/purview/data-lifecycle/retention-labels", label: "Retention labels", icon: "policies", section: "Data lifecycle" },
+      { href: "/purview/data-lifecycle/adaptive-scopes", label: "Adaptive scopes", icon: "policies", section: "Data lifecycle" },
+      { href: "/purview/insider-risk/policies", label: "Insider risk policies", icon: "policies", section: "Insider risk management" },
+      { href: "/purview/dspm/collection-policies", label: "Collection policies", icon: "policies", section: "DSPM" },
     ],
   },
 ];

@@ -1,3 +1,4 @@
+import { MDO_DELETE_KINDS, PURVIEW_KINDS } from "./defender/mdoCatalog";
 export function canDuplicateGraphKind(kind: string): boolean {
   if (kind === "mobileApp" || kind === "autopilotDevice") return false;
   if (kind.startsWith("script:") || kind.startsWith("windowsUpdate:")) return true;
@@ -33,6 +34,8 @@ export function canEditScopeTags(kind: string): boolean {
 
 export function canDeleteGraphKind(kind: string): boolean {
   return (
+    MDO_DELETE_KINDS.has(kind) ||
+    PURVIEW_KINDS.has(kind) ||
     kind.startsWith("script:") ||
     kind.startsWith("windowsUpdate:") ||
     kind === "configurationPolicy" ||

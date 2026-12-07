@@ -28,11 +28,13 @@ use crate::settings_catalog::{
     create_policy_with_settings, create_policy_with_template, replace_catalog_policy_settings,
     SettingsCatalogPlatform,
 };
+use crate::exchange_write::AdminTokens;
 use crate::GraphError;
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -197,6 +199,15 @@ enum RestorePayload {
         rel_paths: Vec<String>,
         assignments: Option<Vec<Value>>,
     },
+    /// Defender for Office or Purview pack JSON (`axisExport` kind `mdo:*` or `purview:*` + `object`),
+    /// written through Exchange Online or Security & Compliance PowerShell.
+    Defender {
+        kind: String,
+        name: String,
+        object: Value,
+        source_id: Option<String>,
+        rel_paths: Vec<String>,
+    },
 }
 
 const NAMED_STRIP_KEYS: &[&str] = &[
@@ -237,6 +248,9 @@ impl RestorePayload {
                 display_name,
                 ..
             } => identity_key("endpointSecurityIntent", source_id.as_deref(), display_name),
+            Self::Defender {
+                kind, source_id, name, ..
+            } => identity_key(kind, source_id.as_deref(), name),
         }
     }
 
@@ -246,12 +260,13 @@ impl RestorePayload {
             Self::Script { kind, .. } => kind.as_str(),
             Self::Named { axis_kind, .. } => axis_kind.as_str(),
             Self::EndpointSecurity { .. } => "endpointSecurityIntent",
+            Self::Defender { kind, .. } => kind.as_str(),
         }
     }
 
     fn display_name(&self) -> &str {
         match self {
-            Self::Catalog { name, .. } => name.as_str(),
+            Self::Catalog { name, .. } | Self::Defender { name, .. } => name.as_str(),
             Self::Script { display_name, .. }
             | Self::Named { display_name, .. }
             | Self::EndpointSecurity { display_name, .. } => display_name.as_str(),
@@ -264,6 +279,7 @@ impl RestorePayload {
             | Self::Script { assignments, .. }
             | Self::Named { assignments, .. }
             | Self::EndpointSecurity { assignments, .. } => assignments.as_deref(),
+            Self::Defender { .. } => None,
         }
     }
 
@@ -273,6 +289,7 @@ impl RestorePayload {
             Self::Script { kind, .. } => kind.as_str(),
             Self::Named { graph_kind, .. } => graph_kind.as_str(),
             Self::EndpointSecurity { .. } => "endpointSecurityIntent",
+            Self::Defender { kind, .. } => kind.as_str(),
         }
     }
 
@@ -288,7 +305,8 @@ impl RestorePayload {
             Self::Catalog { source_id, .. }
             | Self::Script { source_id, .. }
             | Self::Named { source_id, .. }
-            | Self::EndpointSecurity { source_id, .. } => source_id.as_deref(),
+            | Self::EndpointSecurity { source_id, .. }
+            | Self::Defender { source_id, .. } => source_id.as_deref(),
         }
     }
 
@@ -297,7 +315,8 @@ impl RestorePayload {
             Self::Catalog { rel_paths, .. }
             | Self::Script { rel_paths, .. }
             | Self::Named { rel_paths, .. }
-            | Self::EndpointSecurity { rel_paths, .. } => rel_paths,
+            | Self::EndpointSecurity { rel_paths, .. }
+            | Self::Defender { rel_paths, .. } => rel_paths,
         }
     }
 
@@ -346,6 +365,7 @@ impl RestorePayload {
                     *d = Some(desc);
                 }
             }
+            Self::Defender { .. } => {}
         }
         self
     }
@@ -384,6 +404,8 @@ fn is_restorable_kind(kind: &str) -> bool {
     ) || kind.starts_with("enrollment-")
         || kind.starts_with("windowsUpdate:")
         || kind.starts_with("script:")
+        || kind.starts_with("mdo:")
+        || kind.starts_with("purview:")
 }
 
 pub fn list_restore_candidates(pack_root: &Path) -> Result<Vec<RestoreCandidate>, PackRestoreError> {
@@ -411,6 +433,7 @@ pub fn list_restore_candidates(pack_root: &Path) -> Result<Vec<RestoreCandidate>
 
 pub async fn plan_restore(
     access_token: &str,
+    admin: &AdminTokens,
     pack_root: &Path,
     snapshot_id: &str,
     mode: RestoreMode,
@@ -419,12 +442,12 @@ pub async fn plan_restore(
     let payloads = load_restore_payloads(pack_root)?;
     let selected: std::collections::HashSet<&str> =
         selected_keys.iter().map(String::as_str).collect();
-    let live = load_live_index(access_token).await?;
     let mut warnings = Vec::new();
     let targets: Vec<_> = payloads
         .into_iter()
         .filter(|payload| selected.is_empty() || selected.contains(payload.key().as_str()))
         .collect();
+    let live = load_live_index(access_token, admin, &targets).await?;
     let items = plan_items(access_token, &targets, mode, &live, &mut warnings).await;
 
     Ok(RestorePlan {
@@ -437,6 +460,7 @@ pub async fn plan_restore(
 
 pub async fn apply_restore(
     access_token: &str,
+    admin: &AdminTokens,
     pack_root: &Path,
     snapshot_id: &str,
     mode: RestoreMode,
@@ -447,7 +471,6 @@ pub async fn apply_restore(
     let payloads = load_restore_payloads(pack_root)?;
     let selected: std::collections::HashSet<&str> =
         selected_keys.iter().map(String::as_str).collect();
-    let live = load_live_index(access_token).await?;
     let mut warnings = Vec::new();
     let mut items = Vec::new();
     let mut added = 0u32;
@@ -456,10 +479,12 @@ pub async fn apply_restore(
     let mut failed = 0u32;
     let mut missing_assignment_records = 0u32;
 
-    let targets: Vec<_> = payloads
+    let mut targets: Vec<_> = payloads
         .into_iter()
         .filter(|payload| selected.is_empty() || selected.contains(payload.key().as_str()))
         .collect();
+    dependency_order(&mut targets);
+    let live = load_live_index(access_token, admin, &targets).await?;
     let total = targets.len();
 
     for (index, payload) in targets.into_iter().enumerate() {
@@ -485,7 +510,7 @@ pub async fn apply_restore(
         ));
 
         match planned.status {
-            RestoreItemStatus::WillAdd => match apply_add(access_token, &payload).await {
+            RestoreItemStatus::WillAdd => match apply_add(access_token, &payload, live.exchange.as_deref()).await {
                 Ok(live_id) => {
                     added += 1;
                         let note = assignment_restore_suffix(
@@ -525,7 +550,7 @@ pub async fn apply_restore(
                     });
                     continue;
                 };
-                match apply_update(access_token, &payload, &live_id).await {
+                match apply_update(access_token, &payload, &live_id, live.exchange.as_deref()).await {
                     Ok(()) => {
                         updated += 1;
                         let note = assignment_restore_suffix(
@@ -665,7 +690,8 @@ async fn restore_captured_assignments(
     missing_records: &mut u32,
     warnings: &mut Vec<String>,
 ) -> AssignmentRestore {
-    if !restore_assignments {
+    // Who a Defender for Office policy applies to lives on its rule, which travels in the object.
+    if !restore_assignments || matches!(payload, RestorePayload::Defender { .. }) {
         return AssignmentRestore::NotRequested;
     }
     let Some(rows) = payload.captured_assignments() else {
@@ -780,6 +806,9 @@ fn unsupported_reason_for_include(pack_root: &Path, rel: &str) -> String {
     let path = join_pack_rel(pack_root, rel);
     if !path.is_file() {
         return "File is missing from the pack.".into();
+    }
+    if lower.starts_with("defender-for-office/") || lower.starts_with("purview/") {
+        return "Defender for Office or Purview item could not be loaded for apply (expected axisExport + object).".into();
     }
     if lower.contains("/compliance/") {
         return "Compliance policy could not be loaded for apply (expected axisExport + object)."
@@ -913,12 +942,13 @@ fn select_kit_apply_targets(
 /// Plan applying a kit's `includes` into the signed-in tenant (catalog, scripts, enrolment).
 pub async fn plan_kit_apply(
     access_token: &str,
+    admin: &AdminTokens,
     pack_root: &Path,
     kit_rel_path: &str,
     mode: RestoreMode,
 ) -> Result<KitApplyPlan, PackRestoreError> {
     let selection = select_kit_apply_targets(pack_root, kit_rel_path)?;
-    let live = load_live_index(access_token).await?;
+    let live = load_live_index(access_token, admin, &selection.payloads).await?;
     let mut warnings = selection.warnings;
     let mut items =
         plan_items(access_token, &selection.payloads, mode, &live, &mut warnings).await;
@@ -936,6 +966,7 @@ pub async fn plan_kit_apply(
 /// Apply selected kit plan keys (or all restorable kit payloads when `selected_keys` is empty).
 pub async fn apply_kit_apply(
     access_token: &str,
+    admin: &AdminTokens,
     pack_root: &Path,
     kit_rel_path: &str,
     mode: RestoreMode,
@@ -945,7 +976,6 @@ pub async fn apply_kit_apply(
     let selection = select_kit_apply_targets(pack_root, kit_rel_path)?;
     let selected: std::collections::HashSet<&str> =
         selected_keys.iter().map(String::as_str).collect();
-    let live = load_live_index(access_token).await?;
     let mut warnings = selection.warnings;
     let mut items = Vec::new();
     let mut added = 0u32;
@@ -953,11 +983,13 @@ pub async fn apply_kit_apply(
     let mut skipped = 0u32;
     let mut failed = 0u32;
 
-    let targets: Vec<_> = selection
+    let mut targets: Vec<_> = selection
         .payloads
         .into_iter()
         .filter(|payload| selected.is_empty() || selected.contains(payload.key().as_str()))
         .collect();
+    dependency_order(&mut targets);
+    let live = load_live_index(access_token, admin, &targets).await?;
     let total = targets.len();
 
     for (index, payload) in targets.into_iter().enumerate() {
@@ -975,7 +1007,7 @@ pub async fn apply_kit_apply(
         ));
 
         match planned.status {
-            RestoreItemStatus::WillAdd => match apply_add(access_token, &payload).await {
+            RestoreItemStatus::WillAdd => match apply_add(access_token, &payload, live.exchange.as_deref()).await {
                 Ok(live_id) => {
                     added += 1;
                     items.push(RestorePlanItem {
@@ -1004,7 +1036,7 @@ pub async fn apply_kit_apply(
                     });
                     continue;
                 };
-                match apply_update(access_token, &payload, &live_id).await {
+                match apply_update(access_token, &payload, &live_id, live.exchange.as_deref()).await {
                     Ok(()) => {
                         updated += 1;
                         items.push(RestorePlanItem {
@@ -1085,9 +1117,62 @@ struct LiveIndex {
     autopilot_by_name: HashMap<String, AutopilotProfile>,
     enrollment_by_id: HashMap<String, CatalogPolicySummary>,
     enrollment_by_name: HashMap<String, CatalogPolicySummary>,
+    /// `None` when this sign-in has neither an Exchange Online nor a Security & Compliance token.
+    exchange: Option<Arc<ExchangeLive>>,
 }
 
-async fn load_live_index(access_token: &str) -> Result<LiveIndex, PackRestoreError> {
+/// Exchange Online and Security & Compliance rows for the Defender for Office and Purview kinds a
+/// run touches, read once per kind. A kind without a token has no entry.
+struct ExchangeLive {
+    tokens: AdminTokens,
+    rows: HashMap<String, Result<Vec<Value>, String>>,
+}
+
+impl ExchangeLive {
+    fn row(&self, kind: &str, id: &str) -> Option<&Value> {
+        self.rows.get(kind)?.as_ref().ok()?.iter().find(|row| row["id"].as_str() == Some(id))
+    }
+
+    fn auth(&self, kind: &str) -> Result<(&str, &str), PackRestoreError> {
+        self.tokens
+            .for_kind(kind)
+            .map(|(token, tenant_id)| (token.as_str(), tenant_id.as_str()))
+            .ok_or_else(|| PackRestoreError::Message(admin_required(kind)))
+    }
+}
+
+/// Objects others name go first: quarantine policies (`*QuarantineTag`), adaptive scopes, label
+/// groups before their sublabels, and labels before the policies that publish them.
+fn dependency_order(targets: &mut [RestorePayload]) {
+    targets.sort_by_key(|payload| match payload {
+        RestorePayload::Defender { kind, object, .. } => match kind.as_str() {
+            "mdo:quarantine" | "purview:adaptiveScope" => 0,
+            "purview:label" if object["ParentName"].is_string() => 2,
+            "purview:label" => 1,
+            "purview:labelPolicy" => 3,
+            _ => 4,
+        },
+        _ => 4,
+    });
+}
+
+fn admin_service(kind: &str) -> &'static str {
+    if crate::exchange_admin::is_compliance_review_kind(kind) {
+        "Security & Compliance"
+    } else {
+        "Exchange Online"
+    }
+}
+
+fn admin_required(kind: &str) -> String {
+    format!("This sign-in can't reach {}. Sign in again to grant Exchange.Manage.", admin_service(kind))
+}
+
+async fn load_live_index(
+    access_token: &str,
+    admin: &AdminTokens,
+    payloads: &[RestorePayload],
+) -> Result<LiveIndex, PackRestoreError> {
     let catalog = fetch_configuration_policies(access_token).await?;
     let scripts = fetch_tenant_scripts(access_token).await?;
     let autopilot = fetch_autopilot_profiles(access_token).await?;
@@ -1128,8 +1213,130 @@ async fn load_live_index(access_token: &str) -> Result<LiveIndex, PackRestoreErr
         autopilot_by_name,
         enrollment_by_id,
         enrollment_by_name,
+        exchange: load_exchange_live(admin, payloads).await,
     })
 }
+
+async fn load_exchange_live(
+    admin: &AdminTokens,
+    payloads: &[RestorePayload],
+) -> Option<Arc<ExchangeLive>> {
+    if admin.exchange.is_none() && admin.compliance.is_none() {
+        return None;
+    }
+    let kinds: BTreeSet<&str> = payloads
+        .iter()
+        .filter_map(|payload| match payload {
+            RestorePayload::Defender { kind, .. } => Some(kind.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut rows = HashMap::new();
+    for kind in kinds {
+        let Some((token, tenant_id)) = admin.for_kind(kind) else { continue };
+        let read = crate::exchange_admin::fetch_exchange_review_objects(token, tenant_id, kind)
+            .await
+            .map(|list| list.items)
+            .map_err(|error| error.to_string());
+        rows.insert(kind.to_string(), read);
+    }
+    Some(Arc::new(ExchangeLive {
+        tokens: admin.clone(),
+        rows,
+    }))
+}
+
+/// A pack's Defender object without its rule. Pack compare and Update change settings only; who a
+/// policy applies to, its priority and on/off stay as the tenant has them. Create uses the rule.
+/// Purview objects keep their locations and DLP rules: those are the policy.
+fn defender_settings(object: &Value) -> Value {
+    let mut object = object.clone();
+    if let Some(map) = object.as_object_mut() {
+        map.remove("rule");
+    }
+    object
+}
+
+fn plan_defender_item(
+    payload: &RestorePayload,
+    kind: &str,
+    object: &Value,
+    mode: RestoreMode,
+    live: &LiveIndex,
+) -> RestorePlanItem {
+    let item = |status, live_id: Option<String>, message: String| RestorePlanItem {
+        key: payload.key(),
+        kind: kind.to_string(),
+        display_name: payload.display_name().to_string(),
+        status,
+        live_id,
+        message: Some(message),
+    };
+    let Some(exchange) = live.exchange.as_deref() else {
+        return item(RestoreItemStatus::Unsupported, None, admin_required(kind));
+    };
+    let rows = match exchange.rows.get(kind) {
+        Some(Ok(rows)) => rows,
+        Some(Err(error)) => {
+            return item(RestoreItemStatus::Unsupported, None, format!("{} couldn't be read: {error}", admin_service(kind)))
+        }
+        None => return item(RestoreItemStatus::Unsupported, None, admin_required(kind)),
+    };
+    let name = crate::exchange_write::pack_name(kind, object);
+    let found = rows
+        .iter()
+        .find(|row| crate::exchange_write::pack_name(kind, row).eq_ignore_ascii_case(&name));
+    let Some(row) = found else {
+        return match mode {
+            RestoreMode::Add => item(RestoreItemStatus::WillAdd, None, "Will create.".into()),
+            RestoreMode::Update => item(
+                RestoreItemStatus::SkipMissing,
+                None,
+                "No live match — skipped for Update.".into(),
+            ),
+        };
+    };
+    let live_id = row["id"].as_str().map(str::to_string);
+    match (crate::exchange_write::plan_update(kind, row, &defender_settings(object)), mode) {
+        (Err(error), _) => item(RestoreItemStatus::Unsupported, live_id, error),
+        (Ok(calls), _) if calls.is_empty() => item(
+            RestoreItemStatus::Identical,
+            live_id,
+            "Already present with the same settings.".into(),
+        ),
+        (Ok(_), RestoreMode::Add) => item(
+            RestoreItemStatus::SettingsDiffer,
+            live_id,
+            "Exists with different settings — switch to Update to align.".into(),
+        ),
+        (Ok(calls), RestoreMode::Update) => item(
+            RestoreItemStatus::WillUpdate,
+            live_id,
+            format!("Will update settings in place ({} {} call(s)).", calls.len(), admin_service(kind)),
+        ),
+    }
+}
+
+/// A failed Exchange write as a restore error, with any note (such as a rollback) after it.
+fn exchange_outcome(
+    result: crate::exchange_write::ExchangeWriteResult,
+) -> Result<crate::exchange_write::ExchangeWriteResult, PackRestoreError> {
+    let Some(error) = result.error.clone() else {
+        return Ok(result);
+    };
+    let ran = if result.done > 0 {
+        format!("{} of {} calls ran, then: ", result.done, result.calls.len())
+    } else {
+        String::new()
+    };
+    Err(PackRestoreError::Message(
+        std::iter::once(format!("{ran}{error}"))
+            .chain(result.warnings)
+            .collect::<Vec<_>>()
+            .join(" "),
+    ))
+}
+
 
 const COMPARE_STRIP_KEYS: &[&str] = &[
     "@odata.type",
@@ -1189,6 +1396,9 @@ async fn plan_item(
     live: &LiveIndex,
     warnings: &mut Vec<String>,
 ) -> RestorePlanItem {
+    if let RestorePayload::Defender { kind, object, .. } = payload {
+        return plan_defender_item(payload, kind, object, mode, live);
+    }
     let match_live = match payload {
         RestorePayload::Catalog {
             source_id, name, ..
@@ -1205,7 +1415,7 @@ async fn plan_item(
             display_name,
             ..
         } => resolve_named_match(live, graph_kind, source_id.as_deref(), display_name, warnings),
-        RestorePayload::EndpointSecurity { .. } => None,
+        RestorePayload::EndpointSecurity { .. } | RestorePayload::Defender { .. } => None,
     };
 
     let content = match match_live.as_ref() {
@@ -1302,7 +1512,7 @@ async fn compare_payload_to_live(
             let detail = fetch_graph_object_detail(access_token, graph_kind, live_id).await?;
             Ok(named_object_equivalent(object, &detail.object))
         }
-        RestorePayload::EndpointSecurity { .. } => Ok(false),
+        RestorePayload::EndpointSecurity { .. } | RestorePayload::Defender { .. } => Ok(false),
     }
 }
 
@@ -1505,7 +1715,11 @@ fn named_object_equivalent(pack: &Value, live: &Value) -> bool {
     strip_keys(pack, NAMED_STRIP_KEYS) == strip_keys(live, NAMED_STRIP_KEYS)
 }
 
-async fn apply_add(access_token: &str, payload: &RestorePayload) -> Result<String, PackRestoreError> {
+async fn apply_add(
+    access_token: &str,
+    payload: &RestorePayload,
+    exchange: Option<&ExchangeLive>,
+) -> Result<String, PackRestoreError> {
     match payload {
         RestorePayload::Catalog {
             name,
@@ -1675,6 +1889,12 @@ async fn apply_add(access_token: &str, payload: &RestorePayload) -> Result<Strin
                     ))
                 })
         }
+        RestorePayload::Defender { kind, object, .. } => {
+            let exchange = exchange.ok_or_else(|| PackRestoreError::Message(admin_required(kind)))?;
+            let (token, tenant_id) = exchange.auth(kind)?;
+            let result = crate::exchange_write::exchange_create(token, tenant_id, kind, object, false).await;
+            Ok(exchange_outcome(result)?.id.unwrap_or_default())
+        }
     }
 }
 
@@ -1682,6 +1902,7 @@ async fn apply_update(
     access_token: &str,
     payload: &RestorePayload,
     live_id: &str,
+    exchange: Option<&ExchangeLive>,
 ) -> Result<(), PackRestoreError> {
     match payload {
         RestorePayload::Catalog { settings, .. } => {
@@ -1741,6 +1962,21 @@ async fn apply_update(
         RestorePayload::EndpointSecurity { .. } => Err(PackRestoreError::Message(
             "Endpoint security intents cannot be updated in place from restore.".into(),
         )),
+        RestorePayload::Defender { kind, object, .. } => {
+            let exchange = exchange.ok_or_else(|| PackRestoreError::Message(admin_required(kind)))?;
+            let (token, tenant_id) = exchange.auth(kind)?;
+            let mut live = exchange.row(kind, live_id).cloned().ok_or_else(|| {
+                PackRestoreError::Message(format!("{live_id} was not found in {}.", admin_service(kind)))
+            })?;
+            // Label policy locations read back as display names; removing one needs its address.
+            if kind == "purview:labelPolicy" {
+                crate::purview::resolve_label_policy_names(access_token, &mut live, object)
+                    .await
+                    .map_err(PackRestoreError::Message)?;
+            }
+            let result = crate::exchange_write::exchange_update(token, tenant_id, kind, &live, &defender_settings(object), false).await;
+            exchange_outcome(result).map(|_| ())
+        }
     }
 }
 
@@ -1765,7 +2001,9 @@ fn load_restore_payloads(pack_root: &Path) -> Result<Vec<RestorePayload>, PackRe
             .unwrap_or("")
             .to_ascii_lowercase();
         if ext == "json" {
-            if let Some(payload) = load_catalog_payload(&path, &rel)? {
+            if let Some(payload) = load_defender_payload(&path, &rel)? {
+                catalog.push(payload);
+            } else if let Some(payload) = load_catalog_payload(&path, &rel)? {
                 catalog.push(payload);
             } else if let Some(payload) = load_endpoint_security_payload(&path, &rel)? {
                 catalog.push(payload);
@@ -2020,6 +2258,33 @@ fn endpoint_security_payload_from_value(
     }))
 }
 
+/// `{axisExport: {kind: "mdo:…"}, object}` written by the tenant pack export.
+fn load_defender_payload(path: &Path, rel: &str) -> Result<Option<RestorePayload>, PackRestoreError> {
+    let text = fs::read_to_string(path)?;
+    let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
+    let Some(kind) = value
+        .pointer("/axisExport/kind")
+        .and_then(Value::as_str)
+        .filter(|kind| kind.starts_with("mdo:") || kind.starts_with("purview:"))
+    else {
+        return Ok(None);
+    };
+    let Some(object) = value.get("object").filter(|object| object.is_object()) else {
+        return Ok(None);
+    };
+    Ok(Some(RestorePayload::Defender {
+        kind: kind.to_string(),
+        name: crate::exchange_write::pack_name(kind, object),
+        object: object.clone(),
+        source_id: value
+            .pointer("/axisExport/sourceId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
+        rel_paths: vec![rel.to_string()],
+    }))
+}
+
 fn load_named_payload(
     path: &Path,
     rel: &str,
@@ -2203,7 +2468,7 @@ pub async fn import_pack_json_document(
 ) -> Result<PackImportResult, PackRestoreError> {
     let payload =
         restore_payload_from_json_document(document)?.with_display_overrides(display_name, description);
-    let id = apply_add(access_token, &payload).await?;
+    let id = apply_add(access_token, &payload, None).await?;
     Ok(PackImportResult {
         id,
         kind: payload.kind_label().to_string(),
@@ -2220,7 +2485,7 @@ pub async fn import_pack_script_text(
 ) -> Result<PackImportResult, PackRestoreError> {
     let payload =
         restore_payload_from_script_text(text)?.with_display_overrides(display_name, description);
-    let id = apply_add(access_token, &payload).await?;
+    let id = apply_add(access_token, &payload, None).await?;
     Ok(PackImportResult {
         id,
         kind: payload.kind_label().to_string(),

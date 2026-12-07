@@ -15,20 +15,20 @@ use crate::auth::decode_access_token_claims;
 use crate::graph::GraphError;
 use crate::inventory::InventoryList;
 
-const ADMIN_API_BASE: &str = "https://outlook.office365.com/adminapi/beta";
+pub(crate) const ADMIN_API_BASE: &str = "https://outlook.office365.com/adminapi/beta";
 /// Security & Compliance PowerShell REST host. It usually redirects to a regional host.
-const COMPLIANCE_API_BASE: &str = "https://ps.compliance.protection.outlook.com/adminapi/beta";
+pub(crate) const COMPLIANCE_API_BASE: &str = "https://ps.compliance.protection.outlook.com/adminapi/beta";
 const MAX_PAGES: usize = 20;
 const MAX_REDIRECTS: usize = 5;
 
 /// A policy cmdlet, and the rule cmdlet that scopes it (`rule_link` is the rule
 /// property naming its policy). Default policies have no rule and apply to everyone.
-struct ReviewSpec {
-    policy: &'static str,
-    rule: Option<(&'static str, &'static str)>,
+pub(crate) struct ReviewSpec {
+    pub policy: &'static str,
+    pub rule: Option<(&'static str, &'static str)>,
 }
 
-fn spec_for(kind: &str) -> Option<ReviewSpec> {
+pub(crate) fn spec_for(kind: &str) -> Option<ReviewSpec> {
     let (policy, rule) = match kind {
         "mdo:antiPhish" => ("Get-AntiPhishPolicy", Some(("Get-AntiPhishRule", "AntiPhishPolicy"))),
         "mdo:antiSpam" => (
@@ -101,7 +101,7 @@ fn trusted_admin_host(url: &str) -> bool {
         .is_some_and(|host| host.ends_with(".protection.outlook.com") || host == "outlook.office365.com")
 }
 
-fn request_error(status: u16, message: impl Into<String>) -> GraphError {
+pub(crate) fn request_error(status: u16, message: impl Into<String>) -> GraphError {
     GraphError::Request {
         status,
         code: None,
@@ -111,7 +111,7 @@ fn request_error(status: u16, message: impl Into<String>) -> GraphError {
 }
 
 /// Runs one allowlisted `Get-` cmdlet against `base` and returns every row across pages.
-async fn invoke_get(
+pub(crate) async fn invoke_get(
     base: &str,
     access_token: &str,
     tenant_id: &str,
@@ -121,6 +121,20 @@ async fn invoke_get(
     if !cmdlet.starts_with("Get-") {
         return Err(request_error(400, format!("{cmdlet} is not a read cmdlet.")));
     }
+    let pages = invoke(base, access_token, tenant_id, cmdlet, parameters, true).await?;
+    Ok(pages.iter().filter_map(|page| page["value"].as_array()).flatten().map(clean).collect())
+}
+
+/// Runs one cmdlet against `base` and returns its raw response pages. Reads (`paged`) follow
+/// `@odata.nextLink`; writes are a single request.
+pub(crate) async fn invoke(
+    base: &str,
+    access_token: &str,
+    tenant_id: &str,
+    cmdlet: &str,
+    parameters: Value,
+    paged: bool,
+) -> Result<Vec<Value>, GraphError> {
     // reqwest drops Authorization on cross-host redirects; follow them here instead.
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -134,7 +148,7 @@ async fn invoke_get(
     let anchor = decode_access_token_claims(access_token)
         .upn
         .map(|upn| format!("UPN:{upn}"));
-    let mut rows = Vec::new();
+    let mut pages = Vec::new();
     for _ in 0..MAX_PAGES {
         let mut request = client
             .post(&url)
@@ -181,35 +195,59 @@ async fn invoke_get(
             .get(reqwest::header::WWW_AUTHENTICATE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        let text = response.text().await?;
+        // Some Security & Compliance failures are UTF-16 text; dropping the NULs leaves the words.
+        let text = response.text().await?.replace('\0', "");
         if !status.is_success() {
             let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let mut message = parsed["error"]["message"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| text.chars().take(400).collect());
-            let claims = decode_access_token_claims(access_token);
-            // Request path, hops and token contents, so a refusal can be diagnosed from the message.
-            message = format!(
-                "{message} [POST {url}; hops: {}; token aud: {}; scp: {}; anchor: {}; WWW-Authenticate: {}]",
-                if hops.is_empty() { "none".to_string() } else { hops.join(", ") },
-                claims.aud.as_deref().unwrap_or("none"),
-                claims.scp.as_deref().unwrap_or("none"),
-                anchor.as_deref().unwrap_or("none"),
-                challenge.as_deref().unwrap_or("none"),
-            );
-            return Err(request_error(status.as_u16(), format!("{cmdlet}: {message}")));
+            // Refusals can be whitespace-padded HTML pages; collapse it so the cut keeps the words.
+            let collapsed = |limit: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(limit).collect::<String>();
+            let message = match exchange_error_message(&parsed) {
+                // Some failures name only the exception type; the raw body is the only other clue.
+                Some(message) if message.starts_with("Exception of type") => format!("{message} Body: {}", collapsed(2000)),
+                Some(message) => message,
+                None => collapsed(400),
+            };
+            let hops = if hops.is_empty() { "none".to_string() } else { hops.join(", ") };
+            // Token contents only help with refusals; the request path always goes in.
+            let context = if matches!(status.as_u16(), 401 | 403) {
+                let claims = decode_access_token_claims(access_token);
+                format!(
+                    "POST {url}; hops: {hops}; token aud: {}; scp: {}; anchor: {}; WWW-Authenticate: {}",
+                    claims.aud.as_deref().unwrap_or("none"),
+                    claims.scp.as_deref().unwrap_or("none"),
+                    anchor.as_deref().unwrap_or("none"),
+                    challenge.as_deref().unwrap_or("none"),
+                )
+            } else {
+                format!("POST {url}; hops: {hops}")
+            };
+            return Err(request_error(status.as_u16(), format!("{cmdlet}: {message} [{context}]")));
         }
-        let page: Value = serde_json::from_str(&text)?;
-        if let Some(values) = page["value"].as_array() {
-            rows.extend(values.iter().map(clean));
-        }
-        match page["@odata.nextLink"].as_str() {
-            Some(next) => url = next.to_string(),
-            None => break,
+        // Some writes answer with an empty body.
+        let page: Value = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text)? };
+        let next = page["@odata.nextLink"].as_str().map(str::to_string);
+        pages.push(page);
+        match next {
+            Some(next) if paged => url = next,
+            _ => break,
         }
     }
-    Ok(rows)
+    Ok(pages)
+}
+
+/// Exchange's top-level message is generic ("Invalid Operation"). The cause is in
+/// `details[].message` as `code|exception|text`, or in the inner exception.
+fn exchange_error_message(parsed: &Value) -> Option<String> {
+    let error = &parsed["error"];
+    error["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|detail| detail["message"].as_str())
+        .map(|message| message.rsplit('|').next().unwrap_or(message).trim().to_string())
+        .find(|message| !message.is_empty())
+        .or_else(|| error["innererror"]["internalexception"]["message"].as_str().map(str::to_string))
+        .or_else(|| error["message"].as_str().map(str::to_string))
 }
 
 /// Drops OData type annotations and Exchange directory plumbing the review never shows.
@@ -237,14 +275,16 @@ fn clean(row: &Value) -> Value {
     Value::Object(kept)
 }
 
-fn text(row: &Value, key: &str) -> Option<String> {
+pub(crate) fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string)
 }
 
 /// Stable row id for the review list and inspector.
 fn with_id(mut row: Value) -> Value {
-    let id = text(&row, "Guid")
-        .or_else(|| text(&row, "ExchangeObjectId"))
+    // Built-in quarantine policies carry the zero GUID in both Guid and ExchangeObjectId.
+    let real = |key: &str| text(&row, key).filter(|guid| guid.chars().any(|c| c != '0' && c != '-'));
+    let id = real("Guid")
+        .or_else(|| real("ExchangeObjectId"))
         .or_else(|| text(&row, "Identity"))
         .or_else(|| text(&row, "Name"));
     if let (Some(id), Some(object)) = (id, row.as_object_mut()) {
@@ -259,7 +299,7 @@ pub async fn fetch_exchange_review_objects(
     kind: &str,
 ) -> Result<InventoryList<Value>, GraphError> {
     let rows = match kind {
-        "purview:label" => sensitivity_labels(access_token, tenant_id).await?,
+        kind if is_compliance_review_kind(kind) => crate::purview::fetch_rows(access_token, tenant_id, kind).await?,
         "mdo:presetPolicies" => preset_rules(access_token, tenant_id).await?,
         "mdo:allowBlock" => allow_block_items(access_token, tenant_id).await?,
         _ => {
@@ -274,7 +314,8 @@ pub async fn fetch_exchange_review_objects(
             }
         }
     };
-    Ok(InventoryList::from_items(rows.into_iter().map(with_id).collect()))
+    let rows = rows.into_iter().map(|row| if kind == "mdo:quarantine" { crate::exchange_write::with_permissions_value(row) } else { row });
+    Ok(InventoryList::from_items(rows.map(with_id).collect()))
 }
 
 /// Puts each policy's rule under `rule` (who it applies to, priority, on/off).
@@ -336,60 +377,21 @@ async fn allow_block_items(access_token: &str, tenant_id: &str) -> Result<Vec<Va
     Ok(rows)
 }
 
-/// One row for the inspector, from the same joined list the review page shows.
+/// One row for the inspector, from the same joined list the review page shows. Purview DLP policies
+/// are read on their own (`purview::fetch_row`).
 pub async fn fetch_exchange_review_object(
     access_token: &str,
     tenant_id: &str,
     kind: &str,
     id: &str,
 ) -> Result<Value, GraphError> {
+    if is_compliance_review_kind(kind) {
+        return crate::purview::fetch_row(access_token, tenant_id, kind, id).await.map(with_id);
+    }
     fetch_exchange_review_objects(access_token, tenant_id, kind)
         .await?
         .items
         .into_iter()
         .find(|row| row["id"].as_str() == Some(id))
         .ok_or_else(|| request_error(404, format!("{id} was not found.")))
-}
-
-/// Every sensitivity label in the tenant (Get-Label), including parent label groups.
-/// `LabelActions` arrive as JSON strings and `Settings` as Key/Value lists; both are unpacked.
-async fn sensitivity_labels(access_token: &str, tenant_id: &str) -> Result<Vec<Value>, GraphError> {
-    let rows = invoke_get(COMPLIANCE_API_BASE, access_token, tenant_id, "Get-Label", json!({})).await?;
-    Ok(rows.into_iter().map(unpack_label).collect())
-}
-
-fn key_values(list: &Value) -> Value {
-    let map: Map<String, Value> = list
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some((text(entry, "Key")?, entry.get("Value").cloned().unwrap_or(Value::Null))))
-        .collect();
-    Value::Object(map)
-}
-
-fn unpack_label(mut row: Value) -> Value {
-    let Some(object) = row.as_object_mut() else {
-        return row;
-    };
-    if let Some(settings) = object.get("Settings").map(key_values) {
-        object.insert("Settings".into(), settings);
-    }
-    if let Some(actions) = object.get("LabelActions").and_then(Value::as_array).cloned() {
-        let parsed: Vec<Value> = actions
-            .iter()
-            .map(|action| {
-                let mut action = action
-                    .as_str()
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                    .unwrap_or_else(|| action.clone());
-                if let Some(settings) = action.get("Settings").map(key_values) {
-                    action["Settings"] = settings;
-                }
-                action
-            })
-            .collect();
-        object.insert("LabelActions".into(), Value::Array(parsed));
-    }
-    row
 }

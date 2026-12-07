@@ -56,6 +56,9 @@ import {
 } from "../../lib/autopilotProfile";
 import { EnrollmentRestrictionsEditor } from "./EnrollmentRestrictionsEditor";
 import { EnrollmentLimitEditor } from "./EnrollmentLimitEditor";
+import { DefenderPolicyEditor } from "./DefenderPolicyEditor";
+import { PurviewPolicyEditor } from "./PurviewPolicyEditor";
+import { mdoCanDelete, PURVIEW_KINDS } from "../../lib/defender/mdoCatalog";
 import { AutopilotProfileEditor } from "./AutopilotProfileEditor";
 import { Win32AppEditor } from "./Win32AppEditor";
 import { StoreAppEditor } from "./StoreAppEditor";
@@ -502,6 +505,8 @@ export function GraphObjectInspector({
   // Only the ring family has a typed editor; the feature/quality/driver
   // profiles stay on the raw Graph view.
   const showRingEditor = kind === "windowsUpdate:rings";
+  const showDefenderEditor = kind.startsWith("mdo:");
+  const showPurviewEditor = PURVIEW_KINDS.has(kind);
   const showFeatureUpdateEditor = kind === "windowsUpdate:feature";
   const appIcon = kind === "mobileApp" ? graphLargeIcon(asRecord(detail?.object)) : null;
   const showWin32Editor = kind === "mobileApp" && isWin32LobApp(asRecord(detail?.object));
@@ -770,14 +775,16 @@ export function GraphObjectInspector({
                 title: detail?.title ?? fallbackTitle ?? "this object",
               }}
             />
-            <ObjectDeleteButton
-              target={{
-                id,
-                kind,
-                title: detail?.title ?? fallbackTitle ?? "this object",
-              }}
-              onDeleted={() => handleClose()}
-            />
+            {!showDefenderEditor || mdoCanDelete(kind, asRecord(detail?.object) ?? {}) ? (
+              <ObjectDeleteButton
+                target={{
+                  id,
+                  kind,
+                  title: detail?.title ?? fallbackTitle ?? "this object",
+                }}
+                onDeleted={() => handleClose()}
+              />
+            ) : null}
             {popout ? (
               <button type="button" className="axis-btn" onClick={handleClose}>
                 Close window
@@ -838,6 +845,12 @@ export function GraphObjectInspector({
                   policyId={detail.id}
                   object={asRecord(detail.object)}
                 />
+              ) : null}
+              {showDefenderEditor ? (
+                <DefenderPolicyEditor kind={kind} id={detail.id} object={asRecord(detail.object) ?? {}} />
+              ) : null}
+              {showPurviewEditor ? (
+                <PurviewPolicyEditor kind={kind} id={detail.id} object={asRecord(detail.object) ?? {}} />
               ) : null}
               {showLimitEditor ? (
                 <EnrollmentLimitEditor

@@ -4,7 +4,30 @@ Notable user-facing changes to Axis are recorded here.
 
 ## [Unreleased]
 
-Add release notes here before preparing the next version.
+### Added
+
+- **Defender for Office** policies can be created, changed and deleted from Axis: anti-phishing, anti-spam (inbound and outbound), anti-malware, Safe Links, Safe Attachments, quarantine policies and the Tenant Allow/Block List. Global settings can be changed, DKIM can be set up for a domain and its keys rotated, and preset policies can be turned on or off and pointed at other users, groups and domains.
+- Defender for Office policies are laid out like the Defender portal, following Microsoft Learn: the portal's names, its wording for each choice, and its order. A setting that depends on another, such as a quarantine policy or a redirect address, appears only once that setting calls for it. Settings and choices the portal doesn't offer are kept under **PowerShell only**. Under each name is its Exchange PowerShell parameter, which links to Microsoft Learn. Before anything is sent, a review lists the exact Exchange Online PowerShell calls in order.
+- Choosing who a Defender for Office policy applies to works like assignments: each user, group or domain is included or excluded. Users and groups are found by name as you type. Groups are the tenant's mail-enabled groups with assigned membership: Microsoft 365, distribution and mail-enabled security groups. Domains come from the tenant's verified domains, with a filter, **Select all** and **Select all filtered**.
+- Users to protect from impersonation, in anti-phishing policies, are found by name and saved with their display name, which Exchange requires. Someone outside the directory is typed as `Display name;email`.
+- Defender for Office list settings show their current entries one per row, with Remove. That covers users and domains to protect, trusted senders and domains, allowed and blocked senders, and file types. Type or paste entries to add them, or use Edit as text to change many at once.
+- Quarantine policies are laid out as in the Defender portal, when editing and when creating one. Recipient message access is Limited access, or Set specific access (Advanced) with a release action preference and additional actions. Quarantine notification is Enable, then whether to include messages from blocked sender addresses.
+- Built-in quarantine policies no longer share one id, which made them open each other's details.
+- Defender for Office values are checked against Microsoft Learn's syntax before anything is sent: email addresses, domains, users to protect, language and country codes, file types, X-header text and length limits. Choices Learn doesn't list for a setting aren't offered, and settings Learn marks as deprecated or for internal Microsoft use are left out. If Exchange refuses a save, the review stays open with the reason. When Exchange gives only an exception type, its full response is shown with it.
+- **New** starts a Defender for Office policy blank, from Microsoft's Standard or Strict values, or as a copy of an existing policy. **Import JSON** creates policies from Axis exports, one object or an exported list. Lists turn policies on or off and delete them in bulk.
+- Policy Packs carry Defender for Office policies in a `defender-for-office` folder. Tenant export and client container snapshots write them, compare shows which differ, and apply creates missing ones and updates settings. Updating from a pack changes settings only: who a policy applies to, its priority and whether it's on stay as the tenant has them.
+- **Purview** policies can be created, changed and deleted from Axis: DLP policies with their rules, sensitivity labels (labels, label groups and sublabels), label policies, adaptive scopes and DSPM collection policies. Insider risk policies can be copied, imported and deleted. Their settings are shown read-only, because Microsoft Learn doesn't document the insider risk cmdlets.
+- Purview has a page for each: DLP policies, Sensitivity labels, Label policies, Retention labels, Adaptive scopes, Insider risk policies and DSPM collection policies. Policies that DSPM for AI created are marked.
+- Purview settings are grouped as in the portal, with settings not yet in use under **More**. Under each name is its Security & Compliance PowerShell parameter, which links to Microsoft Learn; parameters Learn doesn't describe are marked. Before anything is sent, a review lists the exact PowerShell calls in order. Warnings the service returns are shown after a save, and if it refuses one, the review stays open with its response.
+- DLP rules are edited inside their policy: add or remove rules, turn several on or off at once, and set conditions, exceptions, actions, notifications and alerts. Sensitive information types are picked by name, with instance counts and confidence. Grouped conditions and advanced rules are edited as JSON.
+- **New** starts a Purview object blank or as a copy of an existing one. New DLP policies start in test mode. A sensitivity label can be a label, a label group, or a sublabel in a group. **Import JSON** creates objects from Axis exports, and renames ones whose names are taken. Lists turn DLP, insider risk and collection policies on or off and delete objects in bulk.
+- Policy Packs carry Purview objects in a `purview` folder. Applying a pack creates adaptive scopes first, then label groups before their sublabels, and labels before the policies that publish them. For Purview, updating from a pack also aligns locations and DLP rules.
+
+### Changed
+
+- Defender for Office and Purview changes are listed in Write activity by cmdlet. They can't be undone from Axis.
+- Retention policies and retention label policies aren't written from Axis. Microsoft now requires a search-only PowerShell session for them, which only its own PowerShell module can open.
+- Applying a kit or pack changes, restoring a snapshot and Undo are blocked in Read-only mode.
 
 ## [0.1.11] - 2026-11-20
 

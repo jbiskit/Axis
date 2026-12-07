@@ -23,6 +23,7 @@ mod enrollment_limits;
 mod enrollment_restrictions;
 mod environment_report;
 mod exchange_admin;
+mod exchange_write;
 mod feature_updates;
 mod glance;
 mod graph;
@@ -37,6 +38,7 @@ mod pack_export;
 mod pack_kits;
 mod pack_restore;
 mod policy_health;
+mod purview;
 mod readiness;
 mod review;
 mod script_status;
@@ -179,9 +181,13 @@ pub use object_duplicate::{
     strip_keys, strip_setting_definitions, DuplicatedObject,
 };
 pub use exchange_admin::{
-    fetch_exchange_review_object, fetch_exchange_review_objects, is_compliance_review_kind,
-    is_exchange_review_kind,
+    fetch_exchange_review_object, fetch_exchange_review_objects, is_compliance_review_kind, is_exchange_review_kind,
 };
+pub use exchange_write::{
+    exchange_create, exchange_delete, exchange_rotate_dkim, exchange_save, exchange_set_enabled, exchange_update,
+    mdo_catalog, mdo_read_only_reason, plan_update, AdminTokens, ExchangeCall, ExchangeWriteResult, MDO_CATALOG_JSON,
+};
+pub use purview::{fetch_sensitive_types, purview_catalog, PURVIEW_CATALOG_JSON};
 pub use object_metadata::{
     can_delete_graph_object, can_update_object_metadata, delete_graph_object,
     fetch_windows_autopilot_settings, mobile_app_delete_links, mobile_app_relationships,
@@ -221,7 +227,7 @@ pub use review::{
     ReviewReferences,
 };
 pub use readiness::{
-    fetch_intune_readiness, fetch_mdm_user_scope, fetch_user_readiness, search_readiness_users,
+    fetch_intune_readiness, fetch_mdm_user_scope, fetch_user_readiness, fetch_verified_domains, search_readiness_users,
     update_mdm_user_scope, MdmScopeGroup, MdmUserScope, MdmUserScopePatch, ReadinessReport,
     ReadinessRow, ReadinessSection, ReadinessUserHit, UserReadinessReport,
 };

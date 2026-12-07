@@ -1,5 +1,13 @@
-import type { ReactNode } from "react";
-import type { ReviewKind } from "../../lib/tauri";
+import { useState, type ReactNode } from "react";
+import {
+  MDO_CREATE_KINDS,
+  MDO_RULE_KINDS,
+  mdoCanDelete,
+  useMdoCatalog,
+} from "../../lib/defender/mdoCatalog";
+import { WriteActionButton } from "../../lib/readOnly";
+import { setExchangeEnabled, type ReviewKind } from "../../lib/tauri";
+import { DefenderCreateDialog, DefenderImportDialog } from "./DefenderCreateDialog";
 import { DefenderOverview } from "./DefenderOverview";
 import {
   asList,
@@ -11,12 +19,13 @@ import {
   ReviewWorkbench,
   type ReviewColumn,
   type ReviewField,
+  type ReviewHelpers,
   type ReviewRow,
   type ReviewSection,
 } from "./ReviewWorkbench";
 
 const EXCHANGE_NOTE =
-  "Read from the Exchange Online admin API (not Graph). Needs Axis signed in with your own app registration that has the Office 365 Exchange Online delegated permission Exchange.Manage, with admin consent.";
+  "Read and changed through the Exchange Online admin API (not Graph). Needs Axis signed in with your own app registration that has the Office 365 Exchange Online delegated permission Exchange.Manage, with admin consent.";
 const MDO_PLAN_NOTE = `${EXCHANGE_NOTE} Only tenants licensed for Defender for Office 365 Plan 1 or higher have these policies.`;
 
 const title = (row: ReviewRow) =>
@@ -35,11 +44,13 @@ function status(row: ReviewRow): string {
 function appliesTo(row: ReviewRow): string {
   if (row.IsDefault) return "Everyone";
   const scope = row.rule ? rule(row) : row;
+  // Outbound spam rules scope senders (From*), every other rule recipients (SentTo*).
+  const count = (...keys: string[]) => keys.reduce((sum, key) => sum + asList(scope[key]).length, 0);
   return (
     counted([
-      [asList(scope.SentTo).length, "user"],
-      [asList(scope.SentToMemberOf).length, "group"],
-      [asList(scope.RecipientDomainIs).length, "domain"],
+      [count("SentTo", "From"), "user"],
+      [count("SentToMemberOf", "FromMemberOf"), "group"],
+      [count("RecipientDomainIs", "SenderDomainIs"), "domain"],
     ]) || ""
   );
 }
@@ -58,41 +69,83 @@ function fieldValue(value: unknown): string | string[] {
   return String(value);
 }
 
-const SKIP = new Set(["id", "rule", "Guid", "ExchangeObjectId", "Id", "Identity", "Name"]);
+const SKIP = new Set(["id", "rule", "rules", "Guid", "ExchangeObjectId", "Id", "Identity", "Name"]);
 
 /** Exchange cmdlet properties have no published copy, so labels are humanized parameter names. */
-function settingFields(row: ReviewRow): ReviewField[] {
+function settingFields(row: ReviewRow, editable: Set<string> = new Set()): ReviewField[] {
   return Object.entries(row)
-    .filter(([key]) => !SKIP.has(key))
+    .filter(([key]) => !SKIP.has(key) && !editable.has(key))
     .map(([key, value]) => ({ label: humanize(key), value: fieldValue(value) }));
 }
 
-function scopeSection(row: ReviewRow): ReviewSection {
-  const scope = rule(row);
-  if (row.IsDefault) {
-    return { title: "Applies to", fields: [{ label: "Recipients", value: "Everyone (default policy, lowest priority)" }] };
-  }
-  return {
-    title: "Applies to",
-    fields: [
-      { label: "Rule", value: String(scope.Name ?? "") },
-      { label: "State", value: status(row) },
-      { label: "Priority", value: priority(row) },
-      { label: "Users", value: asList(scope.SentTo) },
-      { label: "Groups", value: asList(scope.SentToMemberOf) },
-      { label: "Domains", value: asList(scope.RecipientDomainIs) },
-      { label: "Except users", value: asList(scope.ExceptIfSentTo) },
-      { label: "Except groups", value: asList(scope.ExceptIfSentToMemberOf) },
-      { label: "Except domains", value: asList(scope.ExceptIfRecipientDomainIs) },
-    ],
-  };
+/** Read-only facts beside the inspector's editor: what the catalog doesn't make editable. */
+export function DefenderDetails({ kind, row }: { kind: string; row: ReviewRow }) {
+  const entry = useMdoCatalog()?.[kind];
+  if (!entry) return null;
+  const editable = new Set([
+    ...Object.keys(entry.params),
+    ...Object.keys(entry.ruleParams ?? {}),
+    "State",
+    "EndUserQuarantinePermissions",
+  ]);
+  return <ReviewSections sections={[{ title: "Details", fields: settingFields(row, editable) }]} />;
 }
 
-const policySections = (row: ReviewRow): ReviewSection[] => [
-  scopeSection(row),
-  { title: "Settings", fields: settingFields(row) },
-];
-const plainSections = (row: ReviewRow): ReviewSection[] => [{ title: "Settings", fields: settingFields(row) }];
+/** New and Import in the page header. */
+function DefenderPageActions({ page, helpers }: { page: DefenderPage; helpers: ReviewHelpers }) {
+  const [open, setOpen] = useState<"create" | "import" | null>(null);
+  const close = () => setOpen(null);
+  return (
+    <>
+      {page.kind !== "mdo:dkim" ? (
+        <WriteActionButton type="button" className="axis-btn" onClick={() => setOpen("import")}>
+          Import JSON
+        </WriteActionButton>
+      ) : null}
+      <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setOpen("create")}>
+        New
+      </WriteActionButton>
+      {open === "create" ? (
+        <DefenderCreateDialog kind={page.kind} title={`New ${page.noun ?? "item"}`} helpers={helpers} onClose={close} />
+      ) : null}
+      {open === "import" ? (
+        <DefenderImportDialog kind={page.kind} title={`Import into ${page.title}`} helpers={helpers} onClose={close} />
+      ) : null}
+    </>
+  );
+}
+
+/** Bulk on/off: the rule's state, or a preset's. */
+export function EnableActions({ kind, rows, helpers }: { kind: string; rows: ReviewRow[]; helpers: ReviewHelpers }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function toggle(enabled: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      const results = await setExchangeEnabled(kind, rows.map((row) => String(row.id)), enabled);
+      const failed = results.filter((result) => result.error);
+      const named = (id?: string) => title(rows.find((row) => row.id === id) ?? {});
+      if (failed.length) setError(failed.map((result) => `${named(result.id)}: ${result.error}`).join(" "));
+      helpers.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <WriteActionButton type="button" className="axis-btn" disabled={busy} onClick={() => void toggle(true)}>
+        Turn on
+      </WriteActionButton>
+      <WriteActionButton type="button" className="axis-btn" disabled={busy} onClick={() => void toggle(false)}>
+        Turn off
+      </WriteActionButton>
+      {error ? <span className="axis-alert axis-alert-danger">{error}</span> : null}
+    </>
+  );
+}
 
 const POLICY_COLUMNS: ReviewColumn[] = [
   { key: "status", label: "Status", value: status },
@@ -207,75 +260,78 @@ type DefenderPage = {
   eyebrow?: string;
   headline?: (rows: ReviewRow[]) => ReactNode;
   title: string;
+  /** One item, for "New …". */
+  noun?: string;
   description: string;
   note?: string;
   columns: ReviewColumn[];
-  sections: (row: ReviewRow) => ReviewSection[];
+  /** Read-only inspector sections; Defender for Office pages show the editor and details instead. */
+  sections?: (row: ReviewRow) => ReviewSection[];
 };
 
 const PAGES: DefenderPage[] = [
   {
     path: "/defender/email/anti-phishing",
+    noun: "anti-phishing policy",
     kind: "mdo:antiPhish",
     title: "Anti-phishing",
     description: "Anti-phishing policies with impersonation, spoof and mailbox intelligence settings.",
     columns: POLICY_COLUMNS,
-    sections: policySections,
   },
   {
     path: "/defender/email/anti-spam",
+    noun: "anti-spam policy",
     kind: "mdo:antiSpam",
     title: "Anti-spam (inbound)",
     description: "Inbound spam filter policies and the actions taken on spam, phish and bulk mail.",
     columns: POLICY_COLUMNS,
-    sections: policySections,
   },
   {
     path: "/defender/email/outbound-spam",
+    noun: "outbound spam policy",
     kind: "mdo:outboundSpam",
     title: "Anti-spam (outbound)",
     description: "Outbound spam policies: sending limits, auto-forwarding and notifications.",
     columns: POLICY_COLUMNS,
-    sections: policySections,
   },
   {
     path: "/defender/email/anti-malware",
+    noun: "anti-malware policy",
     kind: "mdo:antiMalware",
     title: "Anti-malware",
     description: "Malware filter policies, the common attachments filter and notifications.",
     columns: POLICY_COLUMNS,
-    sections: policySections,
   },
   {
     path: "/defender/email/safe-links",
+    noun: "Safe Links policy",
     kind: "mdo:safeLinks",
     title: "Safe Links",
     description: "Safe Links policies for email, Teams and Office apps.",
     note: MDO_PLAN_NOTE,
     columns: POLICY_COLUMNS,
-    sections: policySections,
   },
   {
     path: "/defender/email/safe-attachments",
+    noun: "Safe Attachments policy",
     kind: "mdo:safeAttachments",
     title: "Safe Attachments",
     description: "Safe Attachments policies and what happens to detected attachments.",
     note: MDO_PLAN_NOTE,
     columns: POLICY_COLUMNS,
-    sections: policySections,
   },
   {
     path: "/defender/email/preset-policies",
     kind: "mdo:presetPolicies",
     title: "Preset security policies",
     description: "Standard and Strict preset protection rules, for Exchange Online Protection and Defender for Office 365.",
+    note: `${EXCHANGE_NOTE} Preset policies are turned on in the Microsoft Defender portal (security.microsoft.com, Preset security policies). Axis can then change who they apply to and turn them on or off.`,
     columns: [
       { key: "layer", secondary: true, label: "Protection", value: (row) => String(row.ProtectionLayer ?? "") },
       { key: "status", label: "Status", value: status },
       { key: "priority", label: "Priority", value: priority },
       { key: "appliesTo", label: "Applies to", value: appliesTo },
     ],
-    sections: plainSections,
   },
   {
     path: "/defender/email/global-settings",
@@ -284,18 +340,18 @@ const PAGES: DefenderPage[] = [
     description: "Tenant-wide Defender for Office 365 settings, such as Safe Attachments for SharePoint, OneDrive and Teams.",
     note: MDO_PLAN_NOTE,
     columns: [{ key: "modified", secondary: true, label: "Modified", value: modified }],
-    sections: plainSections,
   },
   {
     path: "/defender/email/quarantine-policies",
+    noun: "quarantine policy",
     kind: "mdo:quarantine",
     title: "Quarantine policies",
     description: "What users can do with quarantined messages, and notification settings.",
     columns: [{ key: "modified", secondary: true, label: "Modified", value: modified }],
-    sections: plainSections,
   },
   {
     path: "/defender/email/allow-block-list",
+    noun: "allow or block entry",
     kind: "mdo:allowBlock",
     title: "Tenant Allow/Block List",
     description: "Allowed and blocked senders, URLs and file hashes.",
@@ -305,10 +361,10 @@ const PAGES: DefenderPage[] = [
       { key: "expires", secondary: true, label: "Expires", value: (row) => isoDate(row.ExpirationDate) || "Never" },
       { key: "modified", secondary: true, label: "Modified", value: modified },
     ],
-    sections: plainSections,
   },
   {
     path: "/defender/email/dkim",
+    noun: "DKIM signing domain",
     kind: "mdo:dkim",
     title: "DKIM",
     description: "DKIM signing per domain.",
@@ -316,7 +372,6 @@ const PAGES: DefenderPage[] = [
       { key: "enabled", label: "Enabled", value: (row) => (row.Enabled ? "Yes" : "No") },
       { key: "status", label: "Status", value: (row) => humanize(row.Status) },
     ],
-    sections: plainSections,
   },
   {
     path: "/defender/posture/secure-score",
@@ -373,6 +428,8 @@ export function DefenderWorkspace({ route, signedIn }: { route: { pathname: stri
   const { pathname, search } = route;
   if (pathname === "/defender" || pathname === "/defender/overview") return <DefenderOverview signedIn={signedIn} />;
   const page = PAGES.find((candidate) => candidate.path === pathname) ?? PAGES[0];
+  const mdo = page.kind.startsWith("mdo:");
+  const switchable = MDO_RULE_KINDS.has(page.kind) || page.kind === "mdo:presetPolicies";
   return (
     <ReviewWorkbench
       key={page.kind}
@@ -383,7 +440,11 @@ export function DefenderWorkspace({ route, signedIn }: { route: { pathname: stri
       note={page.note ?? EXCHANGE_NOTE}
       headline={page.headline}
       columns={page.columns}
-      summary={(row) => <ReviewSections sections={page.sections(row)} />}
+      summary={(row) => (mdo ? <DefenderDetails kind={page.kind} row={row} /> : <ReviewSections sections={page.sections?.(row) ?? []} />)}
+      headerActions={MDO_CREATE_KINDS.has(page.kind) ? (helpers) => <DefenderPageActions page={page} helpers={helpers} /> : undefined}
+      bulkActions={switchable ? (rows, helpers) => <EnableActions kind={page.kind} rows={rows} helpers={helpers} /> : undefined}
+      canDeleteRow={mdo ? (row) => mdoCanDelete(page.kind, row) : undefined}
+      inspectorNote={mdo ? "" : undefined}
       titleOf={title}
       pathname={page.path}
       search={search}

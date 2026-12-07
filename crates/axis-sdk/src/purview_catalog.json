@@ -1,0 +1,1531 @@
+{
+ "purview:dlp": {
+  "cmdlet": "Set-DlpCompliancePolicy",
+  "createCmdlet": "New-DlpCompliancePolicy",
+  "removeCmdlet": "Remove-DlpCompliancePolicy",
+  "state": {
+   "param": "Mode",
+   "on": "Enable",
+   "off": "Disable"
+  },
+  "params": {
+   "Mode": {
+    "type": "enum",
+    "options": [
+     "Enable",
+     "TestWithNotifications",
+     "TestWithoutNotifications",
+     "Disable"
+    ],
+    "group": "Policy"
+   },
+   "Comment": {
+    "type": "text",
+    "group": "Policy"
+   },
+   "Priority": {
+    "type": "int",
+    "group": "Policy"
+   },
+   "EndpointDlpAdaptiveScopes": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "EndpointDlpAdaptiveScopesException": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "EndpointDlpLocation": {
+    "type": "list",
+    "add": "AddEndpointDlpLocation",
+    "remove": "RemoveEndpointDlpLocation",
+    "group": "Locations"
+   },
+   "EndpointDlpLocationException": {
+    "type": "list",
+    "add": "AddEndpointDlpLocationException",
+    "remove": "RemoveEndpointDlpLocationException",
+    "group": "Locations"
+   },
+   "ExceptIfOneDriveSharedBy": {
+    "type": "list",
+    "group": "Locations"
+   },
+   "ExceptIfOneDriveSharedByMemberOf": {
+    "type": "list",
+    "group": "Locations"
+   },
+   "ExchangeAdaptiveScopes": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "ExchangeAdaptiveScopesException": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "ExchangeLocation": {
+    "type": "list",
+    "add": "AddExchangeLocation",
+    "remove": "RemoveExchangeLocation",
+    "allowed": [
+     "All"
+    ],
+    "group": "Locations"
+   },
+   "ExchangeSenderMemberOf": {
+    "type": "list",
+    "group": "Locations"
+   },
+   "ExchangeSenderMemberOfException": {
+    "type": "list",
+    "group": "Locations"
+   },
+   "OneDriveAdaptiveScopes": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "OneDriveAdaptiveScopesException": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "OneDriveLocation": {
+    "type": "list",
+    "add": "AddOneDriveLocation",
+    "remove": "RemoveOneDriveLocation",
+    "allowed": [
+     "All"
+    ],
+    "group": "Locations"
+   },
+   "OneDriveSharedBy": {
+    "type": "list",
+    "group": "Locations"
+   },
+   "OneDriveSharedByMemberOf": {
+    "type": "list",
+    "group": "Locations"
+   },
+   "OnPremisesScannerDlpLocation": {
+    "type": "list",
+    "add": "AddOnPremisesScannerDlpLocation",
+    "remove": "RemoveOnPremisesScannerDlpLocation",
+    "group": "Locations"
+   },
+   "OnPremisesScannerDlpLocationException": {
+    "type": "list",
+    "add": "AddOnPremisesScannerDlpLocationException",
+    "remove": "RemoveOnPremisesScannerDlpLocationException",
+    "group": "Locations"
+   },
+   "PowerBIDlpLocation": {
+    "type": "list",
+    "add": "AddPowerBIDlpLocation",
+    "remove": "RemovePowerBIDlpLocation",
+    "group": "Locations"
+   },
+   "PowerBIDlpLocationException": {
+    "type": "list",
+    "add": "AddPowerBIDlpLocationException",
+    "remove": "RemovePowerBIDlpLocationException",
+    "group": "Locations"
+   },
+   "SharePointAdaptiveScopes": {
+    "type": "list",
+    "undocumented": true,
+    "createOnly": true,
+    "group": "Locations"
+   },
+   "SharePointAdaptiveScopesException": {
+    "type": "list",
+    "undocumented": true,
+    "createOnly": true,
+    "group": "Locations"
+   },
+   "SharePointLocation": {
+    "type": "list",
+    "add": "AddSharePointLocation",
+    "remove": "RemoveSharePointLocation",
+    "group": "Locations"
+   },
+   "SharePointLocationException": {
+    "type": "list",
+    "add": "AddSharePointLocationException",
+    "remove": "RemoveSharePointLocationException",
+    "group": "Locations"
+   },
+   "TeamsAdaptiveScopes": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "TeamsAdaptiveScopesException": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Locations"
+   },
+   "TeamsLocation": {
+    "type": "list",
+    "add": "AddTeamsLocation",
+    "remove": "RemoveTeamsLocation",
+    "group": "Locations"
+   },
+   "TeamsLocationException": {
+    "type": "list",
+    "add": "AddTeamsLocationException",
+    "remove": "RemoveTeamsLocationException",
+    "group": "Locations"
+   },
+   "ThirdPartyAppDlpLocation": {
+    "type": "list",
+    "add": "AddThirdPartyAppDlpLocation",
+    "remove": "RemoveThirdPartyAppDlpLocation",
+    "group": "Locations"
+   },
+   "ThirdPartyAppDlpLocationException": {
+    "type": "list",
+    "add": "AddThirdPartyAppDlpLocationException",
+    "remove": "RemoveThirdPartyAppDlpLocationException",
+    "group": "Locations"
+   },
+   "EnforcementPlanes": {
+    "type": "list",
+    "allowed": [
+     "Browser",
+     "CopilotExperiences",
+     "Application",
+     "Network"
+    ],
+    "group": "Advanced"
+   },
+   "Locations": {
+    "type": "json",
+    "group": "Advanced"
+   },
+   "PolicyRBACScopes": {
+    "type": "list",
+    "group": "Advanced"
+   }
+  },
+  "rules": {
+   "cmdlet": "Set-DlpComplianceRule",
+   "createCmdlet": "New-DlpComplianceRule",
+   "removeCmdlet": "Remove-DlpComplianceRule",
+   "link": "Policy",
+   "parent": "Policy",
+   "state": {
+    "param": "Disabled",
+    "on": false,
+    "off": true
+   },
+   "params": {
+    "Disabled": {
+     "type": "bool",
+     "group": "Rule"
+    },
+    "Priority": {
+     "type": "int",
+     "group": "Rule"
+    },
+    "Comment": {
+     "type": "text",
+     "group": "Rule"
+    },
+    "ReportSeverityLevel": {
+     "type": "enum",
+     "options": [
+      "None",
+      "Low",
+      "Medium",
+      "High"
+     ],
+     "group": "Rule"
+    },
+    "AdvancedRule": {
+     "type": "json",
+     "group": "Rule"
+    },
+    "EvaluateRulePerComponent": {
+     "type": "bool",
+     "group": "Rule"
+    },
+    "RuleErrorAction": {
+     "type": "enum",
+     "options": [
+      "Ignore",
+      "RetryThenBlock",
+      "Blank"
+     ],
+     "group": "Rule"
+    },
+    "StopPolicyProcessing": {
+     "type": "bool",
+     "group": "Rule"
+    },
+    "ContentContainsSensitiveInformation": {
+     "type": "sensitiveInfo",
+     "group": "Conditions"
+    },
+    "AccessScope": {
+     "type": "enum",
+     "options": [
+      "InOrganization",
+      "NotInOrganization",
+      "None"
+     ],
+     "group": "Conditions"
+    },
+    "AnyOfRecipientAddressContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "AnyOfRecipientAddressMatchesPatterns": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "AttachmentIsNotLabeled": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "ContentCharacterSetContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "ContentExtensionMatchesWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "ContentFileTypeMatches": {
+     "type": "list",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "ContentIsNotLabeled": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "ContentIsShared": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "ContentPropertyContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "DocumentContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "DocumentCreatedBy": {
+     "type": "list",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "DocumentCreatedByMemberOf": {
+     "type": "list",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "DocumentIsPasswordProtected": {
+     "type": "bool",
+     "group": "Conditions"
+    },
+    "DocumentIsUnsupported": {
+     "type": "bool",
+     "group": "Conditions"
+    },
+    "DocumentMatchesPatterns": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "DocumentNameMatchesPatterns": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "DocumentNameMatchesWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "DocumentSizeOver": {
+     "type": "text",
+     "group": "Conditions"
+    },
+    "From": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "FromAddressContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "FromAddressMatchesPatterns": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "FromMemberOf": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "FromScope": {
+     "type": "enum",
+     "options": [
+      "InOrganization",
+      "NotInOrganization"
+     ],
+     "group": "Conditions"
+    },
+    "HasActivity": {
+     "type": "text",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "HasSenderOverride": {
+     "type": "bool",
+     "group": "Conditions"
+    },
+    "HeaderContainsWords": {
+     "type": "keyValues",
+     "group": "Conditions"
+    },
+    "HeaderMatchesPatterns": {
+     "type": "keyValues",
+     "group": "Conditions"
+    },
+    "MessageIsNotLabeled": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "Conditions"
+    },
+    "MessageSizeOver": {
+     "type": "text",
+     "group": "Conditions"
+    },
+    "MessageTypeMatches": {
+     "type": "enum",
+     "options": [
+      "ApprovalRequest",
+      "AutomaticForward",
+      "AutomaticReply",
+      "Calendaring",
+      "Encrypted",
+      "PermissionControlled",
+      "ReadReceipt",
+      "Signed"
+     ],
+     "group": "Conditions"
+    },
+    "ProcessingLimitExceeded": {
+     "type": "bool",
+     "group": "Conditions"
+    },
+    "RecipientADAttributeContainsWords": {
+     "type": "keyValues",
+     "group": "Conditions"
+    },
+    "RecipientADAttributeMatchesPatterns": {
+     "type": "keyValues",
+     "group": "Conditions"
+    },
+    "RecipientDomainIs": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SenderADAttributeContainsWords": {
+     "type": "keyValues",
+     "group": "Conditions"
+    },
+    "SenderADAttributeMatchesPatterns": {
+     "type": "keyValues",
+     "group": "Conditions"
+    },
+    "SenderAddressLocation": {
+     "type": "enum",
+     "options": [
+      "Header",
+      "Envelope",
+      "HeaderOrEnvelope",
+      "From",
+      "FromAddressContainsWords",
+      "FromAddressMatchesPatterns",
+      "FromMemberOf",
+      "SenderDomainIs"
+     ],
+     "group": "Conditions"
+    },
+    "SenderDomainIs": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SenderIPRanges": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SentTo": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SentToMemberOf": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SharedByIRMUserRisk": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SubjectContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SubjectMatchesPatterns": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SubjectOrBodyContainsWords": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "SubjectOrBodyMatchesPatterns": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "UnscannableDocumentExtensionIs": {
+     "type": "list",
+     "group": "Conditions"
+    },
+    "WithImportance": {
+     "type": "enum",
+     "options": [
+      "Low",
+      "Normal",
+      "High"
+     ],
+     "group": "Conditions"
+    },
+    "ExceptIfContentContainsSensitiveInformation": {
+     "type": "sensitiveInfo",
+     "group": "Exceptions"
+    },
+    "ExceptIfAccessScope": {
+     "type": "enum",
+     "options": [
+      "InOrganization",
+      "NotInOrganization",
+      "None"
+     ],
+     "group": "Exceptions"
+    },
+    "ExceptIfAnyOfRecipientAddressContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfAnyOfRecipientAddressMatchesPatterns": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfContentCharacterSetContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfContentExtensionMatchesWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfContentFileTypeMatches": {
+     "type": "list",
+     "undocumented": true,
+     "group": "Exceptions"
+    },
+    "ExceptIfContentIsShared": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "Exceptions"
+    },
+    "ExceptIfContentPropertyContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentCreatedBy": {
+     "type": "list",
+     "undocumented": true,
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentCreatedByMemberOf": {
+     "type": "list",
+     "undocumented": true,
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentIsPasswordProtected": {
+     "type": "bool",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentIsUnsupported": {
+     "type": "bool",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentMatchesPatterns": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentNameMatchesPatterns": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentNameMatchesWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfDocumentSizeOver": {
+     "type": "text",
+     "group": "Exceptions"
+    },
+    "ExceptIfFrom": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfFromAddressContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfFromAddressMatchesPatterns": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfFromMemberOf": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfFromScope": {
+     "type": "enum",
+     "options": [
+      "InOrganization",
+      "NotInOrganization"
+     ],
+     "group": "Exceptions"
+    },
+    "ExceptIfHasSenderOverride": {
+     "type": "bool",
+     "group": "Exceptions"
+    },
+    "ExceptIfHeaderContainsWords": {
+     "type": "keyValues",
+     "group": "Exceptions"
+    },
+    "ExceptIfHeaderMatchesPatterns": {
+     "type": "keyValues",
+     "group": "Exceptions"
+    },
+    "ExceptIfMessageSizeOver": {
+     "type": "text",
+     "group": "Exceptions"
+    },
+    "ExceptIfMessageTypeMatches": {
+     "type": "enum",
+     "options": [
+      "ApprovalRequest",
+      "AutomaticForward",
+      "AutomaticReply",
+      "Calendaring",
+      "Encrypted",
+      "PermissionControlled",
+      "ReadReceipt",
+      "Signed"
+     ],
+     "group": "Exceptions"
+    },
+    "ExceptIfProcessingLimitExceeded": {
+     "type": "bool",
+     "group": "Exceptions"
+    },
+    "ExceptIfRecipientADAttributeContainsWords": {
+     "type": "keyValues",
+     "group": "Exceptions"
+    },
+    "ExceptIfRecipientADAttributeMatchesPatterns": {
+     "type": "keyValues",
+     "group": "Exceptions"
+    },
+    "ExceptIfRecipientDomainIs": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSenderADAttributeContainsWords": {
+     "type": "keyValues",
+     "group": "Exceptions"
+    },
+    "ExceptIfSenderADAttributeMatchesPatterns": {
+     "type": "keyValues",
+     "group": "Exceptions"
+    },
+    "ExceptIfSenderDomainIs": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSenderIPRanges": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSentTo": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSentToMemberOf": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSubjectContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSubjectMatchesPatterns": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSubjectOrBodyContainsWords": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfSubjectOrBodyMatchesPatterns": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfUnscannableDocumentExtensionIs": {
+     "type": "list",
+     "group": "Exceptions"
+    },
+    "ExceptIfWithImportance": {
+     "type": "enum",
+     "options": [
+      "Low",
+      "Normal",
+      "High"
+     ],
+     "group": "Exceptions"
+    },
+    "AddRecipients": {
+     "type": "keyValues",
+     "group": "Actions"
+    },
+    "ApplyBrandingTemplate": {
+     "type": "text",
+     "group": "Actions"
+    },
+    "ApplyHtmlDisclaimer": {
+     "type": "keyValues",
+     "keys": [
+      "Text",
+      "Location",
+      "FallbackAction"
+     ],
+     "group": "Actions"
+    },
+    "BlockAccess": {
+     "type": "bool",
+     "group": "Actions"
+    },
+    "BlockAccessScope": {
+     "type": "enum",
+     "options": [
+      "All",
+      "PerUser",
+      "PerAnonymousUser"
+     ],
+     "group": "Actions"
+    },
+    "EncryptRMSTemplate": {
+     "type": "text",
+     "group": "Actions"
+    },
+    "EndpointDlpRestrictions": {
+     "type": "hashtables",
+     "group": "Actions"
+    },
+    "EnforcePortalAccess": {
+     "type": "bool",
+     "group": "Actions"
+    },
+    "MipRestrictAccess": {
+     "type": "hashtables",
+     "undocumented": true,
+     "group": "Actions"
+    },
+    "Moderate": {
+     "type": "keyValues",
+     "group": "Actions"
+    },
+    "ModifySubject": {
+     "type": "keyValues",
+     "keys": [
+      "Replace",
+      "Append",
+      "Prepend"
+     ],
+     "group": "Actions"
+    },
+    "NonBifurcatingAccessScope": {
+     "type": "enum",
+     "options": [
+      "HasInternal",
+      "HasExternal",
+      "None"
+     ],
+     "group": "Actions"
+    },
+    "OnPremisesScannerDlpRestrictions": {
+     "type": "hashtables",
+     "undocumented": true,
+     "group": "Actions"
+    },
+    "PrependSubject": {
+     "type": "text",
+     "group": "Actions"
+    },
+    "Quarantine": {
+     "type": "bool",
+     "group": "Actions"
+    },
+    "RedirectMessageTo": {
+     "type": "list",
+     "group": "Actions"
+    },
+    "RemoveHeader": {
+     "type": "list",
+     "group": "Actions"
+    },
+    "RemoveRMSTemplate": {
+     "type": "bool",
+     "group": "Actions"
+    },
+    "RestrictAccess": {
+     "type": "hashtables",
+     "undocumented": true,
+     "group": "Actions"
+    },
+    "RestrictWebGrounding": {
+     "type": "bool",
+     "group": "Actions"
+    },
+    "SetHeader": {
+     "type": "keyValues",
+     "group": "Actions"
+    },
+    "SharepointMoveToQuarantineLocation": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "Actions"
+    },
+    "TriggerPowerAutomateFlow": {
+     "type": "text",
+     "undocumented": true,
+     "group": "Actions"
+    },
+    "NotifyAllowOverride": {
+     "type": "list",
+     "allowed": [
+      "FalsePositive",
+      "WithAcknowledgement",
+      "WithoutJustification",
+      "WithJustification"
+     ],
+     "split": true,
+     "group": "User notifications"
+    },
+    "NotifyEmailCustomSenderDisplayName": {
+     "type": "text",
+     "undocumented": true,
+     "group": "User notifications"
+    },
+    "NotifyEmailCustomSubject": {
+     "type": "text",
+     "group": "User notifications"
+    },
+    "NotifyEmailCustomText": {
+     "type": "text",
+     "group": "User notifications"
+    },
+    "NotifyEmailExchangeIncludeAttachment": {
+     "type": "bool",
+     "undocumented": true,
+     "group": "User notifications"
+    },
+    "NotifyEmailOnedriveRemediationActions": {
+     "type": "text",
+     "undocumented": true,
+     "group": "User notifications"
+    },
+    "NotifyOverrideRequirements": {
+     "type": "text",
+     "undocumented": true,
+     "group": "User notifications"
+    },
+    "NotifyPolicyTipCustomDialog": {
+     "type": "text",
+     "undocumented": true,
+     "group": "User notifications"
+    },
+    "NotifyPolicyTipCustomText": {
+     "type": "text",
+     "maxLength": 256,
+     "group": "User notifications"
+    },
+    "NotifyPolicyTipCustomTextTranslations": {
+     "type": "list",
+     "group": "User notifications"
+    },
+    "NotifyPolicyTipDisplayOption": {
+     "type": "enum",
+     "options": [
+      "Tip",
+      "Dialog"
+     ],
+     "group": "User notifications"
+    },
+    "NotifyPolicyTipUrl": {
+     "type": "text",
+     "group": "User notifications"
+    },
+    "NotifyUser": {
+     "type": "list",
+     "group": "User notifications"
+    },
+    "NotifyUserType": {
+     "type": "enum",
+     "options": [
+      "NotSet",
+      "Email",
+      "PolicyTip"
+     ],
+     "group": "User notifications"
+    },
+    "AlertProperties": {
+     "type": "keyValues",
+     "undocumented": true,
+     "group": "Alerts and incident reports"
+    },
+    "GenerateAlert": {
+     "type": "list",
+     "group": "Alerts and incident reports"
+    },
+    "GenerateIncidentReport": {
+     "type": "list",
+     "group": "Alerts and incident reports"
+    },
+    "IncidentReportContent": {
+     "type": "list",
+     "allowed": [
+      "All",
+      "Default",
+      "DetectionDetails",
+      "Detections",
+      "DocumentAuthor",
+      "DocumentLastModifier",
+      "MatchedItem",
+      "OriginalContent",
+      "RulesMatched",
+      "Service",
+      "Severity",
+      "Title"
+     ],
+     "split": true,
+     "group": "Alerts and incident reports"
+    }
+   }
+  }
+ },
+ "purview:label": {
+  "cmdlet": "Set-Label",
+  "createCmdlet": "New-Label",
+  "removeCmdlet": "Remove-Label",
+  "nameMaxLength": 64,
+  "params": {
+   "DisplayName": {
+    "type": "text",
+    "group": "Label",
+    "maxLength": 64
+   },
+   "Tooltip": {
+    "type": "text",
+    "group": "Label"
+   },
+   "Comment": {
+    "type": "text",
+    "group": "Label"
+   },
+   "ContentType": {
+    "type": "multi",
+    "options": [
+     "File",
+     "Email",
+     "Site",
+     "UnifiedGroup",
+     "PurviewAssets",
+     "Teamwork",
+     "SchematizedData"
+    ],
+    "split": true,
+    "join": ", ",
+    "group": "Label"
+   },
+   "Priority": {
+    "type": "int",
+    "setOnly": true,
+    "group": "Label"
+   },
+   "DefaultContentLabel": {
+    "type": "text",
+    "group": "Label"
+   },
+   "EncryptionAipTemplateScopes": {
+    "type": "text",
+    "createOnly": true,
+    "group": "Encryption"
+   },
+   "EncryptionContentExpiredOnDateInDaysOrNever": {
+    "type": "text",
+    "group": "Encryption"
+   },
+   "EncryptionDoNotForward": {
+    "type": "bool",
+    "group": "Encryption"
+   },
+   "EncryptionEnabled": {
+    "type": "bool",
+    "group": "Encryption"
+   },
+   "EncryptionEncryptOnly": {
+    "type": "bool",
+    "group": "Encryption"
+   },
+   "EncryptionOfflineAccessDays": {
+    "type": "int",
+    "group": "Encryption"
+   },
+   "EncryptionPromptUser": {
+    "type": "bool",
+    "group": "Encryption"
+   },
+   "EncryptionProtectionType": {
+    "type": "enum",
+    "options": [
+     "Template",
+     "RemoveProtection",
+     "UserDefined"
+    ],
+    "group": "Encryption"
+   },
+   "EncryptionRightsDefinitions": {
+    "type": "text",
+    "group": "Encryption"
+   },
+   "EncryptionRightsUrl": {
+    "type": "text",
+    "group": "Encryption"
+   },
+   "EncryptionTemplateId": {
+    "type": "text",
+    "createOnly": true,
+    "group": "Encryption"
+   },
+   "TeamsAllowedPresenters": {
+    "type": "enum",
+    "options": [
+     "Everyone",
+     "Organization",
+     "Organizer",
+     "RoleIsPresenter"
+    ],
+    "group": "Teams meetings and chats"
+   },
+   "TeamsAllowMeetingChat": {
+    "type": "enum",
+    "options": [
+     "Enabled",
+     "Disabled",
+     "Limited"
+    ],
+    "group": "Teams meetings and chats"
+   },
+   "TeamsAllowPrivateTeamsToBeDiscoverableUsingSearch": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsBypassLobbyForDialInUsers": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsChannelProtectionEnabled": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsChannelSharedWithExternalTenants": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsChannelSharedWithPrivateTeamsOnly": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsChannelSharedWithSameLabelOnly": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsCopyRestrictionEnforced": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsDetectSensitiveContentDuringScreenSharingEnabled": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsDisableLobby": {
+    "type": "bool",
+    "undocumented": true,
+    "group": "Teams meetings and chats"
+   },
+   "TeamsEndToEndEncryptionEnabled": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsLobbyBypassScope": {
+    "type": "enum",
+    "options": [
+     "Everyone",
+     "Invited",
+     "Organization",
+     "OrganizationAndFederated",
+     "OrganizationExcludingGuests",
+     "Organizer"
+    ],
+    "group": "Teams meetings and chats"
+   },
+   "TeamsLobbyRestrictionEnforced": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsPresentersRestrictionEnforced": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsProtectionEnabled": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsRecordAutomatically": {
+    "type": "bool",
+    "group": "Teams meetings and chats"
+   },
+   "TeamsVideoWatermark": {
+    "type": "enum",
+    "options": [
+     "None",
+     "EnabledForContentSharing",
+     "EnabledForVideo"
+    ],
+    "group": "Teams meetings and chats"
+   },
+   "TeamsWhoCanRecord": {
+    "type": "enum",
+    "options": [
+     "Organizer",
+     "Coorganizers",
+     "Presenters"
+    ],
+    "group": "Teams meetings and chats"
+   },
+   "ApplyContentMarkingFooterAlignment": {
+    "type": "enum",
+    "options": [
+     "Left",
+     "Center",
+     "Right"
+    ],
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingFooterEnabled": {
+    "type": "bool",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingFooterFontColor": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingFooterFontName": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingFooterFontSize": {
+    "type": "int",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingFooterMargin": {
+    "type": "int",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingFooterText": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderAlignment": {
+    "type": "enum",
+    "options": [
+     "Left",
+     "Center",
+     "Right"
+    ],
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderEnabled": {
+    "type": "bool",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderFontColor": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderFontName": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderFontSize": {
+    "type": "int",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderMargin": {
+    "type": "int",
+    "group": "Content marking"
+   },
+   "ApplyContentMarkingHeaderText": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyDynamicWatermarkingEnabled": {
+    "type": "bool",
+    "group": "Content marking"
+   },
+   "ApplyWaterMarkingEnabled": {
+    "type": "bool",
+    "group": "Content marking"
+   },
+   "ApplyWaterMarkingFontColor": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyWaterMarkingFontName": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "ApplyWaterMarkingFontSize": {
+    "type": "int",
+    "group": "Content marking"
+   },
+   "ApplyWaterMarkingLayout": {
+    "type": "enum",
+    "options": [
+     "Horizontal",
+     "Diagonal"
+    ],
+    "group": "Content marking"
+   },
+   "ApplyWaterMarkingText": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "DynamicWatermarkDisplay": {
+    "type": "text",
+    "group": "Content marking"
+   },
+   "SiteAndGroupProtectionAllowAccessToGuestUsers": {
+    "type": "bool",
+    "group": "Groups and sites"
+   },
+   "SiteAndGroupProtectionAllowEmailFromGuestUsers": {
+    "type": "bool",
+    "group": "Groups and sites"
+   },
+   "SiteAndGroupProtectionAllowFullAccess": {
+    "type": "bool",
+    "group": "Groups and sites"
+   },
+   "SiteAndGroupProtectionAllowLimitedAccess": {
+    "type": "bool",
+    "group": "Groups and sites"
+   },
+   "SiteAndGroupProtectionBlockAccess": {
+    "type": "bool",
+    "group": "Groups and sites"
+   },
+   "SiteAndGroupProtectionEnabled": {
+    "type": "bool",
+    "group": "Groups and sites"
+   },
+   "SiteAndGroupProtectionPrivacy": {
+    "type": "enum",
+    "options": [
+     "Public",
+     "Private"
+    ],
+    "group": "Groups and sites"
+   },
+   "SiteExternalSharingControlType": {
+    "type": "enum",
+    "options": [
+     "ExternalUserAndGuestSharing",
+     "ExternalUserSharingOnly",
+     "ExistingExternalUserSharingOnly",
+     "Disabled"
+    ],
+    "group": "Groups and sites"
+   },
+   "AdvancedSettings": {
+    "type": "keyValues",
+    "keys": [
+     "BlockContentAnalysisServices",
+     "Color",
+     "DefaultSharingScope",
+     "DefaultShareLinkPermission",
+     "DefaultShareLinkToExistingAccess",
+     "DefaultSubLabelId",
+     "MembersCanShare",
+     "SMimeEncrypt",
+     "SMimeSign"
+    ],
+    "group": "Advanced settings"
+   }
+  }
+ },
+ "purview:labelPolicy": {
+  "cmdlet": "Set-LabelPolicy",
+  "createCmdlet": "New-LabelPolicy",
+  "removeCmdlet": "Remove-LabelPolicy",
+  "nameMaxLength": 64,
+  "params": {
+   "Labels": {
+    "type": "list",
+    "add": "AddLabels",
+    "remove": "RemoveLabels",
+    "group": "Policy"
+   },
+   "Comment": {
+    "type": "text",
+    "group": "Policy"
+   },
+   "ExchangeAdaptiveScopes": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Publish to"
+   },
+   "ExchangeAdaptiveScopesException": {
+    "type": "list",
+    "undocumented": true,
+    "group": "Publish to"
+   },
+   "ExchangeLocation": {
+    "type": "list",
+    "add": "AddExchangeLocation",
+    "remove": "RemoveExchangeLocation",
+    "group": "Publish to"
+   },
+   "ExchangeLocationException": {
+    "type": "list",
+    "add": "AddExchangeLocationException",
+    "remove": "RemoveExchangeLocationException",
+    "group": "Publish to"
+   },
+   "ModernGroupLocation": {
+    "type": "list",
+    "add": "AddModernGroupLocation",
+    "remove": "RemoveModernGroupLocation",
+    "group": "Publish to"
+   },
+   "PolicyRBACScopes": {
+    "type": "list",
+    "group": "Publish to"
+   },
+   "AdvancedSettings": {
+    "type": "keyValues",
+    "keys": [
+     "AttachmentAction",
+     "EnableAudit",
+     "EnableRevokeGuiSupport",
+     "DisableMandatoryInOutlook",
+     "DisableShowSensitiveContent",
+     "OutlookDefaultLabel",
+     "TeamworkMandatory",
+     "teamworkdefaultlabelid",
+     "HideBarByDefault",
+     "powerbimandatory",
+     "powerbidefaultlabelid"
+    ],
+    "group": "Policy settings"
+   }
+  }
+ },
+ "purview:adaptiveScope": {
+  "cmdlet": "Set-AdaptiveScope",
+  "createCmdlet": "New-AdaptiveScope",
+  "removeCmdlet": "Remove-AdaptiveScope",
+  "params": {
+   "LocationType": {
+    "type": "enum",
+    "options": [
+     "User",
+     "Group",
+     "Site"
+    ],
+    "createOnly": true,
+    "group": "Scope"
+   },
+   "Comment": {
+    "type": "text",
+    "group": "Scope"
+   },
+   "AdministrativeUnit": {
+    "type": "text",
+    "undocumented": true,
+    "group": "Scope"
+   },
+   "FilterConditions": {
+    "type": "json",
+    "group": "Query"
+   },
+   "RawQuery": {
+    "type": "text",
+    "group": "Query"
+   }
+  }
+ },
+ "purview:collection": {
+  "cmdlet": "Set-FeatureConfiguration",
+  "createCmdlet": "New-FeatureConfiguration",
+  "removeCmdlet": "Remove-FeatureConfiguration",
+  "createWith": {
+   "FeatureScenario": "KnowYourData"
+  },
+  "state": {
+   "param": "Mode",
+   "on": "Enable",
+   "off": "Disable"
+  },
+  "params": {
+   "Mode": {
+    "type": "enum",
+    "options": [
+     "Enable",
+     "Disable"
+    ],
+    "group": "Policy"
+   },
+   "Comment": {
+    "type": "text",
+    "group": "Policy"
+   },
+   "Locations": {
+    "type": "json",
+    "group": "Configuration"
+   },
+   "ScenarioConfig": {
+    "type": "json",
+    "group": "Configuration"
+   }
+  }
+ },
+ "purview:insiderRisk": {
+  "cmdlet": "Set-InsiderRiskPolicy",
+  "createCmdlet": "New-InsiderRiskPolicy",
+  "removeCmdlet": "Remove-InsiderRiskPolicy",
+  "undocumented": true,
+  "state": {
+   "param": "Enabled",
+   "on": true,
+   "off": false
+  },
+  "params": {
+   "InsiderRiskScenario": {
+    "type": "text",
+    "createOnly": true,
+    "group": "Policy",
+    "undocumented": true
+   },
+   "Indicators": {
+    "type": "list",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "ExtensibleIndicators": {
+    "type": "list",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "Triggers": {
+    "type": "list",
+    "with": [
+     "TriggerInsightGroups"
+    ],
+    "group": "Policy",
+    "undocumented": true
+   },
+   "TriggerInsightGroups": {
+    "type": "list",
+    "with": [
+     "Triggers"
+    ],
+    "group": "Policy",
+    "undocumented": true
+   },
+   "HistoricTimeSpan": {
+    "type": "int",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "InScopeTimeSpan": {
+    "type": "int",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "FutureTerminationWindow": {
+    "type": "int",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "PastTerminationWindow": {
+    "type": "int",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "IsPriorityContentOnlyScoring": {
+    "type": "bool",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "SessionRecordingSettings": {
+    "type": "text",
+    "group": "Policy",
+    "undocumented": true
+   },
+   "ExchangeLocation": {
+    "type": "list",
+    "add": "AddExchangeLocation",
+    "remove": "RemoveExchangeLocation",
+    "group": "Policy",
+    "undocumented": true
+   }
+  }
+ }
+}

@@ -306,8 +306,11 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
     }
 }
 
+/// With the Exchange Online token, Defender for Office policies are written under `defender-for-office/`;
+/// with the Security & Compliance token, Purview policies and labels under `purview/`.
 pub async fn export_tenant_pack<F>(
     access_token: &str,
+    admin: &crate::exchange_write::AdminTokens,
     dest: &Path,
     options: PackExportOptions,
     mut on_progress: F,
@@ -457,6 +460,35 @@ where
             }
             PreparedExport::Skipped { label, message } => {
                 skipped.push(format!("{label} ({message})"));
+            }
+        }
+    }
+
+    let services = [
+        (admin.exchange.as_ref(), crate::exchange_write::PACK_KINDS, "defender-for-office", "Defender for Office"),
+        (admin.compliance.as_ref(), crate::exchange_write::PURVIEW_PACK_KINDS, "purview", "Purview"),
+    ];
+    for (auth, kinds, dir, service) in services {
+        let Some((admin_token, tenant_id)) = auth else { continue };
+        on_progress(progress("export", total, total.max(1), &format!("Reading {service} policies…")));
+        for ((kind, folder, label), rows) in crate::exchange_write::pack_rows(admin_token, tenant_id, kinds).await {
+            let rows = match rows {
+                Ok(rows) => rows,
+                Err(error) => {
+                    warnings.push(format!("{service} · {label}: {error}"));
+                    continue;
+                }
+            };
+            for row in rows {
+                let name = crate::exchange_write::pack_name(kind, &row);
+                let rel = writer.unique_rel(&format!("{dir}/{folder}"), &name, "json");
+                let source_id = row["id"].as_str().unwrap_or_default();
+                let document = json!({
+                    "axisExport": envelope(kind, source_id, &exported_at),
+                    "object": crate::exchange_write::pack_object(kind, &row),
+                });
+                writer.write_json(&rel, &document)?;
+                writer.add_include(&rel, false);
             }
         }
     }

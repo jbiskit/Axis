@@ -1,16 +1,26 @@
+import { useState } from "react";
+import { PURVIEW_KINDS, PURVIEW_SWITCH_KINDS } from "../../lib/defender/mdoCatalog";
+import { WriteActionButton } from "../../lib/readOnly";
+import type { ReviewKind } from "../../lib/tauri";
+import { DefenderImportDialog } from "./DefenderCreateDialog";
+import { DefenderDetails, EnableActions } from "./DefenderWorkspace";
+import { PurviewCreateDialog } from "./PurviewCreateDialog";
 import {
+  asList,
   asRecord,
   humanize,
   isoDate,
   ReviewSections,
   ReviewWorkbench,
   type ReviewColumn,
+  type ReviewHelpers,
   type ReviewRow,
   type ReviewSection,
 } from "./ReviewWorkbench";
 import { PurviewOverview } from "./PurviewOverview";
 
-const RETENTION_LABELS_PATH = "/purview/data-lifecycle/retention-labels";
+const COMPLIANCE_NOTE =
+  "Read and changed through Security & Compliance PowerShell (not Graph). Needs Axis signed in with your own app registration, consented for Office 365 Exchange Online, and a Purview role that can manage these policies.";
 
 // Sensitivity labels come from Security & Compliance Get-Label (every label, with parent label groups).
 
@@ -18,12 +28,7 @@ const labelTitle = (row: ReviewRow) => String(row.DisplayName ?? row.Name ?? row
 const labelParent = (row: ReviewRow) => (typeof row.ParentId === "string" && row.ParentId ? row.ParentId : null);
 const labelActions = (row: ReviewRow) => (Array.isArray(row.LabelActions) ? row.LabelActions.map(asRecord) : []);
 const labelKind = (row: ReviewRow) => (row.IsLabelGroup ? "Label group" : row.IsParent ? "Parent label" : "Label");
-const labelScope = (row: ReviewRow) =>
-  String(row.ContentType ?? "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter((value) => value && value !== "None")
-    .join(", ");
+const labelScope = (row: ReviewRow) => asList(row.ContentType).join(", ");
 /** Action types are cmdlet tokens ("encrypt", "applycontentmarking"); no published copy exists. */
 const protectionSummary = (row: ReviewRow) => labelActions(row).map((action) => humanize(action.Type)).join(", ");
 
@@ -118,6 +123,37 @@ function retentionSections(row: ReviewRow): ReviewSection[] {
   ];
 }
 
+const modified = (row: ReviewRow) => isoDate(row.WhenChangedUTC ?? row.WhenChanged);
+/** Learn's names for the DLP Mode values. */
+const MODES: Record<string, string> = {
+  Enable: "On",
+  Disable: "Off",
+  TestWithNotifications: "Test with policy tips",
+  TestWithoutNotifications: "Test",
+};
+const mode = (row: ReviewRow) => MODES[String(row.Mode ?? "")] ?? humanize(row.Mode);
+/** Learn: policies DSPM for AI creates are named "DSPM for AI - …". */
+const dspm = (row: ReviewRow) => (String(row.Name ?? "").startsWith("DSPM for AI") ? "DSPM for AI" : "");
+const distribution = (row: ReviewRow) => humanize(row.DistributionStatus);
+const WORKLOADS: Array<[string, string]> = [
+  ["ExchangeLocation", "Exchange"],
+  ["SharePointLocation", "SharePoint"],
+  ["OneDriveLocation", "OneDrive"],
+  ["TeamsLocation", "Teams"],
+  ["EndpointDlpLocation", "Devices"],
+  ["OnPremisesScannerDlpLocation", "On-premises"],
+  ["PowerBIDlpLocation", "Power BI"],
+  ["ThirdPartyAppDlpLocation", "Cloud apps"],
+];
+const workloads = (row: ReviewRow) =>
+  WORKLOADS.filter(([key]) => asList(row[key]).length)
+    .map(([, name]) => name)
+    .join(", ");
+const published = (row: ReviewRow) => {
+  const people = [...asList(row.ExchangeLocation), ...asList(row.ModernGroupLocation)];
+  return people.some((entry) => entry.toLowerCase() === "all") ? "Everyone" : people.length ? `${people.length}` : "";
+};
+
 const LABEL_COLUMNS: ReviewColumn[] = [
   { key: "priority", label: "Priority", value: (row) => (row.Priority != null ? String(row.Priority) : "") },
   { key: "kind", secondary: true, label: "Kind", value: labelKind },
@@ -136,39 +172,166 @@ const RETENTION_COLUMNS: ReviewColumn[] = [
   { key: "modified", secondary: true, label: "Modified", value: (row) => isoDate(row.lastModifiedDateTime ?? row.createdDateTime) },
 ];
 
+type PurviewPage = {
+  path: string;
+  kind: ReviewKind;
+  eyebrow: string;
+  title: string;
+  /** One item, for "New …". */
+  noun?: string;
+  description: string;
+  note?: string;
+  columns: ReviewColumn[];
+  /** Read-only inspector sections; editable kinds show the editor and the remaining details instead. */
+  sections?: (row: ReviewRow) => ReviewSection[];
+  titleOf?: (row: ReviewRow) => string;
+  parentOf?: (row: ReviewRow) => string | null;
+  defaultSort?: string;
+};
+
+const PAGES: PurviewPage[] = [
+  {
+    path: "/purview/dlp/policies",
+    kind: "purview:dlp",
+    noun: "DLP policy",
+    eyebrow: "Purview · Data loss prevention",
+    title: "DLP policies",
+    description: "Data loss prevention policies with their locations and rules: what they look for and what they do.",
+    columns: [
+      { key: "status", label: "Status", value: mode },
+      { key: "priority", label: "Priority", value: (row) => (row.Priority != null ? String(row.Priority) : "") },
+      { key: "rules", label: "Rules", value: (row) => String(Array.isArray(row.rules) ? row.rules.length : 0) },
+      { key: "locations", label: "Locations", value: workloads },
+      { key: "dspm", secondary: true, label: "Created by", value: dspm },
+      { key: "distribution", secondary: true, label: "Distribution", value: distribution },
+      { key: "modified", secondary: true, label: "Modified", value: modified },
+    ],
+    defaultSort: "priority",
+  },
+  {
+    path: "/purview/information-protection/sensitivity-labels",
+    kind: "purview:label",
+    noun: "sensitivity label",
+    eyebrow: "Purview · Information Protection",
+    title: "Sensitivity labels",
+    description: "Every sensitivity label and label group, with priority, scope and protection settings.",
+    columns: LABEL_COLUMNS,
+    sections: labelSections,
+    titleOf: labelTitle,
+    parentOf: labelParent,
+    defaultSort: "priority",
+  },
+  {
+    path: "/purview/information-protection/label-policies",
+    kind: "purview:labelPolicy",
+    noun: "label policy",
+    eyebrow: "Purview · Information Protection",
+    title: "Label policies",
+    description: "Which sensitivity labels are published to whom, with the policy settings for Office apps.",
+    columns: [
+      { key: "labels", label: "Labels", value: (row) => String(asList(row.Labels).length) },
+      { key: "published", label: "Published to", value: published },
+      { key: "distribution", secondary: true, label: "Distribution", value: distribution },
+      { key: "modified", secondary: true, label: "Modified", value: modified },
+    ],
+  },
+  {
+    path: "/purview/data-lifecycle/adaptive-scopes",
+    kind: "purview:adaptiveScope",
+    noun: "adaptive scope",
+    eyebrow: "Purview · Data lifecycle",
+    title: "Adaptive scopes",
+    description: "Users, groups or sites chosen by a query on their attributes. DLP, label and insider risk policies can use them.",
+    columns: [
+      { key: "type", label: "Covers", value: (row) => humanize(row.LocationType) },
+      { key: "query", label: "Query", value: (row) => String(row.RawQuery ?? "") || (row.FilterConditions ? "Filter conditions" : "") },
+      { key: "modified", secondary: true, label: "Modified", value: modified },
+    ],
+  },
+  {
+    path: "/purview/insider-risk/policies",
+    kind: "purview:insiderRisk",
+    noun: "insider risk policy copy",
+    eyebrow: "Purview · Insider risk management",
+    title: "Insider risk policies",
+    description: "Insider risk policies with their template. Copy, export, import, turn on or off and delete them here.",
+    note: `${COMPLIANCE_NOTE} Microsoft hasn't published a reference for these cmdlets, so settings are changed in the Purview portal.`,
+    columns: [
+      { key: "template", label: "Template", value: (row) => humanize(row.InsiderRiskScenario) },
+      { key: "status", label: "Status", value: (row) => (row.Enabled === false ? "Off" : "On") },
+      { key: "dspm", secondary: true, label: "Created by", value: dspm },
+      { key: "modified", secondary: true, label: "Modified", value: modified },
+    ],
+  },
+  {
+    path: "/purview/dspm/collection-policies",
+    kind: "purview:collection",
+    noun: "collection policy",
+    eyebrow: "Purview · DSPM",
+    title: "Collection policies",
+    description: "What DSPM collects from AI apps and browsers: activities, sensitive information types and file types, per location.",
+    note: `${COMPLIANCE_NOTE} Collection policies use preview cmdlets (Learn).`,
+    columns: [
+      { key: "status", label: "Status", value: mode },
+      { key: "dspm", secondary: true, label: "Created by", value: dspm },
+      { key: "modified", secondary: true, label: "Modified", value: modified },
+    ],
+  },
+  {
+    path: "/purview/data-lifecycle/retention-labels",
+    kind: "retentionLabel",
+    eyebrow: "Purview · Data lifecycle",
+    title: "Retention labels",
+    description: "Every retention label with how long it keeps content and what happens afterwards.",
+    note: "Read from Graph. Retention policies and label publishing need a Security & Compliance search-only session that Axis can't open, so they're changed in the Purview portal.",
+    columns: RETENTION_COLUMNS,
+    sections: retentionSections,
+  },
+];
+
+/** New and Import in the page header. */
+function PurviewPageActions({ page, helpers }: { page: PurviewPage; helpers: ReviewHelpers }) {
+  const [open, setOpen] = useState<"create" | "import" | null>(null);
+  const close = () => setOpen(null);
+  return (
+    <>
+      <WriteActionButton type="button" className="axis-btn" onClick={() => setOpen("import")}>
+        Import JSON
+      </WriteActionButton>
+      <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setOpen("create")}>
+        {page.kind === "purview:insiderRisk" ? "Copy" : "New"}
+      </WriteActionButton>
+      {open === "create" ? <PurviewCreateDialog kind={page.kind} title={`New ${page.noun ?? "item"}`} helpers={helpers} onClose={close} /> : null}
+      {open === "import" ? <DefenderImportDialog kind={page.kind} title={`Import into ${page.title}`} helpers={helpers} onClose={close} /> : null}
+    </>
+  );
+}
+
 export function PurviewWorkspace({ route, signedIn }: { route: { pathname: string; search: URLSearchParams }; signedIn: boolean }) {
   const { pathname, search } = route;
-  if (pathname === "/purview" || pathname === "/purview/overview") return <PurviewOverview signedIn={signedIn} />;
-  if (pathname === RETENTION_LABELS_PATH) {
-    return (
-      <ReviewWorkbench
-        key="retentionLabel"
-        kind="retentionLabel"
-        eyebrow="Purview · Data lifecycle"
-        title="Retention labels"
-        description="Every retention label with how long it keeps content and what happens afterwards."
-        columns={RETENTION_COLUMNS}
-        summary={(row) => <ReviewSections sections={retentionSections(row)} />}
-        pathname={pathname}
-        search={search}
-        signedIn={signedIn}
-      />
-    );
-  }
+  const page = PAGES.find((candidate) => candidate.path === pathname);
+  if (!page) return <PurviewOverview signedIn={signedIn} />;
+  const writable = PURVIEW_KINDS.has(page.kind);
   return (
     <ReviewWorkbench
-      key="purview:label"
-      kind="purview:label"
-      eyebrow="Purview · Information Protection"
-      title="Sensitivity labels"
-      description="Every sensitivity label and label group, with priority, scope and protection settings."
-      note="Read from Security & Compliance PowerShell (not Graph). Needs Axis signed in with your own app registration, consented for Office 365 Exchange Online, and a Purview role that can read labels."
-      columns={LABEL_COLUMNS}
-      summary={(row) => <ReviewSections sections={labelSections(row)} />}
-      titleOf={labelTitle}
-      parentOf={labelParent}
-      defaultSort="priority"
-      pathname={pathname}
+      key={page.kind}
+      kind={page.kind}
+      eyebrow={page.eyebrow}
+      title={page.title}
+      description={page.description}
+      note={page.note ?? (writable ? COMPLIANCE_NOTE : undefined)}
+      columns={page.columns}
+      summary={(row) =>
+        page.sections ? <ReviewSections sections={page.sections(row)} /> : <DefenderDetails kind={page.kind} row={row} />
+      }
+      headerActions={writable ? (helpers) => <PurviewPageActions page={page} helpers={helpers} /> : undefined}
+      bulkActions={PURVIEW_SWITCH_KINDS.has(page.kind) ? (rows, helpers) => <EnableActions kind={page.kind} rows={rows} helpers={helpers} /> : undefined}
+      canDeleteRow={writable ? () => true : undefined}
+      inspectorNote={writable ? "" : undefined}
+      titleOf={page.titleOf ?? ((row) => String(row.DisplayName ?? row.Name ?? row.id ?? "Untitled"))}
+      parentOf={page.parentOf}
+      defaultSort={page.defaultSort}
+      pathname={page.path}
       search={search}
       signedIn={signedIn}
     />

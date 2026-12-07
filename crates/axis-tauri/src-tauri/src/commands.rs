@@ -663,7 +663,8 @@ pub async fn plan_pack_kit_apply_cmd(
     if !root.is_dir() {
         return Err("Local pack folder is required to apply a kit.".into());
     }
-    plan_kit_apply(&token, &root, kit_rel_path.trim(), mode)
+    let exchange = pack_admin_tokens(&state).await;
+    plan_kit_apply(&token, &exchange, &root, kit_rel_path.trim(), mode)
         .await
         .map_err(|error| error.to_string())
 }
@@ -677,6 +678,7 @@ pub async fn apply_pack_kit_cmd(
     mode: String,
     keys: Vec<String>,
 ) -> Result<KitApplyResult, String> {
+    ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
         return Err("Sign in to apply a kit.".into());
     };
@@ -688,7 +690,8 @@ pub async fn apply_pack_kit_cmd(
     if keys.is_empty() {
         return Err("Select at least one object to apply.".into());
     }
-    apply_kit_apply(&token, &root, kit_rel_path.trim(), mode, &keys, |message| {
+    let exchange = pack_admin_tokens(&state).await;
+    apply_kit_apply(&token, &exchange, &root, kit_rel_path.trim(), mode, &keys, |message| {
         let _ = app.emit(KIT_APPLY_PROGRESS_EVENT, &message);
     })
     .await
@@ -731,15 +734,16 @@ pub async fn plan_pack_compare_cmd(
         return Err("Sign in to compare a pack with this tenant.".into());
     };
     let root = local_pack_root(&pack_root)?;
+    let exchange = pack_admin_tokens(&state).await;
     match kit_rel_path.as_deref().map(str::trim).filter(|kit| !kit.is_empty()) {
-        Some(kit) => plan_kit_apply(&token, &root, kit, RestoreMode::Add)
+        Some(kit) => plan_kit_apply(&token, &exchange, &root, kit, RestoreMode::Add)
             .await
             .map(|plan| PackComparePlan {
                 items: plan.items,
                 warnings: plan.warnings,
             })
             .map_err(|error| error.to_string()),
-        None => plan_restore(&token, &root, "pack", RestoreMode::Add, &[])
+        None => plan_restore(&token, &exchange, &root, "pack", RestoreMode::Add, &[])
             .await
             .map(|plan| PackComparePlan {
                 items: plan.items,
@@ -771,6 +775,7 @@ pub async fn apply_pack_changes_cmd(
     add_keys: Vec<String>,
     update_keys: Vec<String>,
 ) -> Result<PackApplyChangesResult, String> {
+    ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
         return Err("Sign in to apply pack changes.".into());
     };
@@ -784,6 +789,7 @@ pub async fn apply_pack_changes_cmd(
         .filter(|kit| !kit.is_empty())
         .map(str::to_string);
 
+    let exchange = pack_admin_tokens(&state).await;
     let mut out = PackApplyChangesResult {
         items: Vec::new(),
         added: 0,
@@ -801,13 +807,13 @@ pub async fn apply_pack_changes_cmd(
         };
         let (items, added, updated, skipped, failed, warnings) = match kit.as_deref() {
             Some(kit) => {
-                let result = apply_kit_apply(&token, &root, kit, mode, keys, progress)
+                let result = apply_kit_apply(&token, &exchange, &root, kit, mode, keys, progress)
                     .await
                     .map_err(|error| error.to_string())?;
                 (result.items, result.added, result.updated, result.skipped, result.failed, result.warnings)
             }
             None => {
-                let result = apply_restore(&token, &root, "pack", mode, keys, false, progress)
+                let result = apply_restore(&token, &exchange, &root, "pack", mode, keys, false, progress)
                     .await
                     .map_err(|error| error.to_string())?;
                 (result.items, result.added, result.updated, result.skipped, result.failed, result.warnings)
@@ -979,8 +985,10 @@ pub async fn client_container_export_snapshot_cmd(
         pack_name: Some(suggested.clone()),
     };
 
+    let exchange = pack_admin_tokens(&state).await;
     let pack = match export_tenant_pack(
         &token,
+        &exchange,
         &pack_root,
         options,
         |progress: PackExportProgress| {
@@ -1103,7 +1111,8 @@ async fn resolve_diff_side(
             pack_id: Some("live-diff".into()),
             pack_name: Some(pack_name.to_string()),
         };
-        match export_tenant_pack(&token, &temp, options, |progress: PackExportProgress| {
+        let exchange = pack_admin_tokens(&state).await;
+        match export_tenant_pack(&token, &exchange, &temp, options, |progress: PackExportProgress| {
             let _ = app.emit(PACK_EXPORT_PROGRESS_EVENT, &progress);
         })
         .await
@@ -1235,7 +1244,8 @@ pub async fn client_container_restore_plan_cmd(
     }
     let mode = RestoreMode::parse(&mode).map_err(|error| error.to_string())?;
     let pack = snapshot_pack_dir(&root, &snapshot_id).map_err(|error| error.to_string())?;
-    plan_restore(&token, &pack, snapshot_id.trim(), mode, &keys)
+    let exchange = pack_admin_tokens(&state).await;
+    plan_restore(&token, &exchange, &pack, snapshot_id.trim(), mode, &keys)
         .await
         .map_err(|error| error.to_string())
 }
@@ -1249,6 +1259,7 @@ pub async fn client_container_restore_apply_cmd(
     keys: Vec<String>,
     restore_assignments: Option<bool>,
 ) -> Result<RestoreApplyResult, String> {
+    ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
         return Err("Sign in to restore from a snapshot.".into());
     };
@@ -1270,8 +1281,10 @@ pub async fn client_container_restore_apply_cmd(
     }
     let mode = RestoreMode::parse(&mode).map_err(|error| error.to_string())?;
     let pack = snapshot_pack_dir(&root, &snapshot_id).map_err(|error| error.to_string())?;
+    let exchange = pack_admin_tokens(&state).await;
     apply_restore(
         &token,
+        &exchange,
         &pack,
         snapshot_id.trim(),
         mode,
@@ -1539,7 +1552,8 @@ pub async fn export_tenant_pack_cmd(
         pack_id,
         pack_name: Some(suggested),
     };
-    let result = export_tenant_pack(&token, &dest, options, |progress: PackExportProgress| {
+    let exchange = pack_admin_tokens(&state).await;
+    let result = export_tenant_pack(&token, &exchange, &dest, options, |progress: PackExportProgress| {
         let _ = app.emit(PACK_EXPORT_PROGRESS_EVENT, &progress);
     })
     .await
@@ -1743,6 +1757,7 @@ pub async fn undo_write_cmd(
     entry_id: String,
     force: Option<bool>,
 ) -> Result<axis_sdk::UndoOutcome, String> {
+    ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
         return Err("Not signed in.".into());
     };
@@ -2029,6 +2044,15 @@ pub struct GraphObjectDetailResponse {
     pub mode: &'static str,
 }
 
+/// Both admin API tokens for packs: Defender for Office rows need Exchange Online, Purview rows
+/// Security & Compliance. A sign-in without one leaves those rows out.
+async fn pack_admin_tokens(state: &State<'_, AppState>) -> axis_sdk::AdminTokens {
+    axis_sdk::AdminTokens {
+        exchange: state.auth.get_exchange_token().await.ok().flatten(),
+        compliance: state.auth.get_compliance_token().await.ok().flatten(),
+    }
+}
+
 /// Exchange token for `mdo:` kinds, Security & Compliance token for `purview:` kinds.
 async fn admin_api_token(
     state: &State<'_, AppState>,
@@ -2039,6 +2063,87 @@ async fn admin_api_token(
     } else {
         state.auth.get_exchange_token().await
     }
+}
+
+/// Exchange token for Defender for Office writes, Security & Compliance token for Purview writes. A
+/// Read-only sign-in still gets one that carries Exchange.Manage, so the session mode is checked first.
+async fn exchange_write_token(state: &State<'_, AppState>, kind: &str) -> Result<(String, String), String> {
+    ensure_write_allowed(state).await?;
+    admin_api_token(state, kind)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "This sign-in can't reach Exchange Online. Sign in again to grant Exchange.Manage.".to_string())
+}
+
+fn mdo_kind(kind: &str) -> Result<(), String> {
+    if axis_sdk::is_exchange_review_kind(kind) || axis_sdk::is_compliance_review_kind(kind) {
+        Ok(())
+    } else {
+        Err(format!("{kind} isn't a Defender for Office or Purview kind."))
+    }
+}
+
+/// Settable Defender for Office parameters per kind, with Standard/Strict values. Sent as the JSON
+/// text so the UI keeps the catalog's (the portal's) order.
+#[tauri::command]
+pub fn mdo_catalog_cmd() -> &'static str {
+    axis_sdk::MDO_CATALOG_JSON
+}
+
+/// Settable Purview parameters per kind, from Microsoft Learn. JSON text, like `mdo_catalog_cmd`.
+#[tauri::command]
+pub fn purview_catalog_cmd() -> &'static str {
+    axis_sdk::PURVIEW_CATALOG_JSON
+}
+
+/// Sensitive information types for the DLP condition picker (name, id, description, publisher).
+#[tauri::command]
+pub async fn purview_sensitive_types_cmd(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let (token, tenant_id) = admin_api_token(&state, "purview:dlp")
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "This sign-in can't reach Security & Compliance PowerShell.".to_string())?;
+    axis_sdk::fetch_sensitive_types(&token, &tenant_id).await.map_err(|error| error.to_string())
+}
+
+/// Creates (`id` None) or updates one Defender for Office object from a row. A dry run returns the
+/// cmdlet calls for review without running them.
+#[tauri::command]
+pub async fn exchange_save_cmd(
+    state: State<'_, AppState>,
+    kind: String,
+    id: Option<String>,
+    object: Value,
+    dry_run: bool,
+) -> Result<axis_sdk::ExchangeWriteResult, String> {
+    mdo_kind(&kind)?;
+    let (token, tenant_id) = exchange_write_token(&state, &kind).await?;
+    // Label policy locations read back as display names; removing one needs its address from Entra.
+    let graph_token = if kind == "purview:labelPolicy" { session_token(&state).await? } else { None };
+    let name = object["Name"].as_str().or(object["DomainName"].as_str()).unwrap_or("item");
+    let label = format!("{} {name}", if id.is_some() { "Update" } else { "Create" });
+    let save = axis_sdk::exchange_save(&token, &tenant_id, graph_token.as_deref(), &kind, id.as_deref(), &object, dry_run);
+    axis_sdk::with_write_operation(label, save).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn exchange_set_enabled_cmd(
+    state: State<'_, AppState>,
+    kind: String,
+    ids: Vec<String>,
+    enabled: bool,
+) -> Result<Vec<axis_sdk::ExchangeWriteResult>, String> {
+    mdo_kind(&kind)?;
+    let (token, tenant_id) = exchange_write_token(&state, &kind).await?;
+    let label = format!("Turn {} {} policies", if enabled { "on" } else { "off" }, ids.len());
+    let toggle = axis_sdk::exchange_set_enabled(&token, &tenant_id, &kind, &ids, enabled);
+    axis_sdk::with_write_operation(label, toggle).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn exchange_rotate_dkim_cmd(state: State<'_, AppState>, id: String) -> Result<axis_sdk::ExchangeWriteResult, String> {
+    let (token, tenant_id) = exchange_write_token(&state, "mdo:dkim").await?;
+    axis_sdk::exchange_rotate_dkim(&token, &tenant_id, &id).await.map_err(|error| error.to_string())
 }
 
 /// Defender for Office 365 rows come from Exchange `Get-` cmdlets, shaped like a Graph detail for the inspector.
@@ -4518,6 +4623,14 @@ pub async fn delete_graph_object_cmd(
             error: Some("Not signed in.".into()),
         });
     };
+    if axis_sdk::is_exchange_review_kind(&kind) || axis_sdk::is_compliance_review_kind(&kind) {
+        let (token, tenant_id) = exchange_write_token(&state, &kind).await?;
+        let error = match axis_sdk::exchange_delete(&token, &tenant_id, &kind, &[id]).await {
+            Ok(mut results) => results.pop().and_then(|result| result.error),
+            Err(error) => Some(error.to_string()),
+        };
+        return Ok(ActionResponse { ok: error.is_none(), error });
+    }
     match delete_graph_object(&token, &kind, &id).await {
         Ok(()) => Ok(ActionResponse {
             ok: true,
@@ -4669,9 +4782,16 @@ pub struct AssignmentWorkspaceResponse {
 }
 
 #[tauri::command]
+pub async fn fetch_verified_domains_cmd(state: State<'_, AppState>) -> Result<InventoryResponse<String>, String> {
+    let token = session_token(&state).await?.unwrap_or_default();
+    with_inventory(&state, axis_sdk::fetch_verified_domains(&token)).await
+}
+
+#[tauri::command]
 pub async fn search_directory_groups_cmd(
     state: State<'_, AppState>,
     query: String,
+    mail_enabled_only: Option<bool>,
 ) -> Result<DirectoryGroupsResponse, String> {
     let Some(token) = session_token(&state).await? else {
         return Ok(DirectoryGroupsResponse {
@@ -4679,7 +4799,7 @@ pub async fn search_directory_groups_cmd(
             error: Some("Not signed in.".into()),
         });
     };
-    match search_directory_groups(&token, &query).await {
+    match search_directory_groups(&token, &query, mail_enabled_only.unwrap_or(false)).await {
         Ok(groups) => Ok(DirectoryGroupsResponse {
             groups,
             error: None,

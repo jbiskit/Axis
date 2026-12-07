@@ -65,7 +65,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function objectName(entry: WriteLogEntry): string | null {
   for (const source of [entry.before, entry.requestBody]) {
     if (isRecord(source)) {
-      const name = source.displayName ?? source.name;
+      // Exchange (Defender for Office) objects are PascalCase.
+      const name = source.displayName ?? source.name ?? source.Name ?? source.DomainName ?? source.Identity;
       if (typeof name === "string" && name.trim()) return name;
     }
   }
@@ -77,6 +78,8 @@ const looksLikeId = (value: string) => /^[0-9a-f-]{20,}$/i.test(value) || value.
 /** "Update configurationPolicies", "Delete mobileApps", "wipe managedDevices" … from method + path. */
 function entryTitle(entry: WriteLogEntry): string {
   if (entry.path === "/$batch") return "Batch request";
+  // Exchange and Security & Compliance writes are logged as /{exchange|compliance}/{cmdlet}/{identity}.
+  if (entry.version === "exchange" || entry.version === "compliance") return entry.path.split("/")[2] ?? entry.path;
   const segments = entry.path.split("?")[0].split("/").filter(Boolean);
   const named = segments.filter((segment) => !looksLikeId(segment) && segment !== "$ref");
   const last = named[named.length - 1] ?? entry.path;

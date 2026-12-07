@@ -32,6 +32,8 @@ const PLATFORM_LABELS: Record<string, string> = {
   windows: "Windows",
   macos: "macOS",
   android: "Android",
+  "defender-for-office": "Defender for Office",
+  purview: "Purview",
 };
 
 const CREATE_PLATFORM_OPTIONS = ["windows", "macos", "android"] as const;

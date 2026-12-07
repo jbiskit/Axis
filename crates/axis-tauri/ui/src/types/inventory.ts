@@ -364,6 +364,7 @@ export type DirectoryGroup = {
   displayName: string;
   membership: GroupMembershipKind;
   membershipRule?: string | null;
+  mail?: string | null;
 };
 
 export type AssignmentFilter = {

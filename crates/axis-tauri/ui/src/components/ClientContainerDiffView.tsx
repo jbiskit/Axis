@@ -79,7 +79,9 @@ function isRestorableKind(kind: string): boolean {
     value === "enrollment-autopilot" ||
     value === "enrollmentconfiguration" ||
     value.startsWith("windowsupdate:") ||
-    value === "endpointsecurityintent"
+    value === "endpointsecurityintent" ||
+    value.startsWith("mdo:") ||
+    value.startsWith("purview:")
   );
 }
 

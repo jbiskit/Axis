@@ -372,6 +372,9 @@ struct UndoPlan {
 }
 
 fn undo_plan(entry: &WriteLogEntry) -> Result<UndoPlan, String> {
+    if entry.version == "exchange" || entry.version == "compliance" {
+        return Err("Defender for Office and Purview changes can't be undone from Axis. Change the setting back instead.".into());
+    }
     if !entry.ok {
         return Err("The write failed, so there is nothing to undo.".into());
     }

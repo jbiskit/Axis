@@ -1,0 +1,2111 @@
+{
+ "mdo:antiPhish": {
+  "cmdlet": "Set-AntiPhishPolicy",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text",
+    "group": "General",
+    "portal": "Description"
+   },
+   "PhishThresholdLevel": {
+    "type": "int",
+    "min": 1,
+    "max": 4,
+    "group": "General",
+    "slider": true,
+    "levels": [
+     "Standard",
+     "Aggressive",
+     "More aggressive",
+     "Most aggressive"
+    ],
+    "portal": "Phishing email threshold"
+   },
+   "EnableSpoofIntelligence": {
+    "type": "bool",
+    "group": "Spoof and DMARC",
+    "portal": "Enable spoof intelligence"
+   },
+   "HonorDmarcPolicy": {
+    "type": "bool",
+    "group": "Spoof and DMARC",
+    "portal": "Honor DMARC record policy when the message is detected as spoof"
+   },
+   "DmarcQuarantineAction": {
+    "type": "enum",
+    "options": [
+     "Quarantine",
+     "MoveToJmf"
+    ],
+    "group": "Spoof and DMARC",
+    "portal": "If the message is detected as spoof and DMARC Policy is set as p=quarantine",
+    "values": {
+     "Quarantine": "Quarantine the message",
+     "MoveToJmf": "Move the message to the recipients' Junk Email folders"
+    },
+    "showWhen": {
+     "HonorDmarcPolicy": true
+    }
+   },
+   "DmarcRejectAction": {
+    "type": "enum",
+    "options": [
+     "Reject",
+     "Quarantine"
+    ],
+    "group": "Spoof and DMARC",
+    "portal": "If the message is detected as spoof and DMARC Policy is set as p=reject",
+    "values": {
+     "Reject": "Reject the message",
+     "Quarantine": "Quarantine the message"
+    },
+    "showWhen": {
+     "HonorDmarcPolicy": true
+    }
+   },
+   "AuthenticationFailAction": {
+    "type": "enum",
+    "options": [
+     "MoveToJmf",
+     "Quarantine"
+    ],
+    "group": "Spoof and DMARC",
+    "portal": "If the message is detected as spoof by spoof intelligence",
+    "values": {
+     "MoveToJmf": "Move the message to the recipients' Junk Email folders",
+     "Quarantine": "Quarantine the message"
+    },
+    "showWhen": {
+     "EnableSpoofIntelligence": true
+    }
+   },
+   "SpoofQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Spoof and DMARC",
+    "portal": "Quarantine policy for Spoof",
+    "showWhen": {
+     "AuthenticationFailAction": "Quarantine"
+    }
+   },
+   "EnableUnauthenticatedSender": {
+    "type": "bool",
+    "group": "Spoof and DMARC",
+    "portal": "Show (?) for unauthenticated senders for spoof",
+    "showWhen": {
+     "EnableSpoofIntelligence": true
+    }
+   },
+   "EnableViaTag": {
+    "type": "bool",
+    "group": "Spoof and DMARC",
+    "portal": "Show \"via\" tag",
+    "showWhen": {
+     "EnableSpoofIntelligence": true
+    }
+   },
+   "EnableFirstContactSafetyTips": {
+    "type": "bool",
+    "group": "Safety tips",
+    "portal": "Show first contact safety tip"
+   },
+   "EnableSimilarUsersSafetyTips": {
+    "type": "bool",
+    "group": "Safety tips",
+    "portal": "Show user impersonation safety tip",
+    "showWhen": {
+     "EnableTargetedUserProtection": true
+    }
+   },
+   "EnableSimilarDomainsSafetyTips": {
+    "type": "bool",
+    "group": "Safety tips",
+    "portal": "Show domain impersonation safety tip",
+    "showWhen": [
+     {
+      "EnableOrganizationDomainsProtection": true
+     },
+     {
+      "EnableTargetedDomainsProtection": true
+     }
+    ]
+   },
+   "EnableUnusualCharactersSafetyTips": {
+    "type": "bool",
+    "group": "Safety tips",
+    "portal": "Show user impersonation unusual characters safety tip",
+    "showWhen": [
+     {
+      "EnableTargetedUserProtection": true
+     },
+     {
+      "EnableOrganizationDomainsProtection": true
+     },
+     {
+      "EnableTargetedDomainsProtection": true
+     }
+    ]
+   },
+   "EnableTargetedUserProtection": {
+    "type": "bool",
+    "group": "Impersonation",
+    "portal": "User impersonation protection: Enable users to protect"
+   },
+   "TargetedUsersToProtect": {
+    "type": "list",
+    "group": "Impersonation",
+    "showWhen": {
+     "EnableTargetedUserProtection": true
+    },
+    "format": "nameEmail"
+   },
+   "EnableOrganizationDomainsProtection": {
+    "type": "bool",
+    "group": "Impersonation",
+    "portal": "Include domains I own"
+   },
+   "EnableTargetedDomainsProtection": {
+    "type": "bool",
+    "group": "Impersonation",
+    "portal": "Include custom domains"
+   },
+   "TargetedDomainsToProtect": {
+    "type": "list",
+    "group": "Impersonation",
+    "showWhen": {
+     "EnableTargetedDomainsProtection": true
+    },
+    "format": "domain"
+   },
+   "ExcludedSenders": {
+    "type": "list",
+    "group": "Impersonation",
+    "portal": "Add trusted senders and domains",
+    "format": "email"
+   },
+   "ExcludedDomains": {
+    "type": "list",
+    "group": "Impersonation",
+    "portal": "Add trusted senders and domains",
+    "format": "domain"
+   },
+   "TargetedUserProtectionAction": {
+    "type": "enum",
+    "options": [
+     "NoAction",
+     "MoveToJmf",
+     "Redirect",
+     "Quarantine",
+     "Delete",
+     "BccMessage"
+    ],
+    "group": "Impersonation",
+    "portal": "If a message is detected as user impersonation",
+    "values": {
+     "NoAction": "Don't apply any action",
+     "MoveToJmf": "Move the message to the recipients' Junk Email folders",
+     "Redirect": "Redirect the message to other email addresses",
+     "Quarantine": "Quarantine the message",
+     "Delete": "Delete the message before it's delivered",
+     "BccMessage": "Deliver the message and add other addresses to the Bcc line"
+    },
+    "showWhen": {
+     "EnableTargetedUserProtection": true
+    }
+   },
+   "TargetedUserQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Impersonation",
+    "portal": "Quarantine policy for user impersonation",
+    "showWhen": {
+     "TargetedUserProtectionAction": "Quarantine"
+    }
+   },
+   "TargetedUserActionRecipients": {
+    "type": "list",
+    "group": "Impersonation",
+    "showWhen": {
+     "TargetedUserProtectionAction": [
+      "Redirect",
+      "BccMessage"
+     ]
+    },
+    "format": "email"
+   },
+   "TargetedDomainProtectionAction": {
+    "type": "enum",
+    "options": [
+     "NoAction",
+     "MoveToJmf",
+     "Redirect",
+     "Quarantine",
+     "Delete",
+     "BccMessage"
+    ],
+    "group": "Impersonation",
+    "portal": "If a message is detected as domain impersonation",
+    "values": {
+     "NoAction": "Don't apply any action",
+     "MoveToJmf": "Move the message to the recipients' Junk Email folders",
+     "Redirect": "Redirect the message to other email addresses",
+     "Quarantine": "Quarantine the message",
+     "Delete": "Delete the message before it's delivered",
+     "BccMessage": "Deliver the message and add other addresses to the Bcc line"
+    },
+    "showWhen": [
+     {
+      "EnableOrganizationDomainsProtection": true
+     },
+     {
+      "EnableTargetedDomainsProtection": true
+     }
+    ]
+   },
+   "TargetedDomainQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Impersonation",
+    "portal": "Quarantine policy for domain impersonation",
+    "showWhen": {
+     "TargetedDomainProtectionAction": "Quarantine"
+    }
+   },
+   "TargetedDomainActionRecipients": {
+    "type": "list",
+    "group": "Impersonation",
+    "showWhen": {
+     "TargetedDomainProtectionAction": [
+      "Redirect",
+      "BccMessage"
+     ]
+    },
+    "format": "email"
+   },
+   "ImpersonationProtectionState": {
+    "type": "enum",
+    "options": [
+     "Automatic",
+     "Manual",
+     "Off"
+    ],
+    "group": "Impersonation",
+    "unset": "Default",
+    "powershellOnly": true
+   },
+   "EnableMailboxIntelligence": {
+    "type": "bool",
+    "group": "Mailbox intelligence",
+    "portal": "Enable mailbox intelligence"
+   },
+   "EnableMailboxIntelligenceProtection": {
+    "type": "bool",
+    "group": "Mailbox intelligence",
+    "portal": "Enable intelligence for impersonation protection",
+    "showWhen": {
+     "EnableMailboxIntelligence": true
+    }
+   },
+   "MailboxIntelligenceProtectionAction": {
+    "type": "enum",
+    "options": [
+     "NoAction",
+     "MoveToJmf",
+     "Redirect",
+     "Quarantine",
+     "Delete",
+     "BccMessage"
+    ],
+    "group": "Mailbox intelligence",
+    "portal": "If mailbox intelligence detects an impersonated user",
+    "values": {
+     "NoAction": "Don't apply any action",
+     "MoveToJmf": "Move the message to the recipients' Junk Email folders",
+     "Redirect": "Redirect the message to other email addresses",
+     "Quarantine": "Quarantine the message",
+     "Delete": "Delete the message before it's delivered",
+     "BccMessage": "Deliver the message and add other addresses to the Bcc line"
+    },
+    "showWhen": {
+     "EnableMailboxIntelligenceProtection": true
+    }
+   },
+   "MailboxIntelligenceQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Mailbox intelligence",
+    "portal": "Quarantine policy for mailbox intelligence impersonation",
+    "showWhen": {
+     "MailboxIntelligenceProtectionAction": "Quarantine"
+    }
+   },
+   "MailboxIntelligenceProtectionActionRecipients": {
+    "type": "list",
+    "group": "Mailbox intelligence",
+    "showWhen": {
+     "MailboxIntelligenceProtectionAction": [
+      "Redirect",
+      "BccMessage"
+     ]
+    },
+    "format": "email"
+   }
+  },
+  "ruleCmdlet": "Set-AntiPhishRule",
+  "ruleParams": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfRecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "ExceptIfSentTo": {
+    "type": "list"
+   },
+   "ExceptIfSentToMemberOf": {
+    "type": "list"
+   },
+   "Priority": {
+    "type": "int",
+    "min": 0
+   },
+   "RecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "SentTo": {
+    "type": "list"
+   },
+   "SentToMemberOf": {
+    "type": "list"
+   }
+  },
+  "standard": {
+   "EnableSpoofIntelligence": true,
+   "HonorDmarcPolicy": true,
+   "DmarcQuarantineAction": "Quarantine",
+   "DmarcRejectAction": "Reject",
+   "AuthenticationFailAction": "MoveToJmf",
+   "SpoofQuarantineTag": "DefaultFullAccessPolicy",
+   "EnableFirstContactSafetyTips": true,
+   "EnableUnauthenticatedSender": true,
+   "EnableViaTag": true,
+   "PhishThresholdLevel": 3,
+   "EnableTargetedUserProtection": true,
+   "EnableOrganizationDomainsProtection": true,
+   "EnableTargetedDomainsProtection": true,
+   "EnableMailboxIntelligence": true,
+   "EnableMailboxIntelligenceProtection": true,
+   "TargetedUserProtectionAction": "Quarantine",
+   "TargetedUserQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "TargetedDomainProtectionAction": "Quarantine",
+   "TargetedDomainQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "MailboxIntelligenceProtectionAction": "MoveToJmf",
+   "MailboxIntelligenceQuarantineTag": "DefaultFullAccessPolicy",
+   "EnableSimilarUsersSafetyTips": true,
+   "EnableSimilarDomainsSafetyTips": true,
+   "EnableUnusualCharactersSafetyTips": true
+  },
+  "strict": {
+   "EnableSpoofIntelligence": true,
+   "HonorDmarcPolicy": true,
+   "DmarcQuarantineAction": "Quarantine",
+   "DmarcRejectAction": "Reject",
+   "AuthenticationFailAction": "Quarantine",
+   "SpoofQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "EnableFirstContactSafetyTips": true,
+   "EnableUnauthenticatedSender": true,
+   "EnableViaTag": true,
+   "PhishThresholdLevel": 4,
+   "EnableTargetedUserProtection": true,
+   "EnableOrganizationDomainsProtection": true,
+   "EnableTargetedDomainsProtection": true,
+   "EnableMailboxIntelligence": true,
+   "EnableMailboxIntelligenceProtection": true,
+   "TargetedUserProtectionAction": "Quarantine",
+   "TargetedUserQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "TargetedDomainProtectionAction": "Quarantine",
+   "TargetedDomainQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "MailboxIntelligenceProtectionAction": "Quarantine",
+   "MailboxIntelligenceQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "EnableSimilarUsersSafetyTips": true,
+   "EnableSimilarDomainsSafetyTips": true,
+   "EnableUnusualCharactersSafetyTips": true
+  }
+ },
+ "mdo:antiSpam": {
+  "cmdlet": "Set-HostedContentFilterPolicy",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text",
+    "group": "General",
+    "portal": "Description",
+    "maxLength": 256
+   },
+   "IntraOrgFilterState": {
+    "type": "enum",
+    "options": [
+     "Disabled",
+     "HighConfidencePhish",
+     "Phish",
+     "HighConfidenceSpam",
+     "Spam"
+    ],
+    "group": "General",
+    "unset": "Default",
+    "portal": "Intra-Organizational messages to take action on",
+    "values": {
+     "Disabled": "None",
+     "HighConfidencePhish": "High confidence phishing messages",
+     "Phish": "Phishing and high confidence phishing messages",
+     "HighConfidenceSpam": "All phishing and high confidence spam messages",
+     "Spam": "All phishing and spam messages"
+    }
+   },
+   "InlineSafetyTipsEnabled": {
+    "type": "bool",
+    "group": "General",
+    "portal": "Enable spam safety tips"
+   },
+   "BulkThreshold": {
+    "type": "int",
+    "min": 1,
+    "max": 9,
+    "group": "Bulk email",
+    "slider": true,
+    "portal": "Bulk email threshold"
+   },
+   "MarkAsSpamBulkMail": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On"
+    ],
+    "group": "Bulk email",
+    "portal": "Bulk email spam",
+    "powershellOnly": true
+   },
+   "BulkSpamAction": {
+    "type": "enum",
+    "options": [
+     "MoveToJmf",
+     "AddXHeader",
+     "ModifySubject",
+     "Redirect",
+     "Delete",
+     "Quarantine",
+     "NoAction"
+    ],
+    "group": "Bulk email",
+    "portal": "Bulk compliant level (BCL) met or exceeded",
+    "values": {
+     "MoveToJmf": "Move message to Junk Email folder",
+     "AddXHeader": "Add X-header",
+     "ModifySubject": "Prepend subject line with text",
+     "Redirect": "Redirect message to email address",
+     "Delete": "Delete message",
+     "Quarantine": "Quarantine message",
+     "NoAction": "No action"
+    }
+   },
+   "BulkQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Bulk email",
+    "portal": "Quarantine policy for Bulk compliant level (BCL) met or exceeded",
+    "showWhen": {
+     "BulkSpamAction": "Quarantine"
+    }
+   },
+   "BulkMovesEnabled": {
+    "type": "enum",
+    "options": [
+     "On",
+     "Off"
+    ],
+    "group": "Bulk email",
+    "unset": "NotSet",
+    "portal": "Bulk moves enabled (currently in Preview)"
+   },
+   "EnableLanguageBlockList": {
+    "type": "bool",
+    "group": "Allow and block",
+    "portal": "Contains specific languages"
+   },
+   "LanguageBlockList": {
+    "type": "list",
+    "group": "Allow and block",
+    "showWhen": {
+     "EnableLanguageBlockList": true
+    },
+    "allowed": [
+     "AF",
+     "AR",
+     "AZ",
+     "BE",
+     "BG",
+     "BN",
+     "BR",
+     "BS",
+     "CA",
+     "CS",
+     "CY",
+     "DA",
+     "DE",
+     "EL",
+     "EN",
+     "EO",
+     "ES",
+     "ET",
+     "EU",
+     "FA",
+     "FI",
+     "FO",
+     "FR",
+     "FY",
+     "GA",
+     "GL",
+     "GU",
+     "HA",
+     "HE",
+     "HI",
+     "HR",
+     "HU",
+     "HY",
+     "ID",
+     "IS",
+     "IT",
+     "JA",
+     "KA",
+     "KK",
+     "KL",
+     "KN",
+     "KO",
+     "KU",
+     "KY",
+     "LA",
+     "LB",
+     "LT",
+     "LV",
+     "MI",
+     "MK",
+     "ML",
+     "MN",
+     "MR",
+     "MS",
+     "MT",
+     "NB",
+     "NL",
+     "NN",
+     "PA",
+     "PL",
+     "PS",
+     "PT",
+     "RM",
+     "RO",
+     "RU",
+     "SE",
+     "SK",
+     "SL",
+     "SQ",
+     "SR",
+     "SV",
+     "SW",
+     "TA",
+     "TE",
+     "TH",
+     "TL",
+     "TR",
+     "UK",
+     "UR",
+     "UZ",
+     "VI",
+     "WEN",
+     "YI",
+     "ZH-CN",
+     "ZH-TW",
+     "ZU"
+    ]
+   },
+   "EnableRegionBlockList": {
+    "type": "bool",
+    "group": "Allow and block",
+    "portal": "From these regions"
+   },
+   "RegionBlockList": {
+    "type": "list",
+    "group": "Allow and block",
+    "showWhen": {
+     "EnableRegionBlockList": true
+    },
+    "allowed": [
+     "AD",
+     "AE",
+     "AF",
+     "AG",
+     "AI",
+     "AL",
+     "AM",
+     "AO",
+     "AQ",
+     "AR",
+     "AS",
+     "AT",
+     "AU",
+     "AW",
+     "AX",
+     "AZ",
+     "BA",
+     "BB",
+     "BD",
+     "BE",
+     "BF",
+     "BG",
+     "BH",
+     "BI",
+     "BJ",
+     "BL",
+     "BM",
+     "BN",
+     "BO",
+     "BQ",
+     "BR",
+     "BS",
+     "BT",
+     "BV",
+     "BW",
+     "BY",
+     "BZ",
+     "CA",
+     "CC",
+     "CD",
+     "CF",
+     "CG",
+     "CH",
+     "CI",
+     "CK",
+     "CL",
+     "CM",
+     "CN",
+     "CO",
+     "CR",
+     "CU",
+     "CV",
+     "CW",
+     "CX",
+     "CY",
+     "CZ",
+     "DE",
+     "DJ",
+     "DK",
+     "DM",
+     "DO",
+     "DZ",
+     "EC",
+     "EE",
+     "EG",
+     "ER",
+     "ES",
+     "ET",
+     "FI",
+     "FJ",
+     "FK",
+     "FM",
+     "FO",
+     "FR",
+     "GA",
+     "GB",
+     "GD",
+     "GE",
+     "GF",
+     "GG",
+     "GH",
+     "GI",
+     "GL",
+     "GM",
+     "GN",
+     "GP",
+     "GQ",
+     "GR",
+     "GS",
+     "GT",
+     "GU",
+     "GW",
+     "GY",
+     "HK",
+     "HM",
+     "HN",
+     "HR",
+     "HT",
+     "HU",
+     "ID",
+     "IE",
+     "IL",
+     "IM",
+     "IN",
+     "IO",
+     "IQ",
+     "IR",
+     "IS",
+     "IT",
+     "JE",
+     "JM",
+     "JO",
+     "JP",
+     "KE",
+     "KG",
+     "KH",
+     "KI",
+     "KM",
+     "KN",
+     "KP",
+     "KR",
+     "KW",
+     "KY",
+     "KZ",
+     "LA",
+     "LB",
+     "LC",
+     "LI",
+     "LK",
+     "LR",
+     "LS",
+     "LT",
+     "LU",
+     "LV",
+     "LY",
+     "MA",
+     "MC",
+     "MD",
+     "ME",
+     "MF",
+     "MG",
+     "MH",
+     "MK",
+     "ML",
+     "MM",
+     "MN",
+     "MO",
+     "MP",
+     "MQ",
+     "MR",
+     "MS",
+     "MT",
+     "MU",
+     "MV",
+     "MW",
+     "MX",
+     "MY",
+     "MZ",
+     "NA",
+     "NC",
+     "NE",
+     "NF",
+     "NG",
+     "NI",
+     "NL",
+     "NO",
+     "NP",
+     "NR",
+     "NU",
+     "NZ",
+     "OM",
+     "PA",
+     "PE",
+     "PF",
+     "PG",
+     "PH",
+     "PK",
+     "PL",
+     "PM",
+     "PN",
+     "PR",
+     "PS",
+     "PT",
+     "PW",
+     "PY",
+     "QA",
+     "RE",
+     "RO",
+     "RS",
+     "RU",
+     "RW",
+     "SA",
+     "SB",
+     "SC",
+     "SD",
+     "SE",
+     "SG",
+     "SH",
+     "SI",
+     "SJ",
+     "SK",
+     "SL",
+     "SM",
+     "SN",
+     "SO",
+     "SR",
+     "ST",
+     "SV",
+     "SX",
+     "SY",
+     "SZ",
+     "TC",
+     "TD",
+     "TF",
+     "TG",
+     "TH",
+     "TJ",
+     "TK",
+     "TL",
+     "TM",
+     "TN",
+     "TO",
+     "TR",
+     "TT",
+     "TV",
+     "TW",
+     "TZ",
+     "UA",
+     "UG",
+     "UM",
+     "US",
+     "UY",
+     "UZ",
+     "VA",
+     "VC",
+     "VE",
+     "VG",
+     "VI",
+     "VN",
+     "VU",
+     "WF",
+     "WS",
+     "XE",
+     "XJ",
+     "XS",
+     "YE",
+     "YT",
+     "ZA",
+     "ZM",
+     "ZW"
+    ]
+   },
+   "AllowedSenders": {
+    "type": "list",
+    "group": "Allow and block",
+    "portal": "Allowed senders",
+    "format": "email"
+   },
+   "AllowedSenderDomains": {
+    "type": "list",
+    "group": "Allow and block",
+    "portal": "Allowed sender domains",
+    "format": "domain"
+   },
+   "BlockedSenders": {
+    "type": "list",
+    "group": "Allow and block",
+    "portal": "Blocked senders",
+    "format": "email"
+   },
+   "BlockedSenderDomains": {
+    "type": "list",
+    "group": "Allow and block",
+    "portal": "Blocked sender domains",
+    "format": "domain"
+   },
+   "TestModeAction": {
+    "type": "enum",
+    "options": [
+     "None",
+     "AddXHeader",
+     "BccMessage"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Test mode",
+    "values": {
+     "AddXHeader": "Add default X-header text",
+     "BccMessage": "Send Bcc message"
+    }
+   },
+   "TestModeBccToRecipients": {
+    "type": "list",
+    "group": "Advanced spam filter",
+    "showWhen": {
+     "TestModeAction": "BccMessage"
+    },
+    "format": "email"
+   },
+   "IncreaseScoreWithImageLinks": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Image links to remote sites"
+   },
+   "IncreaseScoreWithNumericIps": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Numeric IP address in URL"
+   },
+   "IncreaseScoreWithRedirectToOtherPort": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "URL redirect to other port"
+   },
+   "IncreaseScoreWithBizOrInfoUrls": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Links to .biz or .info websites"
+   },
+   "MarkAsSpamEmptyMessages": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Empty messages"
+   },
+   "MarkAsSpamEmbedTagsInHtml": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Embed tags in HTML"
+   },
+   "MarkAsSpamJavaScriptInHtml": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "JavaScript or VBScript in HTML"
+   },
+   "MarkAsSpamFormTagsInHtml": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Form tags in HTML"
+   },
+   "MarkAsSpamFramesInHtml": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Frame or iframe tags in HTML"
+   },
+   "MarkAsSpamWebBugsInHtml": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Web bugs in HTML"
+   },
+   "MarkAsSpamObjectTagsInHtml": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Object tags in HTML"
+   },
+   "MarkAsSpamSensitiveWordList": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On",
+     "Test"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Sensitive words"
+   },
+   "MarkAsSpamSpfRecordHardFail": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "SPF record: hard fail"
+   },
+   "MarkAsSpamFromAddressAuthFail": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Sender ID filtering hard fail"
+   },
+   "MarkAsSpamNdrBackscatter": {
+    "type": "enum",
+    "options": [
+     "Off",
+     "On"
+    ],
+    "group": "Advanced spam filter",
+    "portal": "Backscatter"
+   },
+   "SpamAction": {
+    "type": "enum",
+    "options": [
+     "MoveToJmf",
+     "AddXHeader",
+     "ModifySubject",
+     "Redirect",
+     "Delete",
+     "Quarantine"
+    ],
+    "group": "Actions",
+    "portal": "Spam detection action",
+    "values": {
+     "MoveToJmf": "Move message to Junk Email folder",
+     "AddXHeader": "Add X-header",
+     "ModifySubject": "Prepend subject line with text",
+     "Redirect": "Redirect message to email address",
+     "Delete": "Delete message",
+     "Quarantine": "Quarantine message"
+    }
+   },
+   "SpamQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Actions",
+    "portal": "Quarantine policy for Spam",
+    "showWhen": {
+     "SpamAction": "Quarantine"
+    }
+   },
+   "HighConfidenceSpamAction": {
+    "type": "enum",
+    "options": [
+     "MoveToJmf",
+     "AddXHeader",
+     "ModifySubject",
+     "Redirect",
+     "Delete",
+     "Quarantine"
+    ],
+    "group": "Actions",
+    "portal": "High confidence spam detection action",
+    "values": {
+     "MoveToJmf": "Move message to Junk Email folder",
+     "AddXHeader": "Add X-header",
+     "ModifySubject": "Prepend subject line with text",
+     "Redirect": "Redirect message to email address",
+     "Delete": "Delete message",
+     "Quarantine": "Quarantine message"
+    }
+   },
+   "HighConfidenceSpamQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Actions",
+    "portal": "Quarantine policy for High confidence spam",
+    "showWhen": {
+     "HighConfidenceSpamAction": "Quarantine"
+    }
+   },
+   "PhishSpamAction": {
+    "type": "enum",
+    "options": [
+     "MoveToJmf",
+     "AddXHeader",
+     "ModifySubject",
+     "Redirect",
+     "Delete",
+     "Quarantine"
+    ],
+    "group": "Actions",
+    "portal": "Phishing detection action",
+    "values": {
+     "MoveToJmf": "Move message to Junk Email folder",
+     "AddXHeader": "Add X-header",
+     "ModifySubject": "Prepend subject line with text",
+     "Redirect": "Redirect message to email address",
+     "Delete": "Delete message",
+     "Quarantine": "Quarantine message"
+    }
+   },
+   "PhishQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Actions",
+    "portal": "Quarantine policy for Phishing",
+    "showWhen": {
+     "PhishSpamAction": "Quarantine"
+    }
+   },
+   "HighConfidencePhishAction": {
+    "type": "enum",
+    "options": [
+     "Quarantine",
+     "Redirect"
+    ],
+    "group": "Actions",
+    "portal": "High confidence phishing detection action",
+    "values": {
+     "Quarantine": "Quarantine message",
+     "Redirect": "Redirect message to email address"
+    }
+   },
+   "HighConfidencePhishQuarantineTag": {
+    "type": "quarantineTag",
+    "group": "Actions",
+    "portal": "Quarantine policy for High confidence phishing",
+    "showWhen": {
+     "HighConfidencePhishAction": "Quarantine"
+    }
+   },
+   "AddXHeaderValue": {
+    "type": "text",
+    "group": "Actions",
+    "showWhen": [
+     {
+      "SpamAction": "AddXHeader"
+     },
+     {
+      "HighConfidenceSpamAction": "AddXHeader"
+     },
+     {
+      "PhishSpamAction": "AddXHeader"
+     },
+     {
+      "BulkSpamAction": "AddXHeader"
+     }
+    ],
+    "portal": "Add this X-header text",
+    "format": "xheader",
+    "maxLength": 255
+   },
+   "ModifySubjectValue": {
+    "type": "text",
+    "group": "Actions",
+    "showWhen": [
+     {
+      "SpamAction": "ModifySubject"
+     },
+     {
+      "HighConfidenceSpamAction": "ModifySubject"
+     },
+     {
+      "PhishSpamAction": "ModifySubject"
+     },
+     {
+      "BulkSpamAction": "ModifySubject"
+     }
+    ],
+    "portal": "Prepend subject line with this text"
+   },
+   "RedirectToRecipients": {
+    "type": "list",
+    "group": "Actions",
+    "showWhen": [
+     {
+      "SpamAction": "Redirect"
+     },
+     {
+      "HighConfidenceSpamAction": "Redirect"
+     },
+     {
+      "PhishSpamAction": "Redirect"
+     },
+     {
+      "HighConfidencePhishAction": "Redirect"
+     },
+     {
+      "BulkSpamAction": "Redirect"
+     }
+    ],
+    "portal": "Redirect to this email address",
+    "format": "email"
+   },
+   "QuarantineRetentionPeriod": {
+    "type": "int",
+    "min": 1,
+    "max": 30,
+    "group": "Actions",
+    "portal": "Retain spam in quarantine for this many days"
+   },
+   "PhishZapEnabled": {
+    "type": "bool",
+    "group": "Zero-hour auto purge",
+    "portal": "Enable zero-hour auto purge (ZAP) for phishing messages"
+   },
+   "SpamZapEnabled": {
+    "type": "bool",
+    "group": "Zero-hour auto purge",
+    "portal": "Enable ZAP for spam messages"
+   }
+  },
+  "ruleCmdlet": "Set-HostedContentFilterRule",
+  "ruleParams": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfRecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "ExceptIfSentTo": {
+    "type": "list"
+   },
+   "ExceptIfSentToMemberOf": {
+    "type": "list"
+   },
+   "Priority": {
+    "type": "int",
+    "min": 0
+   },
+   "RecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "SentTo": {
+    "type": "list"
+   },
+   "SentToMemberOf": {
+    "type": "list"
+   }
+  },
+  "standard": {
+   "BulkThreshold": 6,
+   "SpamAction": "MoveToJmf",
+   "SpamQuarantineTag": "DefaultFullAccessPolicy",
+   "HighConfidenceSpamAction": "Quarantine",
+   "HighConfidenceSpamQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "PhishSpamAction": "Quarantine",
+   "PhishQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "HighConfidencePhishAction": "Quarantine",
+   "HighConfidencePhishQuarantineTag": "AdminOnlyAccessPolicy",
+   "BulkSpamAction": "MoveToJmf",
+   "BulkQuarantineTag": "DefaultFullAccessPolicy",
+   "QuarantineRetentionPeriod": 30,
+   "MarkAsSpamBulkMail": "On",
+   "InlineSafetyTipsEnabled": true,
+   "PhishZapEnabled": true,
+   "SpamZapEnabled": true,
+   "EnableLanguageBlockList": false,
+   "EnableRegionBlockList": false,
+   "TestModeAction": "None",
+   "IntraOrgFilterState": "Default",
+   "IncreaseScoreWithBizOrInfoUrls": "Off",
+   "IncreaseScoreWithImageLinks": "Off",
+   "IncreaseScoreWithNumericIps": "Off",
+   "IncreaseScoreWithRedirectToOtherPort": "Off",
+   "MarkAsSpamEmbedTagsInHtml": "Off",
+   "MarkAsSpamEmptyMessages": "Off",
+   "MarkAsSpamFormTagsInHtml": "Off",
+   "MarkAsSpamFramesInHtml": "Off",
+   "MarkAsSpamFromAddressAuthFail": "Off",
+   "MarkAsSpamJavaScriptInHtml": "Off",
+   "MarkAsSpamNdrBackscatter": "Off",
+   "MarkAsSpamObjectTagsInHtml": "Off",
+   "MarkAsSpamSensitiveWordList": "Off",
+   "MarkAsSpamSpfRecordHardFail": "Off",
+   "MarkAsSpamWebBugsInHtml": "Off"
+  },
+  "strict": {
+   "BulkThreshold": 5,
+   "SpamAction": "Quarantine",
+   "SpamQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "HighConfidenceSpamAction": "Quarantine",
+   "HighConfidenceSpamQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "PhishSpamAction": "Quarantine",
+   "PhishQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "HighConfidencePhishAction": "Quarantine",
+   "HighConfidencePhishQuarantineTag": "AdminOnlyAccessPolicy",
+   "BulkSpamAction": "Quarantine",
+   "BulkQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+   "QuarantineRetentionPeriod": 30,
+   "MarkAsSpamBulkMail": "On",
+   "InlineSafetyTipsEnabled": true,
+   "PhishZapEnabled": true,
+   "SpamZapEnabled": true,
+   "EnableLanguageBlockList": false,
+   "EnableRegionBlockList": false,
+   "TestModeAction": "None",
+   "IntraOrgFilterState": "Default",
+   "IncreaseScoreWithBizOrInfoUrls": "Off",
+   "IncreaseScoreWithImageLinks": "Off",
+   "IncreaseScoreWithNumericIps": "Off",
+   "IncreaseScoreWithRedirectToOtherPort": "Off",
+   "MarkAsSpamEmbedTagsInHtml": "Off",
+   "MarkAsSpamEmptyMessages": "Off",
+   "MarkAsSpamFormTagsInHtml": "Off",
+   "MarkAsSpamFramesInHtml": "Off",
+   "MarkAsSpamFromAddressAuthFail": "Off",
+   "MarkAsSpamJavaScriptInHtml": "Off",
+   "MarkAsSpamNdrBackscatter": "Off",
+   "MarkAsSpamObjectTagsInHtml": "Off",
+   "MarkAsSpamSensitiveWordList": "Off",
+   "MarkAsSpamSpfRecordHardFail": "Off",
+   "MarkAsSpamWebBugsInHtml": "Off"
+  }
+ },
+ "mdo:outboundSpam": {
+  "cmdlet": "Set-HostedOutboundSpamFilterPolicy",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text",
+    "portal": "Description"
+   },
+   "RecipientLimitExternalPerHour": {
+    "type": "int",
+    "min": 0,
+    "max": 10000,
+    "portal": "Set an external message limit"
+   },
+   "RecipientLimitInternalPerHour": {
+    "type": "int",
+    "min": 0,
+    "max": 10000,
+    "portal": "Set an internal message limit"
+   },
+   "RecipientLimitPerDay": {
+    "type": "int",
+    "min": 0,
+    "max": 10000,
+    "portal": "Set a daily message limit"
+   },
+   "ActionWhenThresholdReached": {
+    "type": "enum",
+    "options": [
+     "Alert",
+     "BlockUserForToday",
+     "BlockUser"
+    ],
+    "portal": "Restriction placed on users who reach the message limit",
+    "values": {
+     "Alert": "No action, alert only",
+     "BlockUserForToday": "Restrict the user from sending mail until the following day",
+     "BlockUser": "Restrict the user from sending mail"
+    }
+   },
+   "AutoForwardingMode": {
+    "type": "enum",
+    "options": [
+     "Automatic",
+     "Off",
+     "On"
+    ],
+    "portal": "Automatic forwarding rules",
+    "values": {
+     "Automatic": "Automatic - System-controlled",
+     "Off": "Off - Forwarding is disabled",
+     "On": "On - Forwarding is enabled"
+    }
+   },
+   "BccSuspiciousOutboundMail": {
+    "type": "bool",
+    "portal": "Send a copy of outbound messages that exceed these limits to these users and groups"
+   },
+   "BccSuspiciousOutboundAdditionalRecipients": {
+    "type": "list",
+    "showWhen": {
+     "BccSuspiciousOutboundMail": true
+    },
+    "format": "email"
+   },
+   "NotifyOutboundSpam": {
+    "type": "bool",
+    "portal": "Notify these users and groups if a sender is blocked due to sending outbound spam"
+   },
+   "NotifyOutboundSpamRecipients": {
+    "type": "list",
+    "showWhen": {
+     "NotifyOutboundSpam": true
+    },
+    "format": "email"
+   }
+  },
+  "ruleCmdlet": "Set-HostedOutboundSpamFilterRule",
+  "ruleParams": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfFrom": {
+    "type": "list"
+   },
+   "ExceptIfFromMemberOf": {
+    "type": "list"
+   },
+   "ExceptIfSenderDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "From": {
+    "type": "list"
+   },
+   "FromMemberOf": {
+    "type": "list"
+   },
+   "Priority": {
+    "type": "int",
+    "min": 0
+   },
+   "SenderDomainIs": {
+    "type": "list",
+    "format": "domain"
+   }
+  },
+  "standard": {
+   "RecipientLimitExternalPerHour": 500,
+   "RecipientLimitInternalPerHour": 1000,
+   "RecipientLimitPerDay": 1000,
+   "ActionWhenThresholdReached": "BlockUser",
+   "AutoForwardingMode": "Off",
+   "BccSuspiciousOutboundMail": false,
+   "NotifyOutboundSpam": false
+  },
+  "strict": {
+   "RecipientLimitExternalPerHour": 400,
+   "RecipientLimitInternalPerHour": 800,
+   "RecipientLimitPerDay": 800,
+   "ActionWhenThresholdReached": "BlockUser",
+   "AutoForwardingMode": "Off",
+   "BccSuspiciousOutboundMail": false,
+   "NotifyOutboundSpam": false
+  }
+ },
+ "mdo:antiMalware": {
+  "cmdlet": "Set-MalwareFilterPolicy",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text",
+    "group": "General",
+    "portal": "Description"
+   },
+   "EnableFileFilter": {
+    "type": "bool",
+    "group": "General",
+    "portal": "Enable the common attachments filter"
+   },
+   "FileTypeAction": {
+    "type": "enum",
+    "options": [
+     "Quarantine",
+     "Reject"
+    ],
+    "group": "General",
+    "portal": "Common attachment filter notifications: When these file types are found",
+    "values": {
+     "Quarantine": "Quarantine the message",
+     "Reject": "Reject the message with a non-delivery report (NDR)"
+    },
+    "showWhen": {
+     "EnableFileFilter": true
+    }
+   },
+   "FileTypes": {
+    "type": "list",
+    "group": "General",
+    "showWhen": {
+     "EnableFileFilter": true
+    },
+    "format": "fileType"
+   },
+   "ZapEnabled": {
+    "type": "bool",
+    "group": "General",
+    "portal": "Enable zero-hour auto purge for malware"
+   },
+   "QuarantineTag": {
+    "type": "quarantineTag",
+    "group": "General",
+    "portal": "Quarantine policy"
+   },
+   "EnableInternalSenderAdminNotifications": {
+    "type": "bool",
+    "group": "Notifications",
+    "portal": "Notify an admin about undelivered messages from internal senders"
+   },
+   "InternalSenderAdminAddress": {
+    "type": "text",
+    "group": "Notifications",
+    "showWhen": {
+     "EnableInternalSenderAdminNotifications": true
+    },
+    "portal": "Admin email address",
+    "format": "email"
+   },
+   "EnableExternalSenderAdminNotifications": {
+    "type": "bool",
+    "group": "Notifications",
+    "portal": "Notify an admin about undelivered messages from external senders"
+   },
+   "ExternalSenderAdminAddress": {
+    "type": "text",
+    "group": "Notifications",
+    "showWhen": {
+     "EnableExternalSenderAdminNotifications": true
+    },
+    "portal": "Admin email address",
+    "format": "email"
+   },
+   "CustomNotifications": {
+    "type": "bool",
+    "group": "Notifications",
+    "portal": "Use customized notification text"
+   },
+   "CustomFromName": {
+    "type": "text",
+    "group": "Notifications",
+    "portal": "From name",
+    "showWhen": {
+     "CustomNotifications": true
+    }
+   },
+   "CustomFromAddress": {
+    "type": "text",
+    "group": "Notifications",
+    "portal": "From address",
+    "showWhen": {
+     "CustomNotifications": true
+    },
+    "format": "email"
+   },
+   "CustomInternalSubject": {
+    "type": "text",
+    "group": "Notifications",
+    "portal": "Subject",
+    "showWhen": {
+     "CustomNotifications": true,
+     "EnableInternalSenderAdminNotifications": true
+    }
+   },
+   "CustomInternalBody": {
+    "type": "text",
+    "group": "Notifications",
+    "portal": "Message",
+    "showWhen": {
+     "CustomNotifications": true,
+     "EnableInternalSenderAdminNotifications": true
+    }
+   },
+   "CustomExternalSubject": {
+    "type": "text",
+    "group": "Notifications",
+    "portal": "Subject",
+    "showWhen": {
+     "CustomNotifications": true,
+     "EnableExternalSenderAdminNotifications": true
+    }
+   },
+   "CustomExternalBody": {
+    "type": "text",
+    "group": "Notifications",
+    "portal": "Message",
+    "showWhen": {
+     "CustomNotifications": true,
+     "EnableExternalSenderAdminNotifications": true
+    }
+   }
+  },
+  "ruleCmdlet": "Set-MalwareFilterRule",
+  "ruleParams": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfRecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "ExceptIfSentTo": {
+    "type": "list"
+   },
+   "ExceptIfSentToMemberOf": {
+    "type": "list"
+   },
+   "Priority": {
+    "type": "int",
+    "min": 0
+   },
+   "RecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "SentTo": {
+    "type": "list"
+   },
+   "SentToMemberOf": {
+    "type": "list"
+   }
+  },
+  "standard": {
+   "EnableFileFilter": true,
+   "FileTypeAction": "Reject",
+   "ZapEnabled": true,
+   "QuarantineTag": "AdminOnlyAccessPolicy",
+   "EnableExternalSenderAdminNotifications": false,
+   "EnableInternalSenderAdminNotifications": false
+  },
+  "strict": {
+   "EnableFileFilter": true,
+   "FileTypeAction": "Reject",
+   "ZapEnabled": true,
+   "QuarantineTag": "AdminOnlyAccessPolicy",
+   "EnableExternalSenderAdminNotifications": false,
+   "EnableInternalSenderAdminNotifications": false
+  }
+ },
+ "mdo:safeLinks": {
+  "cmdlet": "Set-SafeLinksPolicy",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text",
+    "portal": "Description"
+   },
+   "EnableSafeLinksForEmail": {
+    "type": "bool",
+    "portal": "Safe Links checks a list of known, malicious links when users click links in email"
+   },
+   "EnableForInternalSenders": {
+    "type": "bool",
+    "portal": "Apply Safe Links to email messages sent within the organization",
+    "showWhen": {
+     "EnableSafeLinksForEmail": true
+    }
+   },
+   "ScanUrls": {
+    "type": "bool",
+    "portal": "Apply real-time URL scanning for suspicious links and links that point to files",
+    "showWhen": {
+     "EnableSafeLinksForEmail": true
+    }
+   },
+   "DeliverMessageAfterScan": {
+    "type": "bool",
+    "portal": "Wait for URL scanning to complete before delivering the message",
+    "showWhen": {
+     "ScanUrls": true
+    }
+   },
+   "DisableUrlRewrite": {
+    "type": "bool",
+    "portal": "Do not rewrite URLs, do checks via Safe Links API only",
+    "showWhen": {
+     "EnableSafeLinksForEmail": true
+    }
+   },
+   "DoNotRewriteUrls": {
+    "type": "list",
+    "portal": "Do not rewrite the following URLs in email",
+    "showWhen": {
+     "EnableSafeLinksForEmail": true
+    }
+   },
+   "EnableSafeLinksForTeams": {
+    "type": "bool",
+    "portal": "Safe Links checks a list of known, malicious links when users click links in Microsoft Teams"
+   },
+   "EnableSafeLinksForOffice": {
+    "type": "bool",
+    "portal": "Safe Links checks a list of known, malicious links when users click links in Microsoft Office apps"
+   },
+   "TrackClicks": {
+    "type": "bool",
+    "portal": "Track user clicks"
+   },
+   "AllowClickThrough": {
+    "type": "bool",
+    "portal": "Let users click through to the original URL"
+   },
+   "EnableOrganizationBranding": {
+    "type": "bool",
+    "portal": "Display the organization branding on notification and warning pages"
+   },
+   "CustomNotificationText": {
+    "type": "text",
+    "portal": "How would you like to notify your users?"
+   }
+  },
+  "ruleCmdlet": "Set-SafeLinksRule",
+  "ruleParams": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfRecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "ExceptIfSentTo": {
+    "type": "list"
+   },
+   "ExceptIfSentToMemberOf": {
+    "type": "list"
+   },
+   "Priority": {
+    "type": "int",
+    "min": 0
+   },
+   "RecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "SentTo": {
+    "type": "list"
+   },
+   "SentToMemberOf": {
+    "type": "list"
+   }
+  },
+  "standard": {
+   "EnableSafeLinksForEmail": true,
+   "EnableForInternalSenders": true,
+   "ScanUrls": true,
+   "DeliverMessageAfterScan": true,
+   "DisableUrlRewrite": false,
+   "EnableSafeLinksForTeams": true,
+   "EnableSafeLinksForOffice": true,
+   "TrackClicks": true,
+   "AllowClickThrough": false,
+   "EnableOrganizationBranding": false
+  },
+  "strict": {
+   "EnableSafeLinksForEmail": true,
+   "EnableForInternalSenders": true,
+   "ScanUrls": true,
+   "DeliverMessageAfterScan": true,
+   "DisableUrlRewrite": false,
+   "EnableSafeLinksForTeams": true,
+   "EnableSafeLinksForOffice": true,
+   "TrackClicks": true,
+   "AllowClickThrough": false,
+   "EnableOrganizationBranding": false
+  }
+ },
+ "mdo:safeAttachments": {
+  "cmdlet": "Set-SafeAttachmentPolicy",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text",
+    "portal": "Description"
+   },
+   "Enable": {
+    "type": "bool",
+    "portal": "Safe Attachments unknown malware response"
+   },
+   "Action": {
+    "type": "enum",
+    "options": [
+     "Block",
+     "Allow",
+     "DynamicDelivery"
+    ],
+    "values": {
+     "Block": "Block",
+     "Allow": "Monitor",
+     "DynamicDelivery": "Dynamic Delivery"
+    },
+    "portal": "Safe Attachments unknown malware response",
+    "showWhen": {
+     "Enable": true
+    }
+   },
+   "QuarantineTag": {
+    "type": "quarantineTag",
+    "portal": "Quarantine policy"
+   },
+   "Redirect": {
+    "type": "bool",
+    "portal": "Redirect attachment with detected attachments: Enable redirect",
+    "showWhen": {
+     "Action": "Allow"
+    }
+   },
+   "RedirectAddress": {
+    "type": "text",
+    "showWhen": {
+     "Redirect": true
+    },
+    "portal": "Send messages that contain monitored attachments to the specified email address",
+    "format": "email"
+   },
+   "EnableBlockingEncryptedAttachments": {
+    "type": "bool",
+    "portal": "Block unscanned attachments",
+    "showWhen": {
+     "Action": "Block"
+    }
+   },
+   "QuarantineTagForBlockingEncryptedAttachments": {
+    "type": "quarantineTag",
+    "portal": "Quarantine policy",
+    "showWhen": {
+     "EnableBlockingEncryptedAttachments": true
+    }
+   }
+  },
+  "ruleCmdlet": "Set-SafeAttachmentRule",
+  "ruleParams": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfRecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "ExceptIfSentTo": {
+    "type": "list"
+   },
+   "ExceptIfSentToMemberOf": {
+    "type": "list"
+   },
+   "Priority": {
+    "type": "int",
+    "min": 0
+   },
+   "RecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "SentTo": {
+    "type": "list"
+   },
+   "SentToMemberOf": {
+    "type": "list"
+   }
+  },
+  "standard": {
+   "Enable": true,
+   "Action": "Block",
+   "QuarantineTag": "AdminOnlyAccessPolicy",
+   "Redirect": false
+  },
+  "strict": {
+   "Enable": true,
+   "Action": "Block",
+   "QuarantineTag": "AdminOnlyAccessPolicy",
+   "Redirect": false
+  }
+ },
+ "mdo:atpGlobal": {
+  "cmdlet": "Set-AtpPolicyForO365",
+  "params": {
+   "AllowSafeDocsOpen": {
+    "type": "bool",
+    "portal": "Allow people to click through Protected View even if Safe Documents identified the file as malicious"
+   },
+   "EnableATPForSPOTeamsODB": {
+    "type": "bool",
+    "portal": "Turn on Defender for Office 365 for SharePoint, OneDrive, and Microsoft Teams"
+   },
+   "EnableSafeDocs": {
+    "type": "bool",
+    "portal": "Turn on Safe Documents for Office clients"
+   }
+  },
+  "standard": {
+   "EnableATPForSPOTeamsODB": true,
+   "EnableSafeDocs": true,
+   "AllowSafeDocsOpen": false
+  },
+  "strict": {
+   "EnableATPForSPOTeamsODB": true,
+   "EnableSafeDocs": true,
+   "AllowSafeDocsOpen": false
+  }
+ },
+ "mdo:quarantine": {
+  "cmdlet": "Set-QuarantinePolicy",
+  "params": {
+   "EndUserQuarantinePermissionsValue": {
+    "type": "flags",
+    "bits": [
+     {
+      "name": "PermissionToRequestRelease",
+      "bit": 8,
+      "portal": "Allow recipients to request a message to be released from quarantine"
+     },
+     {
+      "name": "PermissionToRelease",
+      "bit": 4,
+      "portal": "Allow recipients to release a message from quarantine"
+     },
+     {
+      "name": "PermissionToDelete",
+      "bit": 1,
+      "portal": "Delete"
+     },
+     {
+      "name": "PermissionToPreview",
+      "bit": 2,
+      "portal": "Preview"
+     },
+     {
+      "name": "PermissionToBlockSender",
+      "bit": 16,
+      "portal": "Block sender"
+     },
+     {
+      "name": "PermissionToAllowSender",
+      "bit": 32,
+      "portal": "Allow sender"
+     },
+     {
+      "name": "PermissionToViewHeader",
+      "bit": 128
+     },
+     {
+      "name": "PermissionToDownload",
+      "bit": 64
+     }
+    ],
+    "group": "Recipient message access",
+    "portal": "Recipient message access"
+   },
+   "ESNEnabled": {
+    "type": "bool",
+    "group": "Quarantine notification",
+    "portal": "Enable"
+   },
+   "IncludeMessagesFromBlockedSenderAddress": {
+    "type": "bool",
+    "group": "Quarantine notification",
+    "portal": "Include quarantined messages from blocked sender addresses",
+    "showWhen": {
+     "ESNEnabled": true
+    }
+   }
+  }
+ },
+ "mdo:dkim": {
+  "cmdlet": "Set-DkimSigningConfig",
+  "params": {
+   "AdminDisplayName": {
+    "type": "text"
+   },
+   "BodyCanonicalization": {
+    "type": "enum",
+    "options": [
+     "Simple",
+     "Relaxed"
+    ]
+   },
+   "Enabled": {
+    "type": "bool"
+   },
+   "HeaderCanonicalization": {
+    "type": "enum",
+    "options": [
+     "Simple",
+     "Relaxed"
+    ]
+   }
+  },
+  "createCmdlet": "New-DkimSigningConfig",
+  "createOnly": {
+   "DomainName": {
+    "type": "text",
+    "format": "domain"
+   },
+   "KeySize": {
+    "type": "enum",
+    "options": [
+     "2048",
+     "1024"
+    ]
+   }
+  }
+ },
+ "mdo:presetPolicies": {
+  "cmdlet": "Set-EOPProtectionPolicyRule",
+  "ruleCmdlet": "Set-ATPProtectionPolicyRule",
+  "params": {
+   "Comments": {
+    "type": "text",
+    "maxLength": 1024
+   },
+   "ExceptIfRecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "ExceptIfSentTo": {
+    "type": "list"
+   },
+   "ExceptIfSentToMemberOf": {
+    "type": "list"
+   },
+   "RecipientDomainIs": {
+    "type": "list",
+    "format": "domain"
+   },
+   "SentTo": {
+    "type": "list"
+   },
+   "SentToMemberOf": {
+    "type": "list"
+   }
+  }
+ },
+ "mdo:allowBlock": {
+  "cmdlet": "Set-TenantAllowBlockListItems",
+  "params": {
+   "Notes": {
+    "type": "text"
+   },
+   "ExpirationDate": {
+    "type": "date"
+   }
+  },
+  "createOnly": {
+   "ListType": {
+    "type": "enum",
+    "options": [
+     "Sender",
+     "Url",
+     "FileHash"
+    ]
+   },
+   "Action": {
+    "type": "enum",
+    "options": [
+     "Block",
+     "Allow"
+    ]
+   },
+   "Entries": {
+    "type": "list"
+   }
+  },
+  "createCmdlet": "New-TenantAllowBlockListItems"
+ }
+}

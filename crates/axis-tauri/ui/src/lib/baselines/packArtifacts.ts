@@ -67,9 +67,33 @@ function contentLabel(content: string): string {
     case PACK_CATALOG_KIND:
       return "Policies";
     default:
-      return content;
+      if (DEFENDER_KIND_LABELS[content]) return `Defender for Office · ${DEFENDER_KIND_LABELS[content]}`;
+      return PURVIEW_KIND_LABELS[content] ? `Purview · ${PURVIEW_KIND_LABELS[content]}` : content;
   }
 }
+
+/** Purview pack kinds, named as on the Purview pages (`PURVIEW_PACK_KINDS` in exchange_write.rs). */
+const PURVIEW_KIND_LABELS: Record<string, string> = {
+  "purview:adaptiveScope": "Adaptive scopes",
+  "purview:label": "Sensitivity labels",
+  "purview:labelPolicy": "Label policies",
+  "purview:dlp": "DLP policies",
+  "purview:insiderRisk": "Insider risk policies",
+  "purview:collection": "Collection policies",
+};
+
+/** Defender for Office pack kinds, named as on the Defender pages (`PACK_KINDS` in exchange_write.rs). */
+const DEFENDER_KIND_LABELS: Record<string, string> = {
+  "mdo:antiPhish": "Anti-phishing",
+  "mdo:antiSpam": "Anti-spam (inbound)",
+  "mdo:outboundSpam": "Anti-spam (outbound)",
+  "mdo:antiMalware": "Anti-malware",
+  "mdo:safeLinks": "Safe Links",
+  "mdo:safeAttachments": "Safe Attachments",
+  "mdo:atpGlobal": "Global settings",
+  "mdo:quarantine": "Quarantine policies",
+  "mdo:allowBlock": "Tenant Allow/Block List",
+};
 
 export function packArtifactKindLabel(kind: string | undefined): string {
   const content = packContentKind(kind);

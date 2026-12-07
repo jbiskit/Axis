@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useInventory } from "../../hooks/useInventory";
 import { compareText, sortRows } from "../../lib/listSelection";
+import { canDeleteGraphKind } from "../../lib/duplicateObject";
 import { hrefWithParam, navigate } from "../../lib/route";
 import { fetchReviewObjects, saveTextFile, type ReviewKind } from "../../lib/tauri";
 import type { InventoryResponse } from "../../types/inventory";
 import { PageHeader } from "../ui/PageChrome";
 import { InspectorWithDocumentTabs } from "../workbench/DocumentTabs";
 import { GraphObjectInspector } from "../workbench/GraphObjectInspector";
+import { BulkDeleteAction, listTargetProps, ObjectListMenuHost } from "../workbench/ObjectListMenu";
 import { BulkAssignBar, SelectCheckbox, useCheckedIds } from "../workbench/PolicyBulkAssign";
 import { ListSearchToolbar, SortableTh, useColumnSort, WorkspaceSplit } from "../workbench/shared";
 
@@ -108,6 +110,9 @@ export function counted(parts: Array<[number, string]>): string {
 
 /** A read-only field; a list renders one entry per line, empty renders "Not configured". */
 export type ReviewField = { label: string; value: string | string[] };
+
+/** What page and bulk actions can do to the list they act on. */
+export type ReviewHelpers = { reload: () => void; select: (id: string) => void; clear: () => void };
 /** One topic card, laid out like the Windows Update ring sections. */
 export type ReviewSection = { title: string; fields?: ReviewField[]; groups?: Array<{ label: string; fields: ReviewField[] }> };
 
@@ -185,9 +190,18 @@ export function ReviewWorkbench({
   defaultSort = "name",
   groupings,
   headerActions,
+  bulkActions,
+  canDeleteRow = () => true,
+  inspectorNote = "Read-only review. The full Graph object is shown.",
 }: {
   /** Extra page-header buttons, before Refresh. */
-  headerActions?: ReactNode;
+  headerActions?: ReactNode | ((helpers: ReviewHelpers) => ReactNode);
+  /** Actions on the checked rows, in the bulk bar beside Export JSON (and Delete, for deletable kinds). */
+  bulkActions?: (checked: ReviewRow[], helpers: ReviewHelpers) => ReactNode;
+  /** Rows of a deletable kind that still can't be deleted (a default policy) get no trash control. */
+  canDeleteRow?: (row: ReviewRow) => boolean;
+  /** Banner on the inspector; empty for kinds Axis can edit. */
+  inspectorNote?: string;
   kind: ReviewKind;
   eyebrow: string;
   title: string;
@@ -311,25 +325,57 @@ export function ReviewWorkbench({
     return row ? titleOf(row) : id;
   };
   const refresh = () => void inventory.reload();
+  const helpers: ReviewHelpers = { reload: refresh, select, clear: selection.clear };
+  const deletable = canDeleteGraphKind(kind);
+  const targetOf = (row: ReviewRow) => ({ id: String(row.id), kind, title: titleOf(row) });
+  // Saves and deletes elsewhere (inspector, dialogs) announce the object id; reload when it's one of ours.
+  const reloadFor = useRef({ ids: new Set<string>(), reload: refresh });
+  reloadFor.current = { ids: new Set(rows.map((row) => String(row.id))), reload: refresh };
+  useEffect(() => {
+    let timer: number | undefined;
+    const onChange = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (!id || !reloadFor.current.ids.has(id)) return;
+      // A bulk delete announces each object; reload once.
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => reloadFor.current.reload(), 50);
+    };
+    window.addEventListener("axis:graph-object-refresh", onChange);
+    window.addEventListener("axis:graph-object-deleted", onChange);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("axis:graph-object-refresh", onChange);
+      window.removeEventListener("axis:graph-object-deleted", onChange);
+    };
+  }, []);
 
   const bulkBar = (
     <BulkAssignBar
       count={checked.length}
       onClear={selection.clear}
       extra={
-        <button
-          type="button"
-          className="axis-btn"
-          onClick={() =>
-            void saveTextFile({
-              contents: JSON.stringify(checked, null, 2),
-              suggestedName: `${kind}-review.json`,
-              title: `Export ${title.toLowerCase()}`,
-            })
-          }
-        >
-          Export JSON
-        </button>
+        <>
+          <button
+            type="button"
+            className="axis-btn"
+            onClick={() =>
+              void saveTextFile({
+                contents: JSON.stringify(checked, null, 2),
+                suggestedName: `${kind}-review.json`,
+                title: `Export ${title.toLowerCase()}`,
+              })
+            }
+          >
+            Export JSON
+          </button>
+          {bulkActions?.(checked, helpers)}
+          {deletable ? (
+            <BulkDeleteAction
+              targets={checked.filter(canDeleteRow).map(targetOf)}
+              onDeleted={selection.clear}
+            />
+          ) : null}
+        </>
       }
     />
   );
@@ -345,7 +391,7 @@ export function ReviewWorkbench({
         refreshing={inventory.loading}
         actions={
           <>
-            {headerActions}
+            {typeof headerActions === "function" ? headerActions(helpers) : headerActions}
             <button type="button" className="axis-btn" onClick={refresh} disabled={inventory.loading}>
               {inventory.loading ? "Refreshing…" : "Refresh"}
             </button>
@@ -435,6 +481,7 @@ export function ReviewWorkbench({
                   key={id}
                   className={`row-link${id === selectedId ? " is-selected" : ""}`}
                   onClick={() => select(id === selectedId ? "" : id)}
+                  {...(deletable && canDeleteRow(row) ? listTargetProps(id, name, kind) : {})}
                 >
                   <td className="axis-table-check">
                     <SelectCheckbox
@@ -471,7 +518,7 @@ export function ReviewWorkbench({
 
   return (
     <WorkspaceSplit
-      master={master}
+      master={<ObjectListMenuHost>{master}</ObjectListMenuHost>}
       // No selection, no inspector: the table takes the full width.
       inspector={
         selected ? (
@@ -489,7 +536,7 @@ export function ReviewWorkbench({
                 kind={kind}
                 id={String(selected.id)}
                 fallbackTitle={titleOf(selected)}
-                incomplete="Read-only review. The full Graph object is shown."
+                incomplete={inspectorNote || undefined}
                 onClose={closeActive}
                 summary={summary?.(selected, names)}
               />

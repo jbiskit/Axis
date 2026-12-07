@@ -29,6 +29,9 @@ use uuid::Uuid;
 const MANIFEST_FILE: &str = "axis-pack.json";
 const KITS_DIR: &str = "kits";
 const PACK_PLATFORMS: &[&str] = &["windows", "macos", "android"];
+/// Defender for Office and Purview policies sit beside the platform folders: they aren't per platform.
+const DEFENDER_DIR: &str = "defender-for-office";
+const PURVIEW_DIR: &str = "purview";
 
 #[derive(Debug, Error)]
 pub enum PackKitsError {
@@ -219,6 +222,15 @@ fn category_for_rel(rel: &str) -> Option<(String, String, String)> {
         return None;
     }
     let platform = parts[0].to_string();
+    if platform == DEFENDER_DIR || platform == PURVIEW_DIR {
+        let kinds = if platform == DEFENDER_DIR {
+            crate::exchange_write::PACK_KINDS
+        } else {
+            crate::exchange_write::PURVIEW_PACK_KINDS
+        };
+        let (_, folder, label) = kinds.iter().find(|(_, folder, _)| Some(*folder) == parts.get(1).copied())?;
+        return Some((platform, folder.to_string(), label.to_string()));
+    }
     if !PACK_PLATFORMS.iter().any(|p| *p == platform) {
         return None;
     }
@@ -396,6 +408,8 @@ fn list_artifacts(
             collect_files(root, &format!("{platform}/{folder}"), &mut files)?;
         }
     }
+    collect_files(root, DEFENDER_DIR, &mut files)?;
+    collect_files(root, PURVIEW_DIR, &mut files)?;
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     for (rel, path) in files {
@@ -1098,6 +1112,8 @@ async fn open_github_pack_workspace(
             .await?;
         }
     }
+    collect_github_files(&client, &owner, &repo, DEFENDER_DIR, &git_ref, token_ref, &mut files).await?;
+    collect_github_files(&client, &owner, &repo, PURVIEW_DIR, &git_ref, token_ref, &mut files).await?;
 
     let mut artifacts = Vec::new();
     let mut seen = BTreeSet::new();

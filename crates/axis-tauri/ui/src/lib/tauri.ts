@@ -589,6 +589,11 @@ export const REVIEW_KINDS = [
   "mdo:allowBlock",
   "mdo:dkim",
   "purview:label",
+  "purview:dlp",
+  "purview:labelPolicy",
+  "purview:adaptiveScope",
+  "purview:insiderRisk",
+  "purview:collection",
   "secureScoreControl",
   "authRegistration",
   "authMethodConfig",
@@ -1535,6 +1540,7 @@ export type ReadinessUserHit = {
   id: string;
   displayName: string;
   userPrincipalName: string;
+  mail?: string | null;
 };
 
 export type UserReadinessReport = {
@@ -1778,6 +1784,58 @@ export async function deleteGraphObject(kind: string, id: string): Promise<Actio
   return invoke<ActionResponse>("delete_graph_object_cmd", { kind, id });
 }
 
+/** One Exchange Online PowerShell call Axis plans for a Defender for Office write. */
+export type ExchangeCall = { cmdlet: string; parameters: Record<string, unknown> };
+export type ExchangeWriteResult = {
+  id?: string;
+  /** Every planned call. A dry run stops here. */
+  calls: ExchangeCall[];
+  done: number;
+  warnings: string[];
+  error: string | null;
+  object: Record<string, unknown> | null;
+};
+
+export async function fetchMdoCatalog(): Promise<import("./defender/mdoCatalog").MdoCatalog> {
+  // JSON text, so settings keep the catalog's (the portal's) order.
+  return JSON.parse(await invoke<string>("mdo_catalog_cmd"));
+}
+
+/** Purview kinds in the same shape, read from Microsoft Learn (`purview_catalog.json`). */
+export async function fetchPurviewCatalog(): Promise<import("./defender/mdoCatalog").MdoCatalog> {
+  return JSON.parse(await invoke<string>("purview_catalog_cmd"));
+}
+
+export type SensitiveType = { Name: string; Id: string; Description?: string; Type?: string; RecommendedConfidenceLevel?: string; Publisher?: string };
+
+let sensitiveTypes: Promise<SensitiveType[]> | null = null;
+/** Sensitive information types for DLP conditions, read once per session. */
+export function fetchSensitiveTypes(): Promise<SensitiveType[]> {
+  sensitiveTypes ??= invoke<SensitiveType[]>("purview_sensitive_types_cmd").catch((err) => {
+    sensitiveTypes = null;
+    throw err;
+  });
+  return sensitiveTypes;
+}
+
+/** Creates (no `id`) or updates a Defender for Office object from a row; a dry run only plans. */
+export async function saveExchangeObject(input: {
+  kind: string;
+  id?: string | null;
+  object: Record<string, unknown>;
+  dryRun: boolean;
+}): Promise<ExchangeWriteResult> {
+  return invoke("exchange_save_cmd", { kind: input.kind, id: input.id ?? null, object: input.object, dryRun: input.dryRun });
+}
+
+export async function setExchangeEnabled(kind: string, ids: string[], enabled: boolean): Promise<ExchangeWriteResult[]> {
+  return invoke("exchange_set_enabled_cmd", { kind, ids, enabled });
+}
+
+export async function rotateDkim(id: string): Promise<ExchangeWriteResult> {
+  return invoke("exchange_rotate_dkim_cmd", { id });
+}
+
 export type MobileAppDeleteLink = {
   sourceId: string;
   sourceName: string;
@@ -1832,8 +1890,14 @@ export async function lintScript(
   return invoke<ScriptLintResult>("lint_script_cmd", { language, source });
 }
 
-export async function searchDirectoryGroups(query: string): Promise<DirectoryGroupsResponse> {
-  return invoke("search_directory_groups_cmd", { query });
+/** The tenant's verified domain names, sorted. */
+export async function fetchVerifiedDomains(): Promise<InventoryResponse<string>> {
+  return invoke("fetch_verified_domains_cmd");
+}
+
+/** `mailEnabledOnly`: mail-enabled groups with assigned membership, each with its `mail`. */
+export async function searchDirectoryGroups(query: string, mailEnabledOnly = false): Promise<DirectoryGroupsResponse> {
+  return invoke("search_directory_groups_cmd", { query, mailEnabledOnly });
 }
 
 /** Every group as raw Graph JSON (dynamic rules and processing state included). */

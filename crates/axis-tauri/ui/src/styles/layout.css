@@ -8810,3 +8810,174 @@ button.packs-kits-mode-option:disabled {
 .rule-table td:first-child { width: 1.5rem; }
 .rule-table td:nth-child(3) { width: 9rem; }
 .rule-table td:nth-child(4) { width: 40%; }
+
+/* Defender for Office editor: one row per cmdlet parameter, label left, control right. */
+.mdo-editor section h3 {
+  margin: 0.5rem 0 0.35rem;
+  font-size: 0.95rem;
+}
+
+.mdo-fields {
+  display: grid;
+  grid-template-columns: minmax(11rem, 1fr) minmax(10rem, 1.2fr);
+  gap: 0.45rem 0.85rem;
+  align-items: center;
+}
+
+.mdo-field {
+  display: contents;
+}
+
+.mdo-field > button {
+  justify-self: start;
+}
+
+.mdo-field-label {
+  font-size: var(--axis-text-xs);
+}
+
+.mdo-field-label a {
+  margin-left: 0.15rem;
+  text-decoration: none;
+  opacity: 0.65;
+}
+
+.mdo-field-param {
+  display: block;
+  font-family: var(--font-mono);
+  opacity: 0.65;
+}
+
+.mdo-powershell > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.mdo-powershell[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.mdo-flags {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.mdo-slider {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--axis-text-xs);
+}
+
+.mdo-slider input[type="range"] {
+  flex: 1;
+  min-width: 6rem;
+  accent-color: var(--axis-accent);
+}
+
+.mdo-slider-value {
+  min-width: 8rem;
+  color: var(--axis-fg);
+}
+
+/* Who a policy applies to. The field shows its own label, and addresses keep their case inside
+   the dialog's uppercase captions. */
+.mdo-picks {
+  display: grid;
+  gap: 0.4rem;
+  font-size: var(--axis-text-sm);
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--axis-fg);
+}
+
+.mdo-fields .mdo-picks {
+  grid-column: 1 / -1;
+}
+
+.mdo-picks-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.mdo-picks-bar .ca-picker,
+.mdo-picks-bar > .axis-input {
+  flex: 1;
+  min-width: 12rem;
+}
+
+.mdo-picks .ca-picker > span {
+  display: none;
+}
+
+.mdo-picks .assignment-hit {
+  cursor: default;
+}
+
+.mdo-list-text > summary {
+  cursor: pointer;
+  font-size: var(--axis-text-xs);
+  color: var(--axis-muted-strong);
+}
+
+.mdo-list-text[open] > summary {
+  margin-bottom: 0.35rem;
+}
+
+/* Purview: JSON settings, sensitive information types and DLP rules. */
+.mdo-json {
+  font-family: var(--font-mono);
+  font-size: var(--axis-text-xs);
+}
+
+.purview-sit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.purview-sit label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.purview-sit input[type="number"] {
+  width: 5rem;
+}
+
+.purview-rule {
+  border: 1px solid var(--axis-border);
+  border-radius: var(--axis-radius, 6px);
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.purview-rule > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.purview-rule[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.mdo-calls {
+  padding-left: 1.25rem;
+}
+
+.mdo-calls li + li {
+  margin-top: 0.5rem;
+}
+
+.mdo-calls code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--axis-text-xs);
+}

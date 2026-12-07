@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use crate::device_recovery::annotate_scope;
 use crate::graph::{GraphClient, GraphCollection, GraphError};
 
-const GROUP_SELECT: &str = "id,displayName,groupTypes,membershipRule,membershipRuleProcessingState";
+const GROUP_SELECT: &str = "id,displayName,groupTypes,membershipRule,membershipRuleProcessingState,mail";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +76,8 @@ pub struct DirectoryGroup {
     pub membership: GroupMembershipKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub membership_rule: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +307,8 @@ struct GraphGroup {
     membership_rule: Option<String>,
     #[serde(rename = "membershipRuleProcessingState")]
     membership_rule_processing_state: Option<String>,
+    #[serde(default)]
+    mail: Option<String>,
 }
 
 impl From<GraphGroup> for DirectoryGroup {
@@ -319,6 +323,7 @@ impl From<GraphGroup> for DirectoryGroup {
             display_name: group.display_name,
             membership,
             membership_rule: group.membership_rule,
+            mail: group.mail,
         }
     }
 }
@@ -599,10 +604,15 @@ fn draft_from_graph_assignment(row: &Value, include_intent: bool) -> Option<Assi
     Some(draft)
 }
 
+/// Groups whose name matches `query`. `mail_enabled_only` keeps mail-enabled groups with assigned
+/// membership (Microsoft 365, distribution and mail-enabled security groups), which is what
+/// Defender for Office rules can target.
 pub async fn search_directory_groups(
     access_token: &str,
     query: &str,
+    mail_enabled_only: bool,
 ) -> Result<Vec<DirectoryGroup>, GraphError> {
+    const MAIL_ENABLED: &str = "mailEnabled eq true";
     let q = query.trim();
     if q.chars().count() < 2 {
         return Ok(Vec::new());
@@ -610,24 +620,30 @@ pub async fn search_directory_groups(
     let client = GraphClient::new();
     let search_term = q.replace('"', "");
     let search = urlencoding::encode(&format!("\"displayName:{search_term}\"")).into_owned();
+    let only = if mail_enabled_only { format!("&$filter={}", urlencoding::encode(MAIL_ENABLED)) } else { String::new() };
     let search_path =
-        format!("/groups?$count=true&$search={search}&$select={GROUP_SELECT}&$top=25");
-    match client
+        format!("/groups?$count=true&$search={search}{only}&$select={GROUP_SELECT}&$top=25");
+    let groups = match client
         .fetch::<GraphCollection<GraphGroup>>(access_token, &search_path, "v1.0")
         .await
     {
-        Ok(page) => Ok(sort_groups(page.value)),
+        Ok(page) => page.value,
         Err(_) => {
             let escaped = q.replace('\'', "''");
+            let and_mail = if mail_enabled_only { format!(" and {MAIL_ENABLED}") } else { String::new() };
             let filter =
-                urlencoding::encode(&format!("startswith(displayName,'{escaped}')")).into_owned();
+                urlencoding::encode(&format!("startswith(displayName,'{escaped}'){and_mail}")).into_owned();
             let fallback = format!("/groups?$filter={filter}&$select={GROUP_SELECT}&$top=25");
-            let page = client
+            client
                 .fetch_plain::<GraphCollection<GraphGroup>>(access_token, &fallback, "v1.0")
-                .await?;
-            Ok(sort_groups(page.value))
+                .await?
+                .value
         }
-    }
+    };
+    Ok(sort_groups(groups)
+        .into_iter()
+        .filter(|group| !mail_enabled_only || (group.membership == GroupMembershipKind::Assigned && group.mail.is_some()))
+        .collect())
 }
 
 /// Enumerate every group in the tenant. Pages `/groups` with a `$select` so the

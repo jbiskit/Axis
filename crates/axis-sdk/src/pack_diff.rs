@@ -410,6 +410,7 @@ fn extract_json_artifact(value: &Value, rel: &str) -> (String, Option<String>, S
         .and_then(Value::as_str)
         .or_else(|| value.pointer("/object/displayName").and_then(Value::as_str))
         .or_else(|| value.pointer("/object/name").and_then(Value::as_str))
+        .or_else(|| value.pointer("/object/Name").and_then(Value::as_str))
         .map(str::to_string)
         .unwrap_or_else(|| {
             Path::new(rel)
