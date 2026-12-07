@@ -40,6 +40,7 @@ mod pack_restore;
 mod policy_health;
 mod purview;
 mod readiness;
+mod remote_help;
 mod review;
 mod script_status;
 mod session_store;
@@ -170,6 +171,11 @@ pub use inventory::*;
 pub use laps::{
     create_laps_policy, enable_laps_for_tenant, fetch_laps_tenant_status, CreateLapsPolicyInput,
     LapsTenantStatus,
+};
+pub use remote_help::{
+    assign_remote_help_role, create_remote_help_app, create_remote_help_role,
+    fetch_remote_help_status, remote_help_app_body, update_remote_help_settings, RemoteHelpObject,
+    RemoteHelpSettings, RemoteHelpStatus,
 };
 pub use object_detail::{
     create_tenant_script, fetch_configuration_policy_template, fetch_graph_object_detail,

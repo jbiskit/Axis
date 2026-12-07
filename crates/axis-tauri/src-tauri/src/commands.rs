@@ -3230,6 +3230,101 @@ pub async fn enable_laps_for_tenant_cmd(
     }
 }
 
+/// Result of a Remote Help wizard call: the value, or the raw Graph error.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHelpResponse<T> {
+    pub value: Option<T>,
+    pub error: Option<String>,
+}
+
+fn remote_help_response<T>(result: Result<T, axis_sdk::GraphError>) -> RemoteHelpResponse<T> {
+    match result {
+        Ok(value) => RemoteHelpResponse { value: Some(value), error: None },
+        Err(error) => RemoteHelpResponse { value: None, error: Some(error.to_string()) },
+    }
+}
+
+fn remote_help_signed_out<T>() -> RemoteHelpResponse<T> {
+    RemoteHelpResponse { value: None, error: Some("Not signed in.".into()) }
+}
+
+#[tauri::command]
+pub async fn fetch_remote_help_status_cmd(
+    state: State<'_, AppState>,
+) -> Result<RemoteHelpResponse<axis_sdk::RemoteHelpStatus>, String> {
+    let Some(token) = session_token(&state).await? else {
+        return Ok(remote_help_signed_out());
+    };
+    Ok(remote_help_response(Ok(axis_sdk::fetch_remote_help_status(&token).await)))
+}
+
+/// Read-only: the app body Graph builds from the catalog package, for the review.
+#[tauri::command]
+pub async fn remote_help_app_body_cmd(
+    state: State<'_, AppState>,
+    package_id: String,
+) -> Result<RemoteHelpResponse<serde_json::Value>, String> {
+    let Some(token) = session_token(&state).await? else {
+        return Ok(remote_help_signed_out());
+    };
+    Ok(remote_help_response(axis_sdk::remote_help_app_body(&token, &package_id).await))
+}
+
+#[tauri::command]
+pub async fn update_remote_help_settings_cmd(
+    state: State<'_, AppState>,
+    settings: axis_sdk::RemoteHelpSettings,
+) -> Result<RemoteHelpResponse<bool>, String> {
+    ensure_write_allowed(&state).await?;
+    let Some(token) = session_token(&state).await? else {
+        return Ok(remote_help_signed_out());
+    };
+    Ok(remote_help_response(
+        axis_sdk::update_remote_help_settings(&token, settings).await.map(|()| true),
+    ))
+}
+
+#[tauri::command]
+pub async fn create_remote_help_app_cmd(
+    state: State<'_, AppState>,
+    package_id: String,
+) -> Result<RemoteHelpResponse<axis_sdk::RemoteHelpObject>, String> {
+    ensure_write_allowed(&state).await?;
+    let Some(token) = session_token(&state).await? else {
+        return Ok(remote_help_signed_out());
+    };
+    Ok(remote_help_response(axis_sdk::create_remote_help_app(&token, &package_id).await))
+}
+
+#[tauri::command]
+pub async fn create_remote_help_role_cmd(
+    state: State<'_, AppState>,
+    display_name: String,
+) -> Result<RemoteHelpResponse<axis_sdk::RemoteHelpObject>, String> {
+    ensure_write_allowed(&state).await?;
+    let Some(token) = session_token(&state).await? else {
+        return Ok(remote_help_signed_out());
+    };
+    Ok(remote_help_response(axis_sdk::create_remote_help_role(&token, &display_name).await))
+}
+
+#[tauri::command]
+pub async fn assign_remote_help_role_cmd(
+    state: State<'_, AppState>,
+    role_id: String,
+    assignment_name: String,
+    group_id: String,
+) -> Result<RemoteHelpResponse<String>, String> {
+    ensure_write_allowed(&state).await?;
+    let Some(token) = session_token(&state).await? else {
+        return Ok(remote_help_signed_out());
+    };
+    Ok(remote_help_response(
+        axis_sdk::assign_remote_help_role(&token, &role_id, &assignment_name, &group_id).await,
+    ))
+}
+
 #[tauri::command]
 pub async fn create_endpoint_security_policy_cmd(
     state: State<'_, AppState>,

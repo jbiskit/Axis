@@ -217,6 +217,12 @@ export const INTUNE_NAV: NavItem[] = [
     section: "Get Started",
   },
   {
+    href: "/intune/get-started/remote-help",
+    label: "Remote Help",
+    icon: "devices",
+    section: "Get Started",
+  },
+  {
     href: "/intune/devices",
     label: "Devices",
     icon: "devices",

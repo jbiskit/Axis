@@ -149,6 +149,7 @@ import { EnvironmentReportView } from "./EnvironmentReportView";
 import { GetStartedAutopilotView } from "./GetStartedAutopilotView";
 import { GetStartedReadinessView } from "./GetStartedReadinessView";
 import { GetStartedLapsView } from "./GetStartedLapsView";
+import { GetStartedRemoteHelpView } from "./GetStartedRemoteHelpView";
 import { LocalCatalogView } from "./LocalCatalogView";
 import { AssignmentFailuresView, UpdateDeploymentStatusView } from "./modules/IntuneReports";
 import {
@@ -603,6 +604,10 @@ export function IntuneWorkspace({
 
   if (pathname === GET_STARTED_LAPS_PATH) {
     return <GetStartedLapsView />;
+  }
+
+  if (pathname === "/intune/get-started/remote-help") {
+    return <GetStartedRemoteHelpView />;
   }
 
   if (pathname === GET_STARTED_AUTOPILOT_PATH) {

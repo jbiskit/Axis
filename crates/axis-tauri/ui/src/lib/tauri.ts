@@ -1367,6 +1367,56 @@ export async function enableLapsForTenant(): Promise<ActionResponse> {
   return invoke("enable_laps_for_tenant_cmd");
 }
 
+export type RemoteHelpResponse<T> = { value: T | null; error: string | null };
+export type RemoteHelpSettings = {
+  remoteAssistanceState: "enabled" | "disabled";
+  allowSessionsToUnenrolledDevices: boolean;
+  blockChat: boolean;
+};
+export type RemoteHelpObject = { id: string; displayName: string };
+export type RemoteHelpPackage = { id: string; branchDisplayName: string; versionDisplayName: string };
+export type RemoteHelpStatus = {
+  settings: RemoteHelpSettings | null;
+  settingsError: string | null;
+  licensed: boolean | null;
+  licenseError: string | null;
+  userPlanStatus: string | null;
+  apps: RemoteHelpObject[];
+  appsError: string | null;
+  packages: RemoteHelpPackage[];
+  packagesError: string | null;
+  roles: RemoteHelpObject[];
+  rolesError: string | null;
+};
+
+export async function fetchRemoteHelpStatus(): Promise<RemoteHelpResponse<RemoteHelpStatus>> {
+  return invoke("fetch_remote_help_status_cmd");
+}
+
+export async function remoteHelpAppBody(packageId: string): Promise<RemoteHelpResponse<Record<string, unknown>>> {
+  return invoke("remote_help_app_body_cmd", { packageId });
+}
+
+export async function updateRemoteHelpSettings(settings: RemoteHelpSettings): Promise<RemoteHelpResponse<boolean>> {
+  return invoke("update_remote_help_settings_cmd", { settings });
+}
+
+export async function createRemoteHelpApp(packageId: string): Promise<RemoteHelpResponse<RemoteHelpObject>> {
+  return invoke("create_remote_help_app_cmd", { packageId });
+}
+
+export async function createRemoteHelpRole(displayName: string): Promise<RemoteHelpResponse<RemoteHelpObject>> {
+  return invoke("create_remote_help_role_cmd", { displayName });
+}
+
+export async function assignRemoteHelpRole(input: {
+  roleId: string;
+  assignmentName: string;
+  groupId: string;
+}): Promise<RemoteHelpResponse<string>> {
+  return invoke("assign_remote_help_role_cmd", input);
+}
+
 export async function createEndpointSecurityPolicy(input: {
   name: string;
   description?: string;
