@@ -126,7 +126,11 @@ function RulesEditor({
   const chosen = rules.filter((rule) => selected.has(nameOf(rule)));
   const taken = rules.some((rule) => nameOf(rule).toLowerCase() === name.trim().toLowerCase());
   const setChosen = (change: (rule: Row) => Row | null) =>
-    onChange(rules.flatMap((rule) => (selected.has(nameOf(rule)) ? (change(rule) ?? []) : [rule])));
+    onChange(rules.flatMap((rule): Row[] => {
+      if (!selected.has(nameOf(rule))) return [rule];
+      const next = change(rule);
+      return next ? [next] : [];
+    }));
   return (
     <section>
       <h3>Rules</h3>
