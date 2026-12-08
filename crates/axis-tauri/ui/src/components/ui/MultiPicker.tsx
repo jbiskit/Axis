@@ -50,7 +50,7 @@ export function MultiPicker({
   const needle = query.trim().toLowerCase();
   const matches = [...(local ?? []).filter((option) => !needle || `${option.label} ${option.detail ?? ""}`.toLowerCase().includes(needle)), ...remote];
   const seen = new Set<string>();
-  const options = [...value.map((id) => ({ id, label: names[id] ?? id })), ...matches]
+  const options: PickOption[] = [...value.map((id): PickOption => ({ id, label: names[id] ?? id })), ...matches]
     .filter((option) => !seen.has(option.id) && Boolean(seen.add(option.id)))
     .slice(0, 200);
   const toggle = (option: PickOption) => {
