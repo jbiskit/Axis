@@ -8981,3 +8981,189 @@ button.packs-kits-mode-option:disabled {
   word-break: break-word;
   font-size: var(--axis-text-xs);
 }
+
+/* Tenant chat — right side panel, also the "chat" popout */
+.shell-chat {
+  width: 26rem;
+  flex: none;
+  min-height: 0;
+  border-left: 1px solid var(--axis-border);
+  background: var(--axis-surface);
+}
+.shell-chat[hidden] {
+  display: none;
+}
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.popout-main .chat-panel {
+  height: calc(100vh - 6rem);
+}
+.chat-panel-head {
+  display: flex;
+  align-items: center;
+  gap: var(--axis-space-2);
+  padding: var(--axis-space-2) var(--axis-space-3);
+  border-bottom: 1px solid var(--axis-border);
+}
+.chat-panel-note {
+  font-size: var(--axis-text-xs);
+}
+.chat-panel-actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--axis-space-1);
+}
+.chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--axis-space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--axis-space-2);
+}
+.chat-msg {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--axis-text-md);
+  line-height: 1.5;
+}
+.chat-msg.is-user {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: var(--axis-space-2) var(--axis-space-3);
+  border-radius: 10px;
+  background: var(--axis-accent-soft);
+}
+.chat-tool {
+  font-size: var(--axis-text-xs);
+  border: 1px solid var(--axis-border);
+  border-radius: 6px;
+  padding: var(--axis-space-1) var(--axis-space-2);
+}
+.chat-tool.is-error {
+  border-color: var(--axis-danger);
+}
+.chat-tool summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-tool-state {
+  margin-left: var(--axis-space-2);
+  color: var(--axis-warning);
+}
+.chat-tool.is-error .chat-tool-state {
+  color: var(--axis-danger);
+}
+.chat-tool pre {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-tool-result {
+  border-top: 1px solid var(--axis-border);
+  padding-top: var(--axis-space-1);
+}
+.chat-key-form,
+.chat-compose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--axis-space-2);
+  padding: var(--axis-space-3);
+}
+.chat-compose {
+  border-top: 1px solid var(--axis-border);
+}
+.chat-compose textarea {
+  resize: vertical;
+}
+.chat-compose .axis-btn,
+.chat-key-form .axis-btn {
+  align-self: flex-end;
+}
+.chat-error {
+  margin: 0 var(--axis-space-3);
+  color: var(--axis-danger);
+  font-size: var(--axis-text-sm);
+  white-space: pre-wrap;
+}
+.chat-model {
+  display: flex;
+  align-items: center;
+  gap: var(--axis-space-2);
+  font-size: var(--axis-text-xs);
+}
+.chat-model #chat-model {
+  flex: 1;
+  min-width: 0;
+}
+/* Assistant answers rendered from Markdown */
+.chat-msg.chat-markdown {
+  white-space: normal;
+}
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+.chat-markdown p,
+.chat-markdown ul,
+.chat-markdown ol {
+  margin: 0 0 var(--axis-space-2);
+}
+.chat-markdown ul,
+.chat-markdown ol {
+  padding-left: 1.25rem;
+}
+.chat-markdown h1,
+.chat-markdown h2,
+.chat-markdown h3 {
+  font-size: var(--axis-text-md);
+  margin: var(--axis-space-3) 0 var(--axis-space-1);
+}
+.chat-markdown code {
+  font-size: var(--axis-text-xs);
+  padding: 0 0.25em;
+  border-radius: 4px;
+  background: var(--axis-surface-2);
+}
+.chat-markdown pre {
+  overflow: auto;
+  padding: var(--axis-space-2);
+  border-radius: 6px;
+  background: var(--axis-surface-2);
+}
+.chat-markdown pre code {
+  padding: 0;
+  background: none;
+}
+.chat-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0 0 var(--axis-space-2);
+  font-size: var(--axis-text-sm);
+}
+.chat-markdown th,
+.chat-markdown td {
+  border: 1px solid var(--axis-border);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+.chat-markdown th {
+  background: var(--axis-surface-2);
+  font-weight: 600;
+}
+.chat-markdown a {
+  color: var(--axis-ink);
+}

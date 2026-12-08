@@ -2038,3 +2038,25 @@ export async function applyUpdateAndRelaunch(): Promise<void> {
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
+
+// Tenant chat (Claude via Anthropic or Amazon Bedrock, read-only tools). Keys stay in the OS keychain and never come back.
+export type ChatMessage = { role: "user" | "assistant"; content: string | Array<Record<string, unknown>> };
+
+export type ChatSource = "key" | "bedrock" | "ant";
+
+/** "key" = Anthropic API key, "bedrock" = Bedrock API key, "ant" = Console sign-in from `ant auth login`; `problem` says why none works. */
+export async function chatKeyStatus(): Promise<{ source: ChatSource | null; problem: string | null }> {
+  return invoke("chat_key_status_cmd");
+}
+
+export async function chatKeySet(key: string, provider: "anthropic" | "bedrock" = "anthropic", region?: string): Promise<void> {
+  return invoke("chat_key_set_cmd", { key, provider, region: region ?? null });
+}
+
+export async function chatKeyClear(source: ChatSource): Promise<void> {
+  return invoke("chat_key_clear_cmd", { source });
+}
+
+export async function chatSend(messages: ChatMessage[], model?: string, effort?: string, requestId?: string): Promise<ChatMessage[]> {
+  return invoke("chat_send_cmd", { messages, model: model ?? null, effort: effort || null, requestId: requestId ?? null });
+}

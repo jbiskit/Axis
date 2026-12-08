@@ -54,6 +54,8 @@ mod whatif;
 mod win32_apps;
 mod windows_update;
 mod write_log;
+pub mod agent_tools;
+pub mod chat;
 
 pub use app_catalog::{
     attach_catalog_intunewin, catalog_dependency_chain, copy_catalog_app_version,

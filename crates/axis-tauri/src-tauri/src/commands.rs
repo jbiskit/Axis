@@ -5100,3 +5100,44 @@ pub async fn open_popout_window(
         .map_err(|error| error.to_string())?;
     Ok(())
 }
+
+/// `{ source: "key" | "bedrock" | "ant" | null, problem }`; `problem` says why nothing is usable.
+#[tauri::command]
+pub async fn chat_key_status_cmd() -> serde_json::Value {
+    match axis_sdk::chat::chat_credential_source().await {
+        Ok(source) => serde_json::json!({ "source": source, "problem": null }),
+        Err(problem) => serde_json::json!({ "source": null, "problem": problem }),
+    }
+}
+
+/// `provider` is "anthropic" (default) or "bedrock", which also needs `region`.
+#[tauri::command]
+pub fn chat_key_set_cmd(key: String, provider: Option<String>, region: Option<String>) -> Result<(), String> {
+    match provider.as_deref() {
+        Some("bedrock") => axis_sdk::chat::set_bedrock_key(&key, region.as_deref().unwrap_or_default()),
+        _ => axis_sdk::chat::set_chat_key(&key),
+    }
+}
+
+/// Removes the saved key for `source` ("key" or "bedrock").
+#[tauri::command]
+pub fn chat_key_clear_cmd(source: String) -> Result<(), String> {
+    axis_sdk::chat::clear_chat_key(&source)
+}
+
+/// Read-only tenant chat. Returns `messages` with the assistant turns and tool results appended.
+/// Emits `chat-progress` `{ requestId, messages }` after each tool round so the panel shows calls as they run.
+#[tauri::command]
+pub async fn chat_send_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    messages: Vec<serde_json::Value>,
+    model: Option<String>,
+    effort: Option<String>,
+    request_id: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let progress = |so_far: &[serde_json::Value]| {
+        let _ = app.emit("chat-progress", serde_json::json!({ "requestId": request_id, "messages": so_far }));
+    };
+    axis_sdk::chat::chat_turn(&state.auth, messages, model.as_deref(), effort.as_deref(), &progress).await
+}

@@ -12,6 +12,8 @@ import { ThrottleIndicator } from "./ThrottleIndicator";
 import { GlobalSearch } from "./GlobalSearch";
 import type { SearchSource } from "../lib/globalSearch";
 import { TaskTracker } from "./TaskTracker";
+import { ChatPanel } from "./ChatPanel";
+import { popOutObject } from "../lib/popout";
 import { openExternalUrl } from "../lib/tauri";
 
 const APP_SETTINGS_PATH = "/intune/app-settings";
@@ -491,6 +493,9 @@ export function AppShell({
     });
   };
 
+  // "closed" never mounted; "collapsed" keeps the conversation while hidden.
+  const [chat, setChat] = useState<"closed" | "open" | "collapsed">("closed");
+
   const [openMenu, setOpenMenu] = useState<"client" | "account" | null>(null);
   const clientMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
@@ -669,6 +674,18 @@ export function AppShell({
           </span>
           <ThrottleIndicator />
           <TaskTracker />
+          <button
+            type="button"
+            className={`axis-btn axis-btn-ghost axis-btn-icon${chat === "open" ? " is-on" : ""}`}
+            aria-pressed={chat === "open"}
+            aria-label="Tenant chat"
+            title="Tenant chat"
+            onClick={() => setChat(chat === "open" ? "collapsed" : "open")}
+          >
+            <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
+            </svg>
+          </button>
           <div className="shell-view-toggles" role="group" aria-label="View">
             <button
               type="button"
@@ -895,6 +912,17 @@ export function AppShell({
           )}
         </main>
       </div>
+        {chat === "closed" ? null : (
+          <aside className="shell-chat" hidden={chat === "collapsed"}>
+            <ChatPanel
+              onCollapse={() => setChat("collapsed")}
+              onPopout={() => {
+                setChat("closed");
+                void popOutObject("chat", "tenant", "Axis tenant chat");
+              }}
+            />
+          </aside>
+        )}
       </div>
     </div>
   );
