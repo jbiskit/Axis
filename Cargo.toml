@@ -7,7 +7,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.1.12"
+version = "0.1.13"
 
 [profile.release]
 panic = "abort"

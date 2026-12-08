@@ -6,6 +6,10 @@ Notable user-facing changes to Axis are recorded here.
 
 Add release notes here before preparing the next version.
 
+## [0.1.13] - 2026-12-08
+
+Add release notes here before preparing the next version.
+
 ### Added
 
 - **Compare and merge Settings Catalog policies:** select two or more and click **Compare**. A side-by-side table shows each setting's value in every policy, marked Same, Different or Only in some. **Only differences** is on by default. Where values differ, click the value to keep. The merge can create a new, unassigned policy or update one of the selected policies. When updating, that policy keeps its other settings, name and assignments, and the other policies are left as they are. Policies built from a template (such as endpoint security) can be compared but not merged. **Delete original policies after merging** deletes all or some of the selected policies once the merge is saved, after a second click to confirm. The policy being merged into is never offered. The compare window can be resized from its corner, or maximized. The pack library's **Combine and merge** uses the same table.
@@ -16,7 +20,6 @@ Add release notes here before preparing the next version.
 - Tenant packs now carry assignment filters under `assignment-filters/`. Restore and Compare handle them like other objects, and filters are restored before the policies and apps that use them. When a restore brings back assignments, any filter on them is pointed at the matching filter in the target tenant.
 - **Policy sets** can be created, changed and deleted from **Manage > Policy sets**, which now lists them. **New** takes a name, description, scope tags and items picked from the tenant's apps, app configuration policies, app protection policies, device configuration profiles, device compliance policies, device limit restrictions, Windows Autopilot deployment profiles, enrollment status pages and Settings catalog policies. Apps carry an intent. The inspector edits the name, description and items, and the Assignments tab assigns the set to included and excluded groups. Select several sets to delete them together. **Import JSON** creates a set from an Axis pack file or a Graph export.
 - Tenant packs now carry policy sets under `policy-sets/`, with their items and assignments. Restore runs them after everything else and matches each item to the object of the same type and name in the target tenant. A set whose items can't all be found isn't restored, and the error names the missing ones.
-
 ## [0.1.12] - 2026-12-07
 
 ### Added
