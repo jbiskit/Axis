@@ -1,5 +1,6 @@
 mod app_catalog;
 mod app_icon;
+mod assignment_filters;
 mod assignments;
 mod auth;
 mod autopilot_profiles;
@@ -194,6 +195,7 @@ pub use exchange_write::{
     mdo_catalog, mdo_read_only_reason, plan_update, AdminTokens, ExchangeCall, ExchangeWriteResult, MDO_CATALOG_JSON,
 };
 pub use purview::{fetch_sensitive_types, purview_catalog, PURVIEW_CATALOG_JSON};
+pub use assignment_filters::{save_assignment_filter, AssignmentFilterInput};
 pub use object_metadata::{
     can_delete_graph_object, can_update_object_metadata, delete_graph_object,
     fetch_windows_autopilot_settings, mobile_app_delete_links, mobile_app_relationships,

@@ -3271,6 +3271,17 @@ pub async fn remote_help_app_body_cmd(
     Ok(remote_help_response(axis_sdk::remote_help_app_body(&token, &package_id).await))
 }
 
+/// Creates an assignment filter, or saves an existing one's name, description and rule. Returns its id.
+#[tauri::command]
+pub async fn save_assignment_filter_cmd(
+    state: State<'_, AppState>,
+    input: axis_sdk::AssignmentFilterInput,
+) -> Result<String, String> {
+    ensure_write_allowed(&state).await?;
+    let token = session_token(&state).await?.ok_or_else(|| "Sign in to save filters.".to_string())?;
+    axis_sdk::save_assignment_filter(&token, input).await.map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn update_remote_help_settings_cmd(
     state: State<'_, AppState>,

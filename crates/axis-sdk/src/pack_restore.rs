@@ -406,6 +406,7 @@ fn is_restorable_kind(kind: &str) -> bool {
         || kind.starts_with("script:")
         || kind.starts_with("mdo:")
         || kind.starts_with("purview:")
+        || kind == "assignmentFilter"
 }
 
 pub fn list_restore_candidates(pack_root: &Path) -> Result<Vec<RestoreCandidate>, PackRestoreError> {
@@ -486,9 +487,11 @@ pub async fn apply_restore(
     dependency_order(&mut targets);
     let live = load_live_index(access_token, admin, &targets).await?;
     let total = targets.len();
+    let mut filter_ids = HashMap::new();
 
     for (index, payload) in targets.into_iter().enumerate() {
         let planned = plan_item(access_token, &payload, mode, &live, &mut warnings).await;
+        record_filter(&mut filter_ids, &payload, planned.live_id.as_deref());
         on_progress(format!(
             "{} {} ({}/{})…",
             match planned.status {
@@ -513,6 +516,7 @@ pub async fn apply_restore(
             RestoreItemStatus::WillAdd => match apply_add(access_token, &payload, live.exchange.as_deref()).await {
                 Ok(live_id) => {
                     added += 1;
+                    record_filter(&mut filter_ids, &payload, Some(&live_id));
                         let note = assignment_restore_suffix(
                             restore_captured_assignments(
                                 access_token,
@@ -520,7 +524,7 @@ pub async fn apply_restore(
                                 &live_id,
                                 restore_assignments,
                                 &mut missing_assignment_records,
-                                &mut warnings,
+                                &mut warnings, &filter_ids,
                             )
                             .await,
                         );
@@ -560,7 +564,7 @@ pub async fn apply_restore(
                                 &live_id,
                                 restore_assignments,
                                 &mut missing_assignment_records,
-                                &mut warnings,
+                                &mut warnings, &filter_ids,
                             )
                             .await,
                         );
@@ -593,7 +597,7 @@ pub async fn apply_restore(
                     &live_id,
                     true,
                     &mut missing_assignment_records,
-                    &mut warnings,
+                    &mut warnings, &filter_ids,
                 )
                 .await
                 {
@@ -689,15 +693,18 @@ async fn restore_captured_assignments(
     restore_assignments: bool,
     missing_records: &mut u32,
     warnings: &mut Vec<String>,
+    filter_ids: &HashMap<String, String>,
 ) -> AssignmentRestore {
     // Who a Defender for Office policy applies to lives on its rule, which travels in the object.
-    if !restore_assignments || matches!(payload, RestorePayload::Defender { .. }) {
+    if !restore_assignments || matches!(payload, RestorePayload::Defender { .. }) || is_filter(payload) {
         return AssignmentRestore::NotRequested;
     }
     let Some(rows) = payload.captured_assignments() else {
         *missing_records += 1;
         return AssignmentRestore::MissingRecord;
     };
+    let rows: Vec<Value> = rows.iter().map(|row| remap_filter(row, filter_ids)).collect();
+    let rows = rows.as_slice();
     let drafts = crate::assignments::drafts_from_graph_assignments(rows, false);
     if !rows.is_empty() && drafts.is_empty() {
         let message = format!(
@@ -1119,6 +1126,8 @@ struct LiveIndex {
     enrollment_by_name: HashMap<String, CatalogPolicySummary>,
     /// `None` when this sign-in has neither an Exchange Online nor a Security & Compliance token.
     exchange: Option<Arc<ExchangeLive>>,
+    /// Live assignment filters, read only when the run has filters.
+    filters: Vec<Value>,
 }
 
 /// Exchange Online and Security & Compliance rows for the Defender for Office and Purview kinds a
@@ -1145,6 +1154,8 @@ impl ExchangeLive {
 /// groups before their sublabels, and labels before the policies that publish them.
 fn dependency_order(targets: &mut [RestorePayload]) {
     targets.sort_by_key(|payload| match payload {
+        // Assignments name filters by id, so filters exist before anything that uses them.
+        payload if is_filter(payload) => 0,
         RestorePayload::Defender { kind, object, .. } => match kind.as_str() {
             "mdo:quarantine" | "purview:adaptiveScope" => 0,
             "purview:label" if object["ParentName"].is_string() => 2,
@@ -1154,6 +1165,28 @@ fn dependency_order(targets: &mut [RestorePayload]) {
         },
         _ => 4,
     });
+}
+
+fn is_filter(payload: &RestorePayload) -> bool {
+    matches!(payload, RestorePayload::Named { graph_kind, .. } if graph_kind == "assignmentFilter")
+}
+
+/// Pack filter id to live filter id, so restored assignments point at the filter in this tenant.
+fn record_filter(filter_ids: &mut HashMap<String, String>, payload: &RestorePayload, live_id: Option<&str>) {
+    if let (RestorePayload::Named { graph_kind, source_id: Some(source), .. }, Some(live_id)) = (payload, live_id) {
+        if graph_kind == "assignmentFilter" {
+            filter_ids.insert(source.clone(), live_id.to_string());
+        }
+    }
+}
+
+fn remap_filter(row: &Value, filter_ids: &HashMap<String, String>) -> Value {
+    let mut row = row.clone();
+    let pack_id = row.pointer("/target/deviceAndAppManagementAssignmentFilterId").and_then(Value::as_str).map(str::to_string);
+    if let Some(live_id) = pack_id.and_then(|id| filter_ids.get(&id)) {
+        row["target"]["deviceAndAppManagementAssignmentFilterId"] = Value::String(live_id.clone());
+    }
+    row
 }
 
 fn admin_service(kind: &str) -> &'static str {
@@ -1214,6 +1247,11 @@ async fn load_live_index(
         enrollment_by_id,
         enrollment_by_name,
         exchange: load_exchange_live(admin, payloads).await,
+        filters: if payloads.iter().any(is_filter) {
+            crate::assignment_filters::fetch_filters(access_token).await?
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -1506,6 +1544,11 @@ async fn compare_payload_to_live(
                 detail.remediation_script_text.as_deref(),
             ))
         }
+        RestorePayload::Named { graph_kind, object, .. } if graph_kind == "assignmentFilter" => {
+            let path = format!("{}/{}", crate::assignment_filters::FILTERS_PATH, urlencoding::encode(live_id));
+            let live: Value = GraphClient::new().fetch(access_token, &path, "beta").await?;
+            Ok(crate::assignment_filters::filters_equivalent(object, &live))
+        }
         RestorePayload::Named {
             graph_kind, object, ..
         } => {
@@ -1673,6 +1716,13 @@ fn resolve_named_match(
                 .first()
                 .map(|item| (item.id.clone(), item.name.clone()))
         }
+        "assignmentFilter" => {
+            let field = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_string();
+            let by_id = source_id.and_then(|id| live.filters.iter().find(|row| row["id"].as_str() == Some(id)));
+            by_id
+                .or_else(|| live.filters.iter().find(|row| field(row, "displayName").trim().eq_ignore_ascii_case(display_name.trim())))
+                .map(|row| (field(row, "id"), field(row, "displayName")))
+        }
         _ => None,
     }
 }
@@ -1687,6 +1737,7 @@ fn named_collection_path(graph_kind: &str) -> Result<&'static str, PackRestoreEr
         "windowsUpdate:feature" => "/deviceManagement/windowsFeatureUpdateProfiles",
         "windowsUpdate:quality" => "/deviceManagement/windowsQualityUpdateProfiles",
         "windowsUpdate:drivers" => "/deviceManagement/windowsDriverUpdateProfiles",
+        "assignmentFilter" => crate::assignment_filters::FILTERS_PATH,
         other => {
             return Err(PackRestoreError::Message(format!(
                 "Restore does not create {other} objects yet."
@@ -1789,6 +1840,20 @@ async fn apply_add(
             )
             .await?;
             Ok(created.id)
+        }
+        RestorePayload::Named { graph_kind, display_name, description, object, .. }
+            if graph_kind == "assignmentFilter" =>
+        {
+            let mut body = crate::assignment_filters::filter_object(object);
+            body["displayName"] = serde_json::json!(display_name);
+            body["description"] = serde_json::json!(description.clone().unwrap_or_default());
+            let created: Value = GraphClient::new()
+                .post(access_token, crate::assignment_filters::FILTERS_PATH, "beta", &body)
+                .await?;
+            created["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| PackRestoreError::Message("Graph created the filter but returned no id.".into()))
         }
         RestorePayload::Named {
             graph_kind,
@@ -1939,6 +2004,14 @@ async fn apply_update(
                 },
             )
             .await?;
+            Ok(())
+        }
+        RestorePayload::Named { graph_kind, object, .. } if graph_kind == "assignmentFilter" => {
+            let path = format!("{}/{}", crate::assignment_filters::FILTERS_PATH, urlencoding::encode(live_id));
+            let client = GraphClient::new();
+            let live: Value = client.fetch(access_token, &path, "beta").await?;
+            let body = crate::assignment_filters::filter_update_body(object, &live).map_err(PackRestoreError::Message)?;
+            client.patch_no_content(access_token, &path, "beta", &body).await?;
             Ok(())
         }
         RestorePayload::Named {
@@ -2156,6 +2229,7 @@ fn named_graph_kind_for_axis(axis_kind: &str) -> Option<&'static str> {
         "windowsUpdate:feature" => Some("windowsUpdate:feature"),
         "windowsUpdate:quality" => Some("windowsUpdate:quality"),
         "windowsUpdate:drivers" => Some("windowsUpdate:drivers"),
+        "assignmentFilter" => Some("assignmentFilter"),
         _ => None,
     }
 }
@@ -2183,6 +2257,9 @@ fn named_kinds_from_odata_type(odata: &str) -> Option<(&'static str, &'static st
     }
     if lower.contains("windowsdriverupdateprofile") {
         return Some(("windowsUpdate:drivers", "windowsUpdate:drivers"));
+    }
+    if lower.ends_with("assignmentfilter") {
+        return Some(("assignmentFilter", "assignmentFilter"));
     }
     if lower.contains("deviceenrollment") && lower.contains("configuration") {
         return Some(("enrollmentConfiguration", "enrollmentConfiguration"));
@@ -2346,7 +2423,12 @@ fn named_payload_from_graph_export(
     path: &Path,
     rel: &str,
 ) -> Option<RestorePayload> {
-    let odata = value.get("@odata.type").and_then(Value::as_str)?;
+    // Graph list rows for filters carry no @odata.type.
+    let odata = value.get("@odata.type").and_then(Value::as_str).or_else(|| {
+        value
+            .get("assignmentFilterManagementType")
+            .map(|_| "#microsoft.graph.deviceAndAppManagementAssignmentFilter")
+    })?;
     let (graph_kind, axis_kind) = named_kinds_from_odata_type(odata)?;
     let mut object = value.clone();
     let settings = object
@@ -2438,7 +2520,7 @@ fn restore_payload_from_json_document(
         return Ok(payload);
     }
     Err(PackRestoreError::Message(
-        "Document is not a supported pack export or Graph Export JSON (catalog, endpoint security, Autopilot, compliance, GPO, or Windows Update)."
+        "Document is not a supported pack export or Graph Export JSON (catalog, endpoint security, Autopilot, compliance, GPO, Windows Update, or assignment filter)."
             .into(),
     ))
 }

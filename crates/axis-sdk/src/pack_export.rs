@@ -464,6 +464,23 @@ where
         }
     }
 
+    // Filters sit beside the platform folders: one filter can serve policies on several platforms.
+    match crate::assignment_filters::fetch_filters(access_token).await {
+        Ok(filters) => {
+            for filter in filters {
+                let name = filter["displayName"].as_str().unwrap_or("Filter").to_string();
+                let rel = writer.unique_rel("assignment-filters", &name, "json");
+                let document = json!({
+                    "axisExport": envelope("assignmentFilter", filter["id"].as_str().unwrap_or_default(), &exported_at),
+                    "object": crate::assignment_filters::filter_object(&filter),
+                });
+                writer.write_json(&rel, &document)?;
+                writer.add_include(&rel, false);
+            }
+        }
+        Err(error) => warnings.push(format!("Assignment filters: {error}")),
+    }
+
     let services = [
         (admin.exchange.as_ref(), crate::exchange_write::PACK_KINDS, "defender-for-office", "Defender for Office"),
         (admin.compliance.as_ref(), crate::exchange_write::PURVIEW_PACK_KINDS, "purview", "Purview"),

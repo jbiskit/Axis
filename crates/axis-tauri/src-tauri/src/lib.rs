@@ -438,6 +438,7 @@ pub fn run() {
             commands::fetch_remote_help_status_cmd,
             commands::remote_help_app_body_cmd,
             commands::update_remote_help_settings_cmd,
+            commands::save_assignment_filter_cmd,
             commands::create_remote_help_app_cmd,
             commands::create_remote_help_role_cmd,
             commands::assign_remote_help_role_cmd,

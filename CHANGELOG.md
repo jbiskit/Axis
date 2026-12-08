@@ -6,6 +6,11 @@ Notable user-facing changes to Axis are recorded here.
 
 Add release notes here before preparing the next version.
 
+### Added
+
+- **Assignment filters** can be created, changed and deleted from **Manage > Tenant admin > Filters**. **New** starts blank or from a copy of an existing filter. The inspector edits the name, description and rule. Rules are built from expressions chained with And or Or. Each expression picks a property, an operator and a value. The properties, operators and fixed values are the ones Microsoft Learn lists for the filter's platform. **Rule syntax** shows the rule as text. A rule with nested groups opens there, because the builder can't show it. A filter's platform and whether it filters managed devices or managed apps can't be changed after it is created, as in the Intune portal. **Import JSON** takes an exported filter.
+- Tenant packs now carry assignment filters under `assignment-filters/`. Restore and Compare handle them like other objects, and filters are restored before the policies and apps that use them. When a restore brings back assignments, any filter on them is pointed at the matching filter in the target tenant.
+
 ## [0.1.12] - 2026-12-07
 
 ### Added

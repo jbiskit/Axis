@@ -69,6 +69,7 @@ import { isWin32LobApp } from "../../lib/win32App";
 import { isWinGetApp } from "../../lib/storeApp";
 import { AutopilotOverviewSections } from "./AutopilotOverviewSections";
 import { CloseButton } from "../ui/CloseButton";
+import { AssignmentFilterEditor } from "./AssignmentFilterEditor";
 
 type InspectorTab = "overview" | "status" | "assignments" | "devices" | "payload";
 
@@ -1111,6 +1112,9 @@ export function GraphObjectInspector({
                   </h2>
                   <CatalogSettingInstances settings={settings} />
                 </section>
+              ) : null}
+              {kind === "assignmentFilter" ? (
+                <AssignmentFilterEditor id={detail.id} object={asRecord(detail.object)} />
               ) : null}
               {kind === "compliancePolicy" ? (
                 <ComplianceSettingsView

@@ -51,6 +51,7 @@ pub fn can_delete_graph_object(kind: &str) -> bool {
             | "script:remediation"
             | "script:compliance"
             | "directoryGroup"
+            | "assignmentFilter"
     )
 }
 
@@ -75,6 +76,7 @@ fn object_path(kind: &str, id: &str) -> Result<String, GraphError> {
         "script:remediation" => "deviceManagement/deviceHealthScripts",
         "script:compliance" => "deviceManagement/deviceComplianceScripts",
         "directoryGroup" => "groups",
+        "assignmentFilter" => "deviceManagement/assignmentFilters",
         other => {
             return Err(GraphError::Request {
                 status: 400,

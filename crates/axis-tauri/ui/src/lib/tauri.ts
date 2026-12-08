@@ -1744,6 +1744,21 @@ export async function updateEnrollmentPlatformRestrictions(input: {
   return invoke<ActionResponse>("update_enrollment_platform_restrictions_cmd", { input });
 }
 
+export type AssignmentFilterInput = {
+  /** Omit to create. */
+  id?: string;
+  displayName: string;
+  description: string;
+  platform: string;
+  managementType: string;
+  rule: string;
+};
+
+/** Creates a filter or saves an existing one's name, description and rule; resolves to its id. */
+export async function saveAssignmentFilter(input: AssignmentFilterInput): Promise<string> {
+  return invoke<string>("save_assignment_filter_cmd", { input });
+}
+
 export async function updateEnrollmentLimit(input: {
   id: string;
   odataType: string;

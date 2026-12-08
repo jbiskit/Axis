@@ -38,6 +38,8 @@ function platformLabel(platform: string | undefined): string | undefined {
       return "macOS";
     case "android":
       return "Android";
+    case "assignment-filters":
+      return undefined;
     default:
       return platform;
   }
@@ -45,6 +47,8 @@ function platformLabel(platform: string | undefined): string | undefined {
 
 function contentLabel(content: string): string {
   switch (content) {
+    case "assignment-filters":
+      return "Assignment filters";
     case "script-platform":
       return "Scripts · Platform";
     case "script-remediation":

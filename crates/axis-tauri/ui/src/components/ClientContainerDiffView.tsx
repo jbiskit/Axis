@@ -81,7 +81,8 @@ function isRestorableKind(kind: string): boolean {
     value.startsWith("windowsupdate:") ||
     value === "endpointsecurityintent" ||
     value.startsWith("mdo:") ||
-    value.startsWith("purview:")
+    value.startsWith("purview:") ||
+    value === "assignmentfilter"
   );
 }
 

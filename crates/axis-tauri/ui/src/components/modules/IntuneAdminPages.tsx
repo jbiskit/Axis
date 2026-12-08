@@ -1,6 +1,9 @@
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
+import { WriteActionButton } from "../../lib/readOnly";
 import { resolveReviewNames } from "../../lib/tauri";
-import { asList, asRecord, humanize, isoDate, ReviewSections, ReviewWorkbench, type ReviewNames, type ReviewRow } from "./ReviewWorkbench";
+import { useNativeJsonImport } from "../workbench/NativeJsonImportDialog";
+import { AssignmentFilterCreateDialog } from "./AssignmentFilterCreateDialog";
+import { asList, asRecord, humanize, isoDate, ReviewSections, ReviewWorkbench, type ReviewHelpers, type ReviewNames, type ReviewRow } from "./ReviewWorkbench";
 
 type Route = { pathname: string; search: URLSearchParams };
 type PageProps = { route: Route; signedIn: boolean };
@@ -163,8 +166,35 @@ export const AppConfigurationsView = page({
 
 // Assignment filters
 
+function FilterPageActions({ helpers }: { helpers: ReviewHelpers }) {
+  const [creating, setCreating] = useState(false);
+  const importJson = useNativeJsonImport({
+    title: "Assignment filter",
+    description: "Import an exported filter (Axis pack JSON or Graph JSON). Platform and rule come from the file.",
+    acceptKinds: ["assignmentFilter"],
+    onImported: (created) => {
+      helpers.reload();
+      helpers.select(created.id);
+    },
+  });
+  return (
+    <>
+      <WriteActionButton type="button" className="axis-btn" onClick={() => importJson.openDialog()}>
+        Import JSON
+      </WriteActionButton>
+      <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setCreating(true)}>
+        New
+      </WriteActionButton>
+      {creating ? <AssignmentFilterCreateDialog helpers={helpers} onClose={() => setCreating(false)} /> : null}
+      {importJson.dialog}
+    </>
+  );
+}
+
 export const AssignmentFiltersView = page({
   kind: "assignmentFilter",
+  headerActions: (helpers) => <FilterPageActions helpers={helpers} />,
+  inspectorNote: "",
   eyebrow: "Tenant admin · Filters",
   title: "Assignment filters",
   description: "Filters that narrow app and policy assignments by device or app properties.",

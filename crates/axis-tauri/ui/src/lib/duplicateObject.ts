@@ -40,6 +40,7 @@ export function canDeleteGraphKind(kind: string): boolean {
     kind.startsWith("windowsUpdate:") ||
     kind === "configurationPolicy" ||
     kind === "compliancePolicy" ||
+    kind === "assignmentFilter" ||
     kind === "groupPolicyConfiguration" ||
     kind === "deviceConfiguration" ||
     kind === "enrollmentConfiguration" ||
