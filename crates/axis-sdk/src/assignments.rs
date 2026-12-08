@@ -1232,15 +1232,17 @@ fn assign_spec(
             include_intent: true,
             include_filters: true,
             remediation: false,
-            app_settings_kind: Some(
-                if object_odata_type
-                    .is_some_and(|value| value.to_ascii_lowercase().contains("winget"))
-                {
-                    "winget"
-                } else {
-                    "win32"
-                },
-            ),
+            // Each Windows app type has its own settings type (Graph beta $metadata); other apps take none.
+            app_settings_kind: match object_odata_type
+                .map(|value| value.trim_start_matches('#').trim_start_matches("microsoft.graph.").to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("wingetapp") => Some("winget"),
+                Some("win32lobapp") => Some("win32"),
+                Some("win32catalogapp") => Some("win32Catalog"),
+                Some("windowsautoupdatecatalogapp") => Some("autoUpdateCatalog"),
+                _ => None,
+            },
         },
         "script:platform-powershell" | "script:platform-shell" => AssignSpec {
             path: format!(
@@ -1361,15 +1363,28 @@ fn build_assignment_body(draft: &AssignmentDraft, spec: &AssignSpec) -> Result<V
                 "@odata.type": "#microsoft.graph.winGetAppAssignmentSettings",
                 "notifications": "showAll",
             }),
-            _ => json!({
+            Some("win32") => json!({
                 "@odata.type": "#microsoft.graph.win32LobAppAssignmentSettings",
                 "notifications": "showAll",
                 "deliveryOptimizationPriority": "notConfigured",
             }),
+            Some("win32Catalog") => json!({
+                "@odata.type": "#microsoft.graph.win32CatalogAppAssignmentSettings",
+                "notifications": "showAll",
+                "deliveryOptimizationPriority": "notConfigured",
+            }),
+            Some("autoUpdateCatalog") => json!({
+                "@odata.type": "#microsoft.graph.windowsAutoUpdateCatalogAppAssignmentSettings",
+                "notificationType": "showAll",
+                "deliveryOptimizationPriority": "notConfigured",
+            }),
+            _ => Value::Null,
         };
-        body.as_object_mut()
-            .expect("object")
-            .insert("settings".into(), settings);
+        if !settings.is_null() {
+            body.as_object_mut()
+                .expect("object")
+                .insert("settings".into(), settings);
+        }
     }
     if spec.remediation && draft.target_kind != AssignmentTargetKind::ExclusionGroup {
         let object = body.as_object_mut().expect("object");

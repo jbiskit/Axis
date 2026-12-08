@@ -576,6 +576,7 @@ const GRAPH_APP_TYPES: &[GraphAppType] = &[
     GraphAppType { odata_type: "microsoft.graph.microsoftStoreForBusinessApp", platform: "windows", kind: "store", label: "Store for Business", exclude_win32_catalog: false },
     GraphAppType { odata_type: "microsoft.graph.windowsStoreApp", platform: "windows", kind: "store", label: "Microsoft Store", exclude_win32_catalog: false },
     GraphAppType { odata_type: "microsoft.graph.win32CatalogApp", platform: "windows", kind: "store", label: "Enterprise catalog", exclude_win32_catalog: false },
+    GraphAppType { odata_type: "microsoft.graph.windowsAutoUpdateCatalogApp", platform: "windows", kind: "store", label: "Enterprise catalog (auto-update)", exclude_win32_catalog: false },
     GraphAppType { odata_type: "microsoft.graph.macOSDmgApp", platform: "macos", kind: "lob", label: "macOS DMG", exclude_win32_catalog: false },
     GraphAppType { odata_type: "microsoft.graph.macOSPkgApp", platform: "macos", kind: "lob", label: "macOS PKG", exclude_win32_catalog: false },
     GraphAppType { odata_type: "microsoft.graph.macOSLobApp", platform: "macos", kind: "lob", label: "macOS LOB", exclude_win32_catalog: false },

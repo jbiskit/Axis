@@ -247,16 +247,13 @@ pub async fn update_winget_app(
     }
     let display_name = input.display_name.trim();
     let publisher = input.publisher.trim();
-    let package_identifier = input.package_identifier.trim();
     if display_name.is_empty() {
         return Err(bad_request("Display name is required."));
     }
     if publisher.is_empty() {
         return Err(bad_request("Publisher is required."));
     }
-    if package_identifier.is_empty() {
-        return Err(bad_request("Package identifier is required."));
-    }
+    // Learn: packageIdentifier is set at creation and can't be modified, so a PATCH carrying it fails.
     let mut body = json!({
         "@odata.type": "#microsoft.graph.winGetApp",
         "displayName": display_name,
@@ -267,7 +264,6 @@ pub async fn update_winget_app(
         "notes": input.notes.trim(),
         "informationUrl": input.information_url.trim(),
         "privacyInformationUrl": input.privacy_information_url.trim(),
-        "packageIdentifier": package_identifier,
     });
     if input.update_icon {
         let icon = large_icon_json(&input.icon_value).map_err(|error| bad_request(&error.to_string()))?;

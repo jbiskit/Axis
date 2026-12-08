@@ -25,6 +25,7 @@ const GRAPH_APP_TYPES: GraphAppType[] = [
   { odataType: "microsoft.graph.microsoftStoreForBusinessApp", platform: "windows", kind: "store", label: "Store for Business" },
   { odataType: "microsoft.graph.windowsStoreApp", platform: "windows", kind: "store", label: "Microsoft Store" },
   { odataType: "microsoft.graph.win32CatalogApp", platform: "windows", kind: "store", label: "Enterprise catalog" },
+  { odataType: "microsoft.graph.windowsAutoUpdateCatalogApp", platform: "windows", kind: "store", label: "Enterprise catalog (auto-update)" },
   { odataType: "microsoft.graph.macOSDmgApp", platform: "macos", kind: "lob", label: "macOS DMG" },
   { odataType: "microsoft.graph.macOSPkgApp", platform: "macos", kind: "lob", label: "macOS PKG" },
   { odataType: "microsoft.graph.macOSLobApp", platform: "macos", kind: "lob", label: "macOS LOB" },
