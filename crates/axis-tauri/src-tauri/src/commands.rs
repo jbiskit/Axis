@@ -1945,6 +1945,18 @@ pub async fn create_conditional_access_policy_cmd(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub async fn create_named_location_cmd(
+    state: State<'_, AppState>,
+    location: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    ensure_write_allowed(&state).await?;
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::create_named_location(&token, location)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Per-device rows for a classic device configuration (update rings): the portal's Device status report.
 #[tauri::command]
 pub async fn fetch_device_configuration_devices_cmd(
@@ -5119,7 +5131,7 @@ pub async fn open_popout_window(
     Ok(())
 }
 
-/// `{ source: "key" | "bedrock" | "ant" | null, problem }`; `problem` says why nothing is usable.
+/// `{ source: "key" | "bedrock" | "aws" | "ant" | null, problem }`; `problem` says why nothing is usable.
 #[tauri::command]
 pub async fn chat_key_status_cmd() -> serde_json::Value {
     match axis_sdk::chat::chat_credential_source().await {
@@ -5128,16 +5140,18 @@ pub async fn chat_key_status_cmd() -> serde_json::Value {
     }
 }
 
-/// `provider` is "anthropic" (default) or "bedrock", which also needs `region`.
+/// `provider` is "anthropic" (default), "bedrock" (a Bedrock API key; needs `region` unless the key carries it)
+/// or "aws" (`key` is an AWS CLI profile name; `region` defaults to the profile's).
 #[tauri::command]
-pub fn chat_key_set_cmd(key: String, provider: Option<String>, region: Option<String>) -> Result<(), String> {
+pub async fn chat_key_set_cmd(key: String, provider: Option<String>, region: Option<String>) -> Result<(), String> {
     match provider.as_deref() {
         Some("bedrock") => axis_sdk::chat::set_bedrock_key(&key, region.as_deref().unwrap_or_default()),
+        Some("aws") => axis_sdk::chat::set_bedrock_profile(&key, region.as_deref().unwrap_or_default()).await,
         _ => axis_sdk::chat::set_chat_key(&key),
     }
 }
 
-/// Removes the saved key for `source` ("key" or "bedrock").
+/// Removes the saved key or profile for `source` ("key", "bedrock" or "aws").
 #[tauri::command]
 pub fn chat_key_clear_cmd(source: String) -> Result<(), String> {
     axis_sdk::chat::clear_chat_key(&source)

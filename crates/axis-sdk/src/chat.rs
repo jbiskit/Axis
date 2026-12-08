@@ -9,6 +9,8 @@ const KEY_SERVICE: &str = "com.axis.desktop";
 const ANTHROPIC_ACCOUNT: &str = "chat:anthropic-api-key";
 /// JSON `{ "region", "key" }`.
 const BEDROCK_ACCOUNT: &str = "chat:bedrock-api-key";
+/// JSON `{ "profile", "region" }`: an AWS CLI profile (SSO or otherwise). Holds no secret.
+const AWS_PROFILE_ACCOUNT: &str = "chat:bedrock-aws-profile";
 pub const DEFAULT_CHAT_MODEL: &str = "claude-opus-5-5";
 // shortcut: a hard cap on tool rounds per question; raise it if real questions need more.
 // Each tool result is resent on every later round, so the chat keeps them smaller than the MCP server does
@@ -55,25 +57,38 @@ fn stored(account: &str) -> Option<String> {
     entry(account).ok()?.get_password().ok()
 }
 
-/// How the chat reaches Claude, in this order: Anthropic API key, Bedrock API key, `ant auth login`.
+/// How the chat reaches Claude, in this order: Anthropic API key, Bedrock API key, AWS profile, `ant auth login`.
 enum Credential {
     Key(String),
-    Bedrock { region: String, key: String },
+    Bedrock { region: String, auth: BedrockAuth },
     Ant(String),
+}
+
+enum BedrockAuth {
+    Key(String),
+    Aws(AwsKeys),
+}
+
+struct AwsKeys {
+    access_key: String,
+    secret: String,
+    session_token: Option<String>,
 }
 
 impl Credential {
     fn source(&self) -> &'static str {
         match self {
             Credential::Key(_) => "key",
-            Credential::Bedrock { .. } => "bedrock",
+            Credential::Bedrock { auth: BedrockAuth::Key(_), .. } => "bedrock",
+            Credential::Bedrock { auth: BedrockAuth::Aws(_), .. } => "aws",
             Credential::Ant(_) => "ant",
         }
     }
     fn label(&self) -> &'static str {
         match self {
             Credential::Key(_) => "Anthropic API key",
-            Credential::Bedrock { .. } => "Bedrock API key",
+            Credential::Bedrock { auth: BedrockAuth::Key(_), .. } => "Bedrock API key",
+            Credential::Bedrock { auth: BedrockAuth::Aws(_), .. } => "AWS profile",
             Credential::Ant(_) => "`ant` sign-in",
         }
     }
@@ -85,13 +100,123 @@ async fn credential() -> Result<Credential, String> {
     }
     if let Some(saved) = stored(BEDROCK_ACCOUNT).and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
         if let (Some(region), Some(key)) = (saved["region"].as_str(), saved["key"].as_str()) {
-            return Ok(Credential::Bedrock { region: region.into(), key: key.into() });
+            return Ok(Credential::Bedrock { region: region.into(), auth: BedrockAuth::Key(key.into()) });
+        }
+    }
+    if let Some(saved) = stored(AWS_PROFILE_ACCOUNT).and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
+        if let (Some(profile), Some(region)) = (saved["profile"].as_str(), saved["region"].as_str()) {
+            let keys = aws_profile_keys(profile).await.map_err(|error| format!("AWS profile {profile}: {error}"))?;
+            return Ok(Credential::Bedrock { region: region.into(), auth: BedrockAuth::Aws(keys) });
         }
     }
     ant_access_token()
         .await
         .map(Credential::Ant)
         .map_err(|error| format!("Add an Anthropic or Bedrock API key, or sign in with `ant auth login`. ({error})"))
+}
+
+/// Runs the AWS CLI hidden and returns its trimmed stdout, or its stderr as the error.
+async fn aws_cli(args: Vec<String>) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut command = std::process::Command::new("aws");
+        command.args(&args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = command.output().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "the AWS CLI (`aws`) isn't on the PATH Axis started with. Install AWS CLI v2, then restart the terminal that runs Axis.".to_string()
+            } else {
+                format!("couldn't run `aws`: {error}")
+            }
+        })?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if detail.is_empty() { format!("`aws` exited with {}", output.status) } else { detail });
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// The profile's current keys through the standard AWS credential chain (SSO cache, assume-role,
+/// credential_process, static keys). An expired SSO session errors here: run `aws sso login`.
+async fn aws_profile_keys(profile: &str) -> Result<AwsKeys, String> {
+    let text = aws_cli(
+        ["configure", "export-credentials", "--format", "process", "--profile", profile].map(String::from).to_vec(),
+    )
+    .await?;
+    let keys: Value = serde_json::from_str(&text).map_err(|_| format!("unexpected output from `aws configure export-credentials`: {text}"))?;
+    match (keys["AccessKeyId"].as_str(), keys["SecretAccessKey"].as_str()) {
+        (Some(access_key), Some(secret)) => Ok(AwsKeys {
+            access_key: access_key.into(),
+            secret: secret.into(),
+            session_token: keys["SessionToken"].as_str().map(str::to_owned),
+        }),
+        _ => Err("`aws configure export-credentials` returned no keys".into()),
+    }
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let pad = |byte: u8| block.iter().map(|b| b ^ byte).collect::<Vec<u8>>();
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(data).finalize();
+    Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// AWS Signature Version 4 for a JSON POST to `https://{host}{path}` with no query string.
+/// `path` is as sent on the wire; the canonical form encodes each segment once more (all services but S3).
+fn sigv4_post(
+    request: reqwest::RequestBuilder,
+    keys: &AwsKeys,
+    region: &str,
+    service: &str,
+    host: &str,
+    path: &str,
+    payload: &[u8],
+) -> reqwest::RequestBuilder {
+    use sha2::{Digest, Sha256};
+    let now = chrono::Utc::now();
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let date = now.format("%Y%m%d").to_string();
+    let canonical_uri: String = path.split('/').map(|segment| urlencoding::encode(segment).into_owned()).collect::<Vec<_>>().join("/");
+    let mut headers = vec![("host", host.to_string()), ("x-amz-date", amz_date.clone())];
+    if let Some(token) = &keys.session_token {
+        headers.push(("x-amz-security-token", token.clone()));
+    }
+    let canonical_headers: String = headers.iter().map(|(name, value)| format!("{name}:{}\n", value.trim())).collect();
+    let signed_headers = headers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(";");
+    let canonical_request =
+        format!("POST\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{}", hex(&Sha256::digest(payload)));
+    let scope = format!("{date}/{region}/{service}/aws4_request");
+    let to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", hex(&Sha256::digest(canonical_request.as_bytes())));
+    let mut signing_key = hmac_sha256(format!("AWS4{}", keys.secret).as_bytes(), date.as_bytes());
+    for part in [region, service, "aws4_request"] {
+        signing_key = hmac_sha256(&signing_key, part.as_bytes());
+    }
+    let signature = hex(&hmac_sha256(&signing_key, to_sign.as_bytes()));
+    let mut request = request.header("x-amz-date", amz_date).header(
+        "authorization",
+        format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}", keys.access_key),
+    );
+    if let Some(token) = &keys.session_token {
+        request = request.header("x-amz-security-token", token);
+    }
+    request
 }
 
 /// Short-lived Console OAuth token; `print-credentials` refreshes it when needed.
@@ -123,7 +248,7 @@ async fn ant_access_token() -> Result<String, String> {
     .map_err(|error| error.to_string())?
 }
 
-/// "key", "bedrock" or "ant"; otherwise why none works (such as `ant` not being on Axis's PATH).
+/// "key", "bedrock", "aws" or "ant"; otherwise why none works (such as `ant` not being on Axis's PATH).
 pub async fn chat_credential_source() -> Result<&'static str, String> {
     credential().await.map(|credential| credential.source())
 }
@@ -175,9 +300,36 @@ pub fn set_bedrock_key(key: &str, region: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Removes the saved key for `source` ("key" or "bedrock").
+/// Saves an AWS CLI profile for Bedrock. With no region given, uses the profile's own `region`.
+pub async fn set_bedrock_profile(profile: &str, region: &str) -> Result<(), String> {
+    let profile = profile.trim();
+    if profile.is_empty() {
+        return Err("Enter an AWS profile name from ~/.aws/config.".into());
+    }
+    let mut region = region.trim().to_string();
+    if region.is_empty() {
+        region = aws_cli(["configure", "get", "region", "--profile", profile].map(String::from).to_vec())
+            .await
+            .unwrap_or_default();
+    }
+    // The region becomes part of the endpoint host, so only allow AWS region shapes like eu-west-2.
+    if region.is_empty() || !region.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(format!("Profile {profile} has no region. Enter one, such as us-east-1."));
+    }
+    // Fail now, not on the first question, if the profile can't produce keys (for example an expired SSO session).
+    aws_profile_keys(profile).await?;
+    entry(AWS_PROFILE_ACCOUNT)?
+        .set_password(&json!({ "profile": profile, "region": region }).to_string())
+        .map_err(|error| error.to_string())
+}
+
+/// Removes the saved key for `source` ("key", "bedrock" or "aws").
 pub fn clear_chat_key(source: &str) -> Result<(), String> {
-    let account = if source == "bedrock" { BEDROCK_ACCOUNT } else { ANTHROPIC_ACCOUNT };
+    let account = match source {
+        "bedrock" => BEDROCK_ACCOUNT,
+        "aws" => AWS_PROFILE_ACCOUNT,
+        _ => ANTHROPIC_ACCOUNT,
+    };
     match entry(account)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(error.to_string()),
@@ -265,18 +417,28 @@ pub async fn chat_turn(
         let request = match &credential {
             // Plain `anthropic.…` IDs go to the Mantle Messages endpoint. Inference profiles with a geo prefix
             // (`au.anthropic.…`, `global.`, `us.`, `eu.`, `jp.`) only exist on bedrock-runtime InvokeModel.
-            Credential::Bedrock { region, key } if model.contains(".anthropic.") => {
-                let body = body.as_object_mut().expect("object body");
-                body.remove("model");
-                body.insert("anthropic_version".into(), json!("bedrock-2023-05-31"));
-                let id = urlencoding::encode(model);
-                http.post(format!("https://bedrock-runtime.{region}.amazonaws.com/model/{id}/invoke")).bearer_auth(key)
-            }
-            Credential::Bedrock { region, key } => {
-                if !model.starts_with("anthropic.") {
-                    body["model"] = json!(format!("anthropic.{model}"));
+            Credential::Bedrock { region, auth } => {
+                let (host, path, service) = if model.contains(".anthropic.") {
+                    let fields = body.as_object_mut().expect("object body");
+                    fields.remove("model");
+                    fields.insert("anthropic_version".into(), json!("bedrock-2023-05-31"));
+                    let id = urlencoding::encode(model);
+                    (format!("bedrock-runtime.{region}.amazonaws.com"), format!("/model/{id}/invoke"), "bedrock")
+                } else {
+                    if !model.starts_with("anthropic.") {
+                        body["model"] = json!(format!("anthropic.{model}"));
+                    }
+                    (format!("bedrock-mantle.{region}.api.aws"), "/anthropic/v1/messages".to_string(), "bedrock-mantle")
+                };
+                let request = http.post(format!("https://{host}{path}"));
+                match auth {
+                    BedrockAuth::Key(key) => request.bearer_auth(key),
+                    // `.json(&body)` below serializes the same Value to the same bytes that are signed here.
+                    BedrockAuth::Aws(keys) => {
+                        let payload = serde_json::to_vec(&body).map_err(|error| error.to_string())?;
+                        sigv4_post(request, keys, region, service, &host, &path, &payload)
+                    }
                 }
-                http.post(format!("https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages")).bearer_auth(key)
             }
             other => {
                 // A safety-classifier decline re-runs on a fallback model; Bedrock has no server-side fallbacks.
@@ -286,7 +448,8 @@ pub async fn chat_turn(
                     .header("anthropic-beta", "server-side-fallback-2026-07-01");
                 match other {
                     Credential::Key(key) => request.header("x-api-key", key),
-                    Credential::Ant(token) | Credential::Bedrock { key: token, .. } => request.bearer_auth(token),
+                    Credential::Ant(token) => request.bearer_auth(token),
+                    Credential::Bedrock { .. } => unreachable!("Bedrock is matched above"),
                 }
             }
         };

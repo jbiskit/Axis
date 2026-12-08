@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useInventory } from "../../hooks/useInventory";
 import { navigate } from "../../lib/route";
+import { requestObjectRefresh } from "../../lib/inspectorCache";
 import { createConditionalAccessPolicy, fetchSignedInUser, saveTextFile, updateConditionalAccessPolicy } from "../../lib/tauri";
 import { FilePickButton } from "../ui/FilePickButton";
 import { PageHeader, Panel, PanelHead } from "../ui/PageChrome";
 import { SelectCheckbox, useCheckedIds } from "../workbench/PolicyBulkAssign";
-import { CaPolicyBuilder } from "./CaPolicyBuilder";
+import { CaPolicyWizard, parsePolicies, templatePolicy } from "./CaPolicyBuilder";
 import { policyLink } from "./EntraWorkspace";
 import { asRecord, loaderFor, rowTitle, type ReviewRow } from "./ReviewWorkbench";
 import "../../styles/ca-viewer.css";
@@ -50,8 +51,6 @@ function clean(value: unknown): unknown {
   );
 }
 
-/** Templates put "Current administrator will be excluded" in excludeUsers; Graph only takes ids there. */
-const TEMPLATE_ME = "Current administrator will be excluded";
 const USER_KEYWORDS = new Set(["All", "None", "GuestsOrExternalUsers"]);
 const USER_LISTS = ["includeUsers", "excludeUsers", "includeGroups", "excludeGroups", "includeRoles", "excludeRoles"];
 
@@ -71,13 +70,6 @@ function createBody(policy: Policy, mode: StateMode): Policy {
   }
   if (mode !== "source") body.state = mode;
   return body;
-}
-
-/** One policy, an array of policies, or a Graph list response (`{ value: [...] }`). */
-function parsePolicies(text: string): Policy[] {
-  const parsed: unknown = JSON.parse(text);
-  const list = Array.isArray(parsed) ? parsed : Array.isArray(asRecord(parsed).value) ? (asRecord(parsed).value as unknown[]) : [parsed];
-  return list.map(asRecord).filter((policy) => policy.conditions || policy.displayName);
 }
 
 const STATE_TEXT: Record<string, string> = { enabled: "On", enabledForReportingButNotEnforced: "Report-only", disabled: "Off" };
@@ -118,11 +110,18 @@ function changesOf(draft: Draft): string[] {
     );
 }
 
-export function CaCreateView({ signedIn }: { signedIn: boolean }) {
+const WIZARD_PATH = "/entra/conditional-access/new";
+
+/** `?edit={id}` opens the wizard on that policy; `?bulk=1` shows import, templates and the drafts table. */
+export function CaCreateView({ signedIn, search }: { signedIn: boolean; search: URLSearchParams }) {
+  const editId = search.get("edit") ?? "";
+  const bulk = search.get("bulk") === "1";
   const policies = useInventory(loaderFor("conditionalAccessPolicy"), signedIn, signedIn);
-  const templates = useInventory(loaderFor("caTemplate"), signedIn, signedIn);
-  const [tab, setTab] = useState<"existing" | "import" | "template" | "builder">("builder");
-  const [builder, setBuilder] = useState<{ key: string | null; policy: Policy }>(() => ({ key: null, policy: structuredClone(BLANK) }));
+  const templates = useInventory(loaderFor("caTemplate"), signedIn && bulk, signedIn && bulk);
+  const [tab, setTab] = useState<"existing" | "import" | "template">("existing");
+  const [builder, setBuilder] = useState<{ key: string | null; policy: Policy; nonce: number }>(() => ({ key: null, policy: structuredClone(BLANK), nonce: 0 }));
+  /** A new nonce remounts the wizard, so it starts again at Basics. */
+  const openBuilder = (key: string | null, policy: Policy) => setBuilder({ key, policy, nonce: nextKey++ });
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [mode, setMode] = useState<StateMode>("enabledForReportingButNotEnforced");
   const [paste, setPaste] = useState("");
@@ -186,6 +185,22 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
   };
   const update = (key: string, change: Partial<Draft>) => setDrafts((current) => current.map((draft) => (draft.key === key ? { ...draft, ...change } : draft)));
 
+  /** Opens a draft (or a blank policy) in the wizard. */
+  const toWizard = (draft: Draft | null) => {
+    openBuilder(draft?.key ?? null, draft?.policy ?? structuredClone(BLANK));
+    navigate(WIZARD_PATH);
+  };
+  // `?edit={id}` (the inspector's Edit button): open that policy once the list has it.
+  const opened = useRef("");
+  useEffect(() => {
+    if (!editId || opened.current === editId) return;
+    const row = policies.items.find((item) => item.id === editId);
+    if (!row) return;
+    opened.current = editId;
+    const [draft] = editExisting([row]);
+    if (draft) openBuilder(draft.key, draft.policy);
+  }, [editId, policies.items]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const addText = (text: string, source: string) => {
     try {
       const found = parsePolicies(text);
@@ -200,24 +215,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
   };
   const addTemplates = () => {
     const picked = templateRows.filter((row) => templateSelection.checkedIds.has(String(row.id)));
-    add(
-      picked.map((row: ReviewRow) => {
-        const details = asRecord(row.details);
-        const conditions = asRecord(structuredClone(details.conditions ?? {}));
-        const users = asRecord(conditions.users);
-        // The template's "exclude current administrator" becomes the signed-in user, like the portal does.
-        if (Array.isArray(users.excludeUsers) && users.excludeUsers.includes(TEMPLATE_ME)) {
-          users.excludeUsers = [...new Set(users.excludeUsers.map((id) => (id === TEMPLATE_ME ? meId : id)).filter(Boolean))];
-        }
-        return draftOf(`Template · ${row.name}`, {
-          displayName: row.name,
-          state: "enabledForReportingButNotEnforced",
-          conditions,
-          grantControls: details.grantControls ?? null,
-          sessionControls: details.sessionControls ?? null,
-        });
-      }),
-    );
+    add(picked.map((row: ReviewRow) => draftOf(`Template · ${row.name}`, templatePolicy(row, meId))));
   };
 
   /** Creates or updates each draft in turn; true when all of them were saved. */
@@ -231,6 +229,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
         if (draft.targetId) {
           await updateConditionalAccessPolicy(draft.targetId, bodyFor(draft, mode));
           update(draft.key, { status: "created", created: { ...draft.policy, id: draft.targetId }, message: undefined });
+          requestObjectRefresh(draft.targetId);
         } else {
           const created = await createConditionalAccessPolicy(bodyFor(draft, mode));
           update(draft.key, { status: "created", created, message: undefined });
@@ -244,11 +243,6 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
     policies.reload();
     return ok;
   };
-  const finish = async (list: Draft[]) => {
-    const ok = await createDrafts(list);
-    if (ok && builder.key && list.some((draft) => draft.key === builder.key)) setBuilder({ key: null, policy: structuredClone(BLANK) });
-    return ok;
-  };
   /** Edits overwrite live policies, so they go through a review first; new drafts save straight away. */
   const save = async (list: Draft[]) => {
     const pending = list.filter((item) => item.status !== "created");
@@ -256,22 +250,43 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
       setConfirm(pending);
       return false;
     }
-    return finish(pending);
+    return createDrafts(pending);
   };
   const createSelected = () => save(selectedDrafts);
-  /** Builder "Create": the policy lands in the drafts list and is created straight away; on failure it stays open to fix. */
-  const createFromBuilder = async () => {
-    const known = drafts.find((item) => item.key === builder.key);
-    const draft: Draft = known ? { ...known, policy: builder.policy, status: undefined } : draftOf("Builder", builder.policy);
-    if (known) update(draft.key, { policy: builder.policy });
-    else add([draft]);
-    setBuilder({ key: draft.key, policy: builder.policy });
-    await save([draft]);
-  };
-  const builderDraft = drafts.find((draft) => draft.key === builder.key);
 
-  const warnings = (draft: Draft) => {
-    const body = bodyFor(draft, mode);
+  const builderDraft = drafts.find((draft) => draft.key === builder.key);
+  /** What the wizard is editing, as a draft: its body keeps the state picked on the Review step. */
+  const wizardDraft: Draft = builderDraft ? { ...builderDraft, policy: builder.policy } : { key: "wizard", source: "Builder", policy: builder.policy };
+  /** Wizard save: the Review step is the confirmation, so this POSTs or PATCHes straight away and opens the policy. */
+  const saveWizard = async () => {
+    const draft: Draft = builderDraft ? { ...wizardDraft, status: undefined } : draftOf("Builder", builder.policy);
+    if (builderDraft) update(draft.key, { policy: draft.policy, status: "creating", message: undefined });
+    else add([{ ...draft, status: "creating" }]);
+    setBuilder({ ...builder, key: draft.key });
+    setBusy(true);
+    try {
+      const body = bodyFor(draft, "source");
+      let created: Policy;
+      if (draft.targetId) {
+        await updateConditionalAccessPolicy(draft.targetId, body);
+        created = { ...draft.policy, id: draft.targetId };
+        requestObjectRefresh(draft.targetId);
+      } else {
+        created = await createConditionalAccessPolicy(body);
+      }
+      update(draft.key, { status: "created", created, message: undefined });
+      policies.reload();
+      navigate(policyLink(created as ReviewRow).href);
+    } catch (reason) {
+      // The wizard stays on Review with the error and the body that was sent.
+      update(draft.key, { status: "error", message: String(reason) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const warnings = (draft: Draft, stateMode: StateMode = mode) => {
+    const body = bodyFor(draft, stateMode);
     const notes: string[] = [];
     const name = String(body.displayName ?? "").trim().toLowerCase();
     const renamed = Boolean(draft.targetId) && name !== String(draft.original?.displayName ?? "").trim().toLowerCase();
@@ -288,409 +303,442 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
     return notes;
   };
 
+  const editTarget = wizardDraft.targetId;
+  const waitingForEdit = !bulk && Boolean(editId) && editTarget !== editId;
+  const wizardBody = bodyFor(wizardDraft, "source");
+
   return (
     <div className="ca-viewer">
       <PageHeader
         eyebrow="Entra · Conditional Access"
-        title="Create and edit Conditional Access policies"
-        description="Edit existing policies, build one with the form, import JSON, or start from Microsoft's templates. Review the drafts, then save them in bulk."
+        title={bulk ? "Import and bulk edit Conditional Access policies" : editTarget ? "Edit Conditional Access policy" : "New Conditional Access policy"}
+        description={
+          bulk
+            ? "Edit existing policies in bulk, import JSON, or start from Microsoft's templates. Review the drafts, then save them together."
+            : "Step through the policy the way the Entra portal lays it out. Nothing is written until you save on the Review step."
+        }
         onRefresh={() => {
           policies.reload();
-          templates.reload();
+          if (bulk) templates.reload();
         }}
         refreshing={policies.loading || templates.loading}
         platformChips={false}
+        actions={
+          bulk ? (
+            <button type="button" className="axis-btn axis-btn-primary" onClick={() => toWizard(null)}>
+              New policy
+            </button>
+          ) : (
+            <button type="button" className="axis-btn" onClick={() => navigate(`${WIZARD_PATH}?bulk=1`)}>
+              Import / bulk{drafts.length ? ` (${drafts.length})` : ""}
+            </button>
+          )
+        }
       />
 
-      <Panel padded>
-        <PanelHead title="Add drafts" hint="Nothing is written to the tenant until you save the drafts below." />
-        <div className="tab-row">
-          {(
-            [
-              ["existing", "Edit existing"],
-              ["import", "Import JSON"],
-              ["template", "From template"],
-              ["builder", "Builder"],
-            ] as const
-          ).map(([key, label]) => (
-            <button key={key} type="button" className={`tab-btn${tab === key ? " active" : ""}`} onClick={() => setTab(key)}>
-              {label}
-            </button>
-          ))}
-        </div>
+      {!bulk ? (
+        <Panel padded>
+          {waitingForEdit ? (
+            <p className="muted">{policies.loading ? "Loading the policy…" : policies.error || "That policy isn't in this tenant's list. Refresh, or open it again from Policies."}</p>
+          ) : (
+            <>
+              {editTarget ? (
+                <div className="axis-alert">Editing “{String(wizardDraft.original?.displayName ?? "")}”. Saving overwrites it in the tenant.</div>
+              ) : null}
+              <CaPolicyWizard
+                key={`${builder.key ?? "new"}-${builder.nonce}`}
+                policy={builder.policy}
+                editing={Boolean(editTarget)}
+                onChange={(policy) => setBuilder({ ...builder, policy })}
+                review={
+                  <>
+                    {warnings(wizardDraft, "source").map((note) => (
+                      <div key={note} className="ca-warn">
+                        {note}
+                      </div>
+                    ))}
+                    {builderDraft?.status === "error" ? <pre className="axis-alert axis-alert-danger ca-error">{builderDraft.message}</pre> : null}
+                    <details open={builderDraft?.status === "error"}>
+                      <summary>
+                        <code>{editTarget ? `PATCH /beta/identity/conditionalAccess/policies/${editTarget}` : "POST /beta/identity/conditionalAccess/policies"}</code>
+                      </summary>
+                      <pre className="ca-body">{JSON.stringify(wizardBody, null, 2)}</pre>
+                    </details>
+                    <div className="ca-form-actions">
+                      <button type="button" className="axis-btn" onClick={() => void navigator.clipboard.writeText(JSON.stringify(wizardBody, null, 2))}>
+                        Copy request body
+                      </button>
+                    </div>
+                  </>
+                }
+                finish={(blocked) => (
+                  <>
+                    <button
+                      type="button"
+                      className="axis-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        if (builderDraft) update(builderDraft.key, { policy: builder.policy, status: undefined, message: undefined });
+                        else add([draftOf("Builder", builder.policy)]);
+                        openBuilder(null, structuredClone(BLANK));
+                        navigate(`${WIZARD_PATH}?bulk=1`);
+                      }}
+                    >
+                      Add to drafts
+                    </button>
+                    <button
+                      type="button"
+                      className="axis-btn"
+                      disabled={busy}
+                      onClick={() => (editTarget ? navigate(policyLink({ id: editTarget } as ReviewRow).href) : openBuilder(null, structuredClone(BLANK)))}
+                    >
+                      {editTarget ? "Cancel" : "Start over"}
+                    </button>
+                    <button type="button" className="axis-btn axis-btn-primary" disabled={blocked || busy} onClick={() => void saveWizard()}>
+                      {busy ? "Saving…" : editTarget ? "Save changes" : `Create as ${STATE_TEXT[String(builder.policy.state)] ?? "set"}`}
+                    </button>
+                  </>
+                )}
+              />
+            </>
+          )}
+        </Panel>
+      ) : null}
 
-        {tab === "existing" ? (
-          <>
-            <div className="ca-form-actions">
-              <input className="axis-input" value={existingQuery} placeholder="Filter policies" onChange={(event) => setExistingQuery(event.target.value)} />
-              <button type="button" className="axis-btn" disabled={!pickedExisting.length} onClick={() => editExisting(pickedExisting)}>
-                Edit selected ({pickedExisting.length})
-              </button>
-              <select
-                className="axis-input"
-                style={{ flex: "0 0 auto", minWidth: 0 }}
-                value=""
-                disabled={!pickedExisting.length}
-                onChange={(event) => {
-                  if (event.target.value) editExisting(pickedExisting, event.target.value);
-                }}
-              >
-                <option value="">Set state of selected…</option>
-                <option value="enabled">On</option>
-                <option value="enabledForReportingButNotEnforced">Report-only</option>
-                <option value="disabled">Off</option>
-              </select>
+      {bulk ? (
+        <>
+          <Panel padded>
+            <PanelHead title="Add drafts" hint="Nothing is written to the tenant until you save the drafts below." />
+            <div className="tab-row">
+              {(
+                [
+                  ["existing", "Edit existing"],
+                  ["import", "Import JSON"],
+                  ["template", "From template"],
+                ] as const
+              ).map(([key, label]) => (
+                <button key={key} type="button" className={`tab-btn${tab === key ? " active" : ""}`} onClick={() => setTab(key)}>
+                  {label}
+                </button>
+              ))}
             </div>
-            <div className="axis-table-wrap ca-signins">
+
+            {tab === "existing" ? (
+              <>
+                <div className="ca-form-actions">
+                  <input className="axis-input" value={existingQuery} placeholder="Filter policies" onChange={(event) => setExistingQuery(event.target.value)} />
+                  <button type="button" className="axis-btn" disabled={!pickedExisting.length} onClick={() => editExisting(pickedExisting)}>
+                    Edit selected ({pickedExisting.length})
+                  </button>
+                  <select
+                    className="axis-input"
+                    style={{ flex: "0 0 auto", minWidth: 0 }}
+                    value=""
+                    disabled={!pickedExisting.length}
+                    onChange={(event) => {
+                      if (event.target.value) editExisting(pickedExisting, event.target.value);
+                    }}
+                  >
+                    <option value="">Set state of selected…</option>
+                    <option value="enabled">On</option>
+                    <option value="enabledForReportingButNotEnforced">Report-only</option>
+                    <option value="disabled">Off</option>
+                  </select>
+                </div>
+                <div className="axis-table-wrap ca-signins">
+                  <table className="axis-table">
+                    <thead>
+                      <tr>
+                        <th className="axis-table-check">
+                          <SelectCheckbox
+                            checked={existingSelection.allSelected}
+                            indeterminate={existingSelection.checkedIds.size > 0 && !existingSelection.allSelected}
+                            disabled={!existingRows.length}
+                            label="Select all policies"
+                            onChange={existingSelection.toggleAll}
+                          />
+                        </th>
+                        <th>Policy</th>
+                        <th>State</th>
+                        <th>Modified</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {existingRows.map((row) => {
+                        const id = String(row.id);
+                        return (
+                          <tr key={id} className="row-link" onClick={() => existingSelection.toggle(id)}>
+                            <td className="axis-table-check" onClick={(event) => event.stopPropagation()}>
+                              <SelectCheckbox checked={existingSelection.checkedIds.has(id)} label={`Select ${rowTitle(row)}`} onChange={() => existingSelection.toggle(id)} />
+                            </td>
+                            <td>{rowTitle(row)}</td>
+                            <td className="muted">{STATE_TEXT[String(row.state)] ?? String(row.state ?? "")}</td>
+                            <td className="muted">{String(row.modifiedDateTime ?? row.createdDateTime ?? "").slice(0, 10)}</td>
+                            <td onClick={(event) => event.stopPropagation()}>
+                              <button type="button" className="axis-btn" onClick={() => toWizard(editExisting([row])[0] ?? null)}>
+                                Edit in wizard
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {!existingRows.length ? (
+                        <tr>
+                          <td colSpan={5} className="muted">
+                            {policies.loading ? "Loading policies…" : "No policies."}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : tab === "import" ? (
+              <div className="ca-import">
+                <p className="muted">
+                  Accepts one policy, an array of policies, or a Graph list response: Axis exports, Entra portal downloads, or <code>GET /identity/conditionalAccess/policies</code>.
+                </p>
+                <textarea className="axis-input ca-json" rows={6} value={paste} placeholder="Paste JSON here, or choose files" onChange={(event) => setPaste(event.target.value)} />
+                <div className="ca-form-actions">
+                  <FilePickButton label="Choose files…" accept=".json,application/json" onFiles={addFiles} />
+                  <button
+                    type="button"
+                    className="axis-btn"
+                    disabled={!paste.trim()}
+                    onClick={() => {
+                      addText(paste, "Pasted JSON");
+                      setPaste("");
+                    }}
+                  >
+                    Add pasted JSON
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="ca-form-actions">
+                  <input className="axis-input" value={templateQuery} placeholder="Filter templates" onChange={(event) => setTemplateQuery(event.target.value)} />
+                  <button type="button" className="axis-btn" disabled={templateSelection.checkedIds.size === 0} onClick={addTemplates}>
+                    Add selected ({templateSelection.checkedIds.size})
+                  </button>
+                </div>
+                <div className="axis-table-wrap ca-signins">
+                  <table className="axis-table">
+                    <thead>
+                      <tr>
+                        <th className="axis-table-check">
+                          <SelectCheckbox
+                            checked={templateSelection.allSelected}
+                            indeterminate={templateSelection.checkedIds.size > 0 && !templateSelection.allSelected}
+                            disabled={templateRows.length === 0}
+                            label="Select all templates"
+                            onChange={templateSelection.toggleAll}
+                          />
+                        </th>
+                        <th>Template</th>
+                        <th>Description</th>
+                        <th>In tenant</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {templateRows.map((row) => {
+                        const id = String(row.id);
+                        const matched = Array.isArray(row.matchedPolicies) && row.matchedPolicies.length > 0;
+                        return (
+                          <tr key={id} className="row-link" onClick={() => templateSelection.toggle(id)}>
+                            <td className="axis-table-check" onClick={(event) => event.stopPropagation()}>
+                              <SelectCheckbox checked={templateSelection.checkedIds.has(id)} label={`Select ${row.name}`} onChange={() => templateSelection.toggle(id)} />
+                            </td>
+                            <td>{String(row.name ?? id)}</td>
+                            <td className="muted">{String(row.description ?? "")}</td>
+                            <td className="muted">{matched ? "Has policy" : "—"}</td>
+                          </tr>
+                        );
+                      })}
+                      {templateRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="muted">
+                            {templates.loading ? "Loading templates…" : "No templates."}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+                {templates.error ? <div className="axis-alert axis-alert-danger">{templates.error}</div> : null}
+              </>
+            )}
+            {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+          </Panel>
+
+          <Panel padded>
+            <PanelHead title={`Drafts (${drafts.length})`} hint="New drafts are created with the state you pick here; edits keep the state set on their row. Report-only logs what a policy would do without enforcing it." />
+            <div className="ca-form-actions">
+              <label className="ca-toggle">
+                Create as
+                <select className="axis-input" value={mode} onChange={(event) => setMode(event.target.value as StateMode)}>
+                  <option value="enabledForReportingButNotEnforced">Report-only (recommended)</option>
+                  <option value="disabled">Off</option>
+                  <option value="source">Keep the state in each draft</option>
+                </select>
+              </label>
+              <span className="ca-spacer" />
+              <button
+                type="button"
+                className="axis-btn"
+                disabled={selectedDrafts.length === 0}
+                onClick={() =>
+                  void saveTextFile({
+                    contents: JSON.stringify(
+                      selectedDrafts.map((draft) => bodyFor(draft, mode)),
+                      null,
+                      2,
+                    ),
+                    suggestedName: "conditional-access-drafts.json",
+                    title: "Export drafts",
+                  })
+                }
+              >
+                Export JSON ({selectedDrafts.length})
+              </button>
+              <button
+                type="button"
+                className="axis-btn"
+                disabled={selectedDrafts.length === 0 || busy}
+                onClick={() => setDrafts((current) => current.filter((draft) => !draftSelection.checkedIds.has(draft.key)))}
+              >
+                Remove ({selectedDrafts.length})
+              </button>
+              <button type="button" className="axis-btn axis-btn-primary" disabled={selectedDrafts.length === 0 || busy} onClick={() => void createSelected()}>
+                {busy ? "Saving…" : `Save selected (${selectedDrafts.length})`}
+              </button>
+            </div>
+
+            <div className="axis-table-wrap">
               <table className="axis-table">
                 <thead>
                   <tr>
                     <th className="axis-table-check">
                       <SelectCheckbox
-                        checked={existingSelection.allSelected}
-                        indeterminate={existingSelection.checkedIds.size > 0 && !existingSelection.allSelected}
-                        disabled={!existingRows.length}
-                        label="Select all policies"
-                        onChange={existingSelection.toggleAll}
+                        checked={draftSelection.allSelected}
+                        indeterminate={draftSelection.checkedIds.size > 0 && !draftSelection.allSelected}
+                        disabled={drafts.length === 0}
+                        label="Select all drafts"
+                        onChange={draftSelection.toggleAll}
                       />
                     </th>
-                    <th>Policy</th>
+                    <th>Name</th>
+                    <th>Source</th>
                     <th>State</th>
-                    <th>Modified</th>
+                    <th>Checks</th>
+                    <th>Result</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {existingRows.map((row) => {
-                    const id = String(row.id);
-                    return (
-                      <tr key={id} className="row-link" onClick={() => existingSelection.toggle(id)}>
-                        <td className="axis-table-check" onClick={(event) => event.stopPropagation()}>
-                          <SelectCheckbox checked={existingSelection.checkedIds.has(id)} label={`Select ${rowTitle(row)}`} onChange={() => existingSelection.toggle(id)} />
+                  {drafts.map((draft) => {
+                    const body = bodyFor(draft, mode);
+                    const open = editing?.key === draft.key;
+                    return [
+                      <tr key={draft.key}>
+                        <td className="axis-table-check">
+                          <SelectCheckbox checked={draftSelection.checkedIds.has(draft.key)} label={`Select ${body.displayName}`} onChange={() => draftSelection.toggle(draft.key)} />
                         </td>
-                        <td>{rowTitle(row)}</td>
-                        <td className="muted">{STATE_TEXT[String(row.state)] ?? String(row.state ?? "")}</td>
-                        <td className="muted">{String(row.modifiedDateTime ?? row.createdDateTime ?? "").slice(0, 10)}</td>
-                        <td onClick={(event) => event.stopPropagation()}>
+                        <td>
+                          <input
+                            className="axis-input"
+                            value={String(draft.policy.displayName ?? "")}
+                            disabled={draft.status === "created"}
+                            onChange={(event) => update(draft.key, { policy: { ...draft.policy, displayName: event.target.value } })}
+                          />
+                        </td>
+                        <td className="muted">{draft.source}</td>
+                        <td>
+                          {draft.targetId ? (
+                            <select
+                              className="axis-input"
+                              value={String(draft.policy.state ?? "")}
+                              disabled={draft.status === "created"}
+                              onChange={(event) => update(draft.key, { policy: { ...draft.policy, state: event.target.value } })}
+                            >
+                              <option value="enabled">On</option>
+                              <option value="enabledForReportingButNotEnforced">Report-only</option>
+                              <option value="disabled">Off</option>
+                            </select>
+                          ) : (
+                            STATE_TEXT[String(body.state)] ?? String(body.state ?? "—")
+                          )}
+                        </td>
+                        <td className="ca-reason">
+                          {warnings(draft).map((note) => (
+                            <div key={note} className="ca-warn">
+                              {note}
+                            </div>
+                          ))}
+                        </td>
+                        <td>
+                          {draft.status === "created" && draft.created ? (
+                            <button type="button" className="axis-link" onClick={() => navigate(policyLink(draft.created as ReviewRow).href)}>
+                              {draft.targetId ? "Updated" : "Created"} · open
+                            </button>
+                          ) : draft.status === "creating" ? (
+                            <span className="muted">Saving…</span>
+                          ) : draft.status === "error" ? (
+                            <span className="ca-error">{draft.message}</span>
+                          ) : null}
+                        </td>
+                        <td className="ca-row-actions">
+                          <button type="button" className="axis-btn" disabled={draft.status === "created"} onClick={() => toWizard(draft)}>
+                            Edit
+                          </button>
                           <button
                             type="button"
                             className="axis-btn"
-                            onClick={() => {
-                              const [draft] = editExisting([row]);
-                              if (draft) setBuilder({ key: draft.key, policy: draft.policy });
-                              setTab("builder");
-                            }}
+                            disabled={draft.status === "created"}
+                            onClick={() => setEditing(open ? null : { key: draft.key, text: JSON.stringify(draft.policy, null, 2) })}
                           >
-                            Edit in builder
+                            {open ? "Close JSON" : "Edit JSON"}
                           </button>
                         </td>
-                      </tr>
-                    );
+                      </tr>,
+                      open ? (
+                        <tr key={`${draft.key}-json`}>
+                          <td colSpan={7}>
+                            <textarea
+                              className="axis-input ca-json"
+                              rows={18}
+                              value={editing?.text ?? ""}
+                              onChange={(event) => {
+                                const text = event.target.value;
+                                try {
+                                  update(draft.key, { policy: asRecord(JSON.parse(text)) });
+                                  setEditing({ key: draft.key, text });
+                                } catch (reason) {
+                                  setEditing({ key: draft.key, text, error: String(reason) });
+                                }
+                              }}
+                            />
+                            {editing?.error ? <div className="ca-error">{editing.error}</div> : null}
+                          </td>
+                        </tr>
+                      ) : null,
+                    ];
                   })}
-                  {!existingRows.length ? (
+                  {drafts.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="muted">
-                        {policies.loading ? "Loading policies…" : "No policies."}
+                      <td colSpan={7} className="muted">
+                        No drafts yet. Edit existing policies, import JSON, or pick templates above.
                       </td>
                     </tr>
                   ) : null}
                 </tbody>
               </table>
             </div>
-          </>
-        ) : tab === "import" ? (
-          <div className="ca-import">
-            <p className="muted">
-              Accepts one policy, an array of policies, or a Graph list response: Axis exports, Entra portal downloads, or <code>GET /identity/conditionalAccess/policies</code>.
-            </p>
-            <textarea className="axis-input ca-json" rows={6} value={paste} placeholder="Paste JSON here, or choose files" onChange={(event) => setPaste(event.target.value)} />
-            <div className="ca-form-actions">
-              <FilePickButton label="Choose files…" accept=".json,application/json" onFiles={addFiles} />
-              <button
-                type="button"
-                className="axis-btn"
-                disabled={!paste.trim()}
-                onClick={() => {
-                  addText(paste, "Pasted JSON");
-                  setPaste("");
-                }}
-              >
-                Add pasted JSON
-              </button>
-            </div>
-          </div>
-        ) : tab === "template" ? (
-          <>
-            <div className="ca-form-actions">
-              <input className="axis-input" value={templateQuery} placeholder="Filter templates" onChange={(event) => setTemplateQuery(event.target.value)} />
-              <button type="button" className="axis-btn" disabled={templateSelection.checkedIds.size === 0} onClick={addTemplates}>
-                Add selected ({templateSelection.checkedIds.size})
-              </button>
-            </div>
-            <div className="axis-table-wrap ca-signins">
-              <table className="axis-table">
-                <thead>
-                  <tr>
-                    <th className="axis-table-check">
-                      <SelectCheckbox
-                        checked={templateSelection.allSelected}
-                        indeterminate={templateSelection.checkedIds.size > 0 && !templateSelection.allSelected}
-                        disabled={templateRows.length === 0}
-                        label="Select all templates"
-                        onChange={templateSelection.toggleAll}
-                      />
-                    </th>
-                    <th>Template</th>
-                    <th>Description</th>
-                    <th>In tenant</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {templateRows.map((row) => {
-                    const id = String(row.id);
-                    const matched = Array.isArray(row.matchedPolicies) && row.matchedPolicies.length > 0;
-                    return (
-                      <tr key={id} className="row-link" onClick={() => templateSelection.toggle(id)}>
-                        <td className="axis-table-check" onClick={(event) => event.stopPropagation()}>
-                          <SelectCheckbox checked={templateSelection.checkedIds.has(id)} label={`Select ${row.name}`} onChange={() => templateSelection.toggle(id)} />
-                        </td>
-                        <td>{String(row.name ?? id)}</td>
-                        <td className="muted">{String(row.description ?? "")}</td>
-                        <td className="muted">{matched ? "Has policy" : "—"}</td>
-                      </tr>
-                    );
-                  })}
-                  {templateRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="muted">
-                        {templates.loading ? "Loading templates…" : "No templates."}
-                      </td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-            {templates.error ? <div className="axis-alert axis-alert-danger">{templates.error}</div> : null}
-          </>
-        ) : (
-          <>
-            {builderDraft?.targetId ? (
-              <div className="axis-alert">
-                Editing the existing policy “{String(builderDraft.original?.displayName ?? "")}”. Saving overwrites it in the tenant.
-              </div>
-            ) : null}
-            <CaPolicyBuilder policy={builder.policy} onChange={(policy) => setBuilder({ ...builder, policy })} />
-            <div className="ca-form-actions">
-              <span className="ca-spacer" />
-              {builder.key ? (
-                <button type="button" className="axis-btn" onClick={() => setBuilder({ key: null, policy: structuredClone(BLANK) })}>
-                  Cancel edit
-                </button>
-              ) : (
-                <button type="button" className="axis-btn" onClick={() => setBuilder({ key: null, policy: structuredClone(BLANK) })}>
-                  Start over
-                </button>
-              )}
-              <button
-                type="button"
-                className="axis-btn"
-                disabled={busy}
-                onClick={() => {
-                  if (builder.key) update(builder.key, { policy: builder.policy, status: undefined, message: undefined });
-                  else add([draftOf("Builder", builder.policy)]);
-                  setBuilder({ key: null, policy: structuredClone(BLANK) });
-                }}
-              >
-                {builder.key ? "Save to draft" : "Add to drafts"}
-              </button>
-              <button type="button" className="axis-btn axis-btn-primary" disabled={busy} onClick={() => void createFromBuilder()}>
-                {busy
-                  ? "Saving…"
-                  : builderDraft?.targetId
-                    ? "Update policy…"
-                    : `Create as ${mode === "source" ? STATE_TEXT[String(builder.policy.state)] ?? "set in policy" : STATE_TEXT[mode]}`}
-              </button>
-            </div>
-            {builderDraft?.status === "error" ? <div className="axis-alert axis-alert-danger ca-error">{builderDraft.message}</div> : null}
-          </>
-        )}
-        {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
-      </Panel>
-
-      <Panel padded>
-        <PanelHead title={`Drafts (${drafts.length})`} hint="New drafts are created with the state you pick here; edits keep the state set on their row. Report-only logs what a policy would do without enforcing it." />
-        <div className="ca-form-actions">
-          <label className="ca-toggle">
-            Create as
-            <select className="axis-input" value={mode} onChange={(event) => setMode(event.target.value as StateMode)}>
-              <option value="enabledForReportingButNotEnforced">Report-only (recommended)</option>
-              <option value="disabled">Off</option>
-              <option value="source">Keep the state in each draft</option>
-            </select>
-          </label>
-          <span className="ca-spacer" />
-          <button
-            type="button"
-            className="axis-btn"
-            disabled={selectedDrafts.length === 0}
-            onClick={() =>
-              void saveTextFile({
-                contents: JSON.stringify(
-                  selectedDrafts.map((draft) => bodyFor(draft, mode)),
-                  null,
-                  2,
-                ),
-                suggestedName: "conditional-access-drafts.json",
-                title: "Export drafts",
-              })
-            }
-          >
-            Export JSON ({selectedDrafts.length})
-          </button>
-          <button
-            type="button"
-            className="axis-btn"
-            disabled={selectedDrafts.length === 0 || busy}
-            onClick={() => setDrafts((current) => current.filter((draft) => !draftSelection.checkedIds.has(draft.key)))}
-          >
-            Remove ({selectedDrafts.length})
-          </button>
-          <button type="button" className="axis-btn axis-btn-primary" disabled={selectedDrafts.length === 0 || busy} onClick={() => void createSelected()}>
-            {busy ? "Saving…" : `Save selected (${selectedDrafts.length})`}
-          </button>
-        </div>
-
-        <div className="axis-table-wrap">
-          <table className="axis-table">
-            <thead>
-              <tr>
-                <th className="axis-table-check">
-                  <SelectCheckbox
-                    checked={draftSelection.allSelected}
-                    indeterminate={draftSelection.checkedIds.size > 0 && !draftSelection.allSelected}
-                    disabled={drafts.length === 0}
-                    label="Select all drafts"
-                    onChange={draftSelection.toggleAll}
-                  />
-                </th>
-                <th>Name</th>
-                <th>Source</th>
-                <th>State</th>
-                <th>Checks</th>
-                <th>Result</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {drafts.map((draft) => {
-                const body = bodyFor(draft, mode);
-                const open = editing?.key === draft.key;
-                return [
-                  <tr key={draft.key}>
-                    <td className="axis-table-check">
-                      <SelectCheckbox checked={draftSelection.checkedIds.has(draft.key)} label={`Select ${body.displayName}`} onChange={() => draftSelection.toggle(draft.key)} />
-                    </td>
-                    <td>
-                      <input
-                        className="axis-input"
-                        value={String(draft.policy.displayName ?? "")}
-                        disabled={draft.status === "created"}
-                        onChange={(event) => update(draft.key, { policy: { ...draft.policy, displayName: event.target.value } })}
-                      />
-                    </td>
-                    <td className="muted">{draft.source}</td>
-                    <td>
-                      {draft.targetId ? (
-                        <select
-                          className="axis-input"
-                          value={String(draft.policy.state ?? "")}
-                          disabled={draft.status === "created"}
-                          onChange={(event) => update(draft.key, { policy: { ...draft.policy, state: event.target.value } })}
-                        >
-                          <option value="enabled">On</option>
-                          <option value="enabledForReportingButNotEnforced">Report-only</option>
-                          <option value="disabled">Off</option>
-                        </select>
-                      ) : (
-                        STATE_TEXT[String(body.state)] ?? String(body.state ?? "—")
-                      )}
-                    </td>
-                    <td className="ca-reason">
-                      {warnings(draft).map((note) => (
-                        <div key={note} className="ca-warn">
-                          {note}
-                        </div>
-                      ))}
-                    </td>
-                    <td>
-                      {draft.status === "created" && draft.created ? (
-                        <button type="button" className="axis-link" onClick={() => navigate(policyLink(draft.created as ReviewRow).href)}>
-                          {draft.targetId ? "Updated" : "Created"} · open
-                        </button>
-                      ) : draft.status === "creating" ? (
-                        <span className="muted">Saving…</span>
-                      ) : draft.status === "error" ? (
-                        <span className="ca-error">{draft.message}</span>
-                      ) : null}
-                    </td>
-                    <td className="ca-row-actions">
-                      <button
-                        type="button"
-                        className="axis-btn"
-                        disabled={draft.status === "created"}
-                        onClick={() => {
-                          setBuilder({ key: draft.key, policy: draft.policy });
-                          setTab("builder");
-                          window.scrollTo({ top: 0, behavior: "smooth" });
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="axis-btn"
-                        disabled={draft.status === "created"}
-                        onClick={() => setEditing(open ? null : { key: draft.key, text: JSON.stringify(draft.policy, null, 2) })}
-                      >
-                        {open ? "Close JSON" : "Edit JSON"}
-                      </button>
-                    </td>
-                  </tr>,
-                  open ? (
-                    <tr key={`${draft.key}-json`}>
-                      <td colSpan={7}>
-                        <textarea
-                          className="axis-input ca-json"
-                          rows={18}
-                          value={editing?.text ?? ""}
-                          onChange={(event) => {
-                            const text = event.target.value;
-                            try {
-                              update(draft.key, { policy: asRecord(JSON.parse(text)) });
-                              setEditing({ key: draft.key, text });
-                            } catch (reason) {
-                              setEditing({ key: draft.key, text, error: String(reason) });
-                            }
-                          }}
-                        />
-                        {editing?.error ? <div className="ca-error">{editing.error}</div> : null}
-                      </td>
-                    </tr>
-                  ) : null,
-                ];
-              })}
-              {drafts.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="muted">
-                    No drafts yet. Edit existing policies, build one, import JSON, or pick templates above.
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        {policies.error ? <div className="axis-alert axis-alert-danger">{policies.error}</div> : null}
-      </Panel>
+            {policies.error ? <div className="axis-alert axis-alert-danger">{policies.error}</div> : null}
+          </Panel>
+        </>
+      ) : null}
 
       {confirm ? (
         <div className="axis-modal-backdrop">
@@ -725,7 +773,7 @@ export function CaCreateView({ signedIn }: { signedIn: boolean }) {
                 onClick={() => {
                   const list = confirm;
                   setConfirm(null);
-                  void finish(list);
+                  void createDrafts(list);
                 }}
               >
                 Save

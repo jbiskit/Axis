@@ -166,7 +166,7 @@ export function AppSettingsView({
             label="Tenant chat"
             checked={tenantChat}
             onChange={saveTenantChat}
-            hint="Adds a chat button to the title bar. Claude answers questions about the signed-in tenant with read-only lookups, using your Anthropic or Amazon Bedrock key or an ant auth login sign-in. Your questions and the tenant data those lookups read are sent to that provider."
+            hint="Adds a chat button to the title bar. Claude answers questions about the signed-in tenant with read-only lookups, through the Anthropic API or Amazon Bedrock. Choose one in the chat panel: an Anthropic or Bedrock API key, an AWS profile or SSO sign-in, or an ant auth login sign-in. Your questions and the tenant data those lookups read are sent to that provider."
           />
         </div>
       </Panel>

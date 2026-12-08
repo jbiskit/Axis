@@ -925,7 +925,7 @@ export function EntraWorkspace({ route, signedIn }: { route: { pathname: string;
     return <EntraOverview signedIn={signedIn} />;
   }
   if (pathname === "/entra/conditional-access/viewer") return <CaViewer signedIn={signedIn} />;
-  if (pathname === NEW_POLICIES_PATH) return <CaCreateView signedIn={signedIn} />;
+  if (pathname === NEW_POLICIES_PATH) return <CaCreateView signedIn={signedIn} search={search} />;
   if (pathname === "/entra/applications/credentials") return <AppCredentialsView route={route} signedIn={signedIn} />;
   if (pathname === "/entra/directory/users") return <UsersView route={route} signedIn={signedIn} />;
   if (pathname === "/entra/directory/groups/bulk") return <GroupBulkView eyebrow="Entra · Directory" />;
@@ -1015,11 +1015,26 @@ export function EntraWorkspace({ route, signedIn }: { route: { pathname: string;
       columns={POLICY_COLUMNS}
       resolveNames={resolvePolicyNames}
       headerActions={
-        <button type="button" className="axis-btn axis-btn-primary" onClick={() => navigate(NEW_POLICIES_PATH)}>
-          Create / edit
-        </button>
+        <>
+          <button type="button" className="axis-btn" onClick={() => navigate(`${NEW_POLICIES_PATH}?bulk=1`)}>
+            Import / bulk
+          </button>
+          <button type="button" className="axis-btn axis-btn-primary" onClick={() => navigate(NEW_POLICIES_PATH)}>
+            New policy
+          </button>
+        </>
       }
-      summary={(row, names) => <ReviewSections sections={policySections(row, names)} />}
+      inspectorNote=""
+      summary={(row, names) => (
+        <>
+          <div className="ca-form-actions">
+            <button type="button" className="axis-btn axis-btn-primary" onClick={() => navigate(`${NEW_POLICIES_PATH}?edit=${encodeURIComponent(String(row.id))}`)}>
+              Edit policy
+            </button>
+          </div>
+          <ReviewSections sections={policySections(row, names)} />
+        </>
+      )}
       pathname={pathname}
       search={search}
       signedIn={signedIn}

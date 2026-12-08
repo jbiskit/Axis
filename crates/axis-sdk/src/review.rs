@@ -93,6 +93,8 @@ pub(crate) fn collection_path(kind: &str) -> Option<&'static str> {
         // Both reject $top; fetch_all_pages doesn't add one.
         "authStrength" => "/identity/conditionalAccess/authenticationStrength/policies",
         "caTemplate" => "/identity/conditionalAccess/templates",
+        "caAuthContext" => "/identity/conditionalAccess/authenticationContextClassReferences",
+        "termsOfUse" => "/identityGovernance/termsOfUse/agreements",
         "assignmentFilter" => "/deviceManagement/assignmentFilters",
         "brandingProfile" => "/deviceManagement/intuneBrandingProfiles",
         "deviceCategory" => "/deviceManagement/deviceCategories",

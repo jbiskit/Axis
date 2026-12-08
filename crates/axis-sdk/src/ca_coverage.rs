@@ -316,6 +316,21 @@ pub async fn create_conditional_access_policy(access_token: &str, mut policy: Va
         .map_err(|error| annotate_scope(error, "Policy.ReadWrite.ConditionalAccess"))
 }
 
+/// POST an IP or country named location; returns the created location.
+pub async fn create_named_location(access_token: &str, location: Value) -> Result<Value, GraphError> {
+    let kind = location.get("@odata.type").and_then(Value::as_str).unwrap_or_default();
+    if kind != "#microsoft.graph.ipNamedLocation" && kind != "#microsoft.graph.countryNamedLocation" {
+        return Err(input_error("A named location must be an ipNamedLocation or countryNamedLocation."));
+    }
+    if location.get("displayName").and_then(Value::as_str).map_or(true, |name| name.trim().is_empty()) {
+        return Err(input_error("A named location needs a name."));
+    }
+    GraphClient::new()
+        .post(access_token, "/identity/conditionalAccess/namedLocations", "beta", &location)
+        .await
+        .map_err(|error| annotate_scope(error, "Policy.ReadWrite.ConditionalAccess"))
+}
+
 /// PATCH an existing Conditional Access policy with a full policy body (same clean-up as create).
 pub async fn update_conditional_access_policy(access_token: &str, id: &str, mut policy: Value) -> Result<(), GraphError> {
     let id = id.trim();

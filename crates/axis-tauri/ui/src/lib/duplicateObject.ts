@@ -41,6 +41,7 @@ export function canDeleteGraphKind(kind: string): boolean {
     kind === "configurationPolicy" ||
     kind === "compliancePolicy" ||
     kind === "assignmentFilter" ||
+    kind === "conditionalAccessPolicy" ||
     kind === "groupPolicyConfiguration" ||
     kind === "deviceConfiguration" ||
     kind === "enrollmentConfiguration" ||

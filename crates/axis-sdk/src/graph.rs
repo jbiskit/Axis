@@ -752,6 +752,20 @@ fn graph_error_from_response(status: StatusCode, body: serde_json::Value) -> Gra
         .as_ref()
         .and_then(|value| value.error.message.clone())
         .unwrap_or_else(|| body.to_string());
+    // Conditional Access (and others) put the real reason in error.details; the top message is generic.
+    let details: Vec<String> = body["error"]["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let text = item["message"].as_str()?.trim();
+            (!text.is_empty() && text != message).then(|| match item["target"].as_str() {
+                Some(target) if !target.is_empty() => format!("{target}: {text}"),
+                _ => text.to_string(),
+            })
+        })
+        .collect();
+    let message = if details.is_empty() { message } else { format!("{message} {}", details.join(" ")) };
     let permission_related = is_permission_error(status, code.as_deref(), &message);
     // Only reached once `send` has used up its retries.
     let message = if is_throttled(status) {

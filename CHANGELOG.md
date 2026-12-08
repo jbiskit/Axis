@@ -6,6 +6,21 @@ Notable user-facing changes to Axis are recorded here.
 
 Add release notes here before preparing the next version.
 
+### Changed
+
+- **Conditional Access policies are created and edited in a step-through wizard**, like the Get Started wizards. It follows the Entra portal's layout: Basics, Users, Target resources, Network, Conditions, Grant, Session and Review. Any step can be opened from the step bar. **New policy** on the Policies list opens it blank. A new policy can start from a Microsoft template or pasted JSON. **Edit policy** in a policy's inspector opens the same wizard on that policy. Review shows the policy in plain English, any problems, the state (Report-only, On or Off) and the exact Graph request. **Create** sends a POST, and **Save changes** sends a PATCH. If the save fails, the wizard stays on Review and shows the error. Bulk editing, JSON import, templates and the drafts table are under **Import / bulk**, and a draft's **Edit** opens the wizard.
+- The wizard covers settings the old builder didn't have: guest and external user types with external tenants, workload identities, authentication contexts, a resource filter, insider risk, excluded device platforms, a device filter, authentication flows, terms of use, Conditional Access App Control, which sign-ins the sign-in frequency applies to, continuous access evaluation, resilience defaults and token protection.
+
+- When Graph rejects a write, the error now includes the details Graph gives under the generic message, such as which property of a Conditional Access policy it refused.
+- In the wizard, users, groups, directory roles and resources are picked from a dropdown with a search box and a checkbox per item. What's picked shows as a compact list under it.
+
+### Added
+
+- Conditional Access policies can be deleted from the list and the inspector.
+- **Tenant chat can reach Amazon Bedrock through an AWS profile or SSO sign-in.** Choose **Amazon Bedrock (AWS profile / SSO)** and name a profile from `~/.aws/config`. Axis gets that profile's keys from the AWS CLI v2 for each question, through the standard credential chain, and signs the Bedrock requests itself. Only the profile name and region are stored, and the region defaults to the profile's own. For an SSO profile, run `aws sso login` first. When the sign-in has expired, the panel shows the AWS CLI's error.
+- **Change sign-in** in the tenant chat panel switches to another sign-in method while the current one still works. A saved key or AWS profile is used ahead of the `ant auth login` sign-in until it is removed.
+- **New trusted location…** on the wizard's Network step creates an IP ranges named location. It is marked as trusted by default, and it is added to the policy's included or excluded locations.
+
 ## [0.1.13] - 2026-12-08
 
 Add release notes here before preparing the next version.

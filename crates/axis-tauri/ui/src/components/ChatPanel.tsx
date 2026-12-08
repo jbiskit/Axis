@@ -84,12 +84,14 @@ const urlTransform = (url: string) => (url.startsWith("axis://") ? url : default
 export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; onPopout?: () => void }) {
   // "none" = no saved key and no `ant auth login` sign-in; null while checking.
   const [source, setSource] = useState<ChatSource | "none" | null>(null);
-  const [provider, setProvider] = useState<"anthropic" | "bedrock">("anthropic");
+  // Shows the sign-in form while a method already works, to add or switch to another.
+  const [choosing, setChoosing] = useState(false);
+  const [provider, setProvider] = useState<"anthropic" | "bedrock" | "aws">("anthropic");
   const [region, setRegion] = useState("us-east-1");
   const [keyDraft, setKeyDraft] = useState("");
   // Short-term Bedrock keys are a pre-signed URL that names the region; Axis reads it from the key.
-  const shortTermKey = keyDraft.trim().startsWith("bedrock-api-key-");
-  const family = source === "bedrock" ? "bedrock" : "anthropic";
+  const shortTermKey = provider === "bedrock" && keyDraft.trim().startsWith("bedrock-api-key-");
+  const family = source === "bedrock" || source === "aws" ? "bedrock" : "anthropic";
   const [model, setModel] = useState(() => localStorage.getItem(modelKey("anthropic")) ?? DEFAULT_MODEL.anthropic);
   useEffect(() => {
     setModel(localStorage.getItem(modelKey(family)) ?? DEFAULT_MODEL[family]);
@@ -139,7 +141,8 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
     try {
       await chatKeySet(keyDraft, provider, region);
       setKeyDraft("");
-      setSource(provider === "bedrock" ? "bedrock" : "key");
+      setChoosing(false);
+      await checkSource(); // a saved key or profile can still be outranked by one saved earlier
     } catch (err) {
       setError(String(err));
     }
@@ -183,7 +186,7 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
       <header className="chat-panel-head">
         <strong>Tenant chat</strong>
         <span className="muted chat-panel-note">
-          Read-only{source === "ant" ? " · ant sign-in" : source === "key" ? " · Anthropic key" : source === "bedrock" ? " · Bedrock" : ""}
+          Read-only{source === "ant" ? " · ant sign-in" : source === "key" ? " · Anthropic key" : source === "bedrock" ? " · Bedrock" : source === "aws" ? " · Bedrock (AWS profile)" : ""}
         </span>
         <span className="chat-panel-actions">
           {messages.length ? (
@@ -191,9 +194,14 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
               New chat
             </button>
           ) : null}
-          {source === "key" || source === "bedrock" ? (
-            <button type="button" className="axis-btn axis-btn-ghost" title="Remove this key from the OS keychain" onClick={() => void removeKey(source)}>
-              Remove key
+          {source && source !== "none" && !choosing ? (
+            <button type="button" className="axis-btn axis-btn-ghost" title="Add or switch to another sign-in method" onClick={() => setChoosing(true)}>
+              Change sign-in
+            </button>
+          ) : null}
+          {source === "key" || source === "bedrock" || source === "aws" ? (
+            <button type="button" className="axis-btn axis-btn-ghost" title="Remove this from the OS keychain" onClick={() => void removeKey(source)}>
+              {source === "aws" ? "Remove profile" : "Remove key"}
             </button>
           ) : null}
           {onPopout ? (
@@ -213,7 +221,7 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
         </span>
       </header>
 
-      {source === "none" ? (
+      {source === "none" || choosing ? (
         <form
           className="chat-key-form"
           onSubmit={(event) => {
@@ -221,11 +229,48 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
             void saveKey();
           }}
         >
+          {choosing ? (
+            <>
+              <p className="muted">
+                Axis uses the first of these it has: an Anthropic API key, a Bedrock API key, an AWS profile, then the <code>ant auth login</code> sign-in. Saving one here takes over from the{" "}
+                <code>ant</code> sign-in; remove it again to go back.
+              </p>
+              <button type="button" className="axis-btn axis-btn-ghost" onClick={() => setChoosing(false)}>
+                Cancel
+              </button>
+            </>
+          ) : null}
           <label htmlFor="chat-provider">Claude through</label>
-          <select id="chat-provider" value={provider} onChange={(event) => setProvider(event.target.value as "anthropic" | "bedrock")}>
+          <select id="chat-provider" value={provider} onChange={(event) => {
+              const next = event.target.value as "anthropic" | "bedrock" | "aws";
+              setProvider(next);
+              setKeyDraft("");
+              setRegion(next === "aws" ? "" : "us-east-1"); // empty = the profile's own region
+            }}
+          >
             <option value="anthropic">Anthropic API</option>
-            <option value="bedrock">Amazon Bedrock</option>
+            <option value="bedrock">Amazon Bedrock (API key)</option>
+            <option value="aws">Amazon Bedrock (AWS profile / SSO)</option>
           </select>
+          {provider === "aws" ? (
+            <>
+              <label htmlFor="chat-profile">AWS profile</label>
+              <input id="chat-profile" value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} placeholder="default" autoComplete="off" />
+              <label htmlFor="chat-region">AWS region</label>
+              <input id="chat-region" value={region} onChange={(event) => setRegion(event.target.value)} placeholder="Empty = the profile's region" />
+              <p className="muted">
+                A profile from <code>~/.aws/config</code>. For each question Axis gets the profile's keys from the AWS CLI v2 (<code>aws configure export-credentials</code>) and stores only the
+                profile name and region. For SSO profiles, run <code>aws sso login --profile …</code> first, and again when the session expires. Questions and the tenant data the tools read are
+                sent to Amazon Bedrock.
+              </p>
+              <button type="submit" className="axis-btn axis-btn-primary" disabled={!keyDraft.trim()}>
+                Use profile
+              </button>
+              <button type="button" className="axis-btn axis-btn-ghost" title="Forget a saved AWS profile, such as one whose sign-in no longer works" onClick={() => void removeKey("aws")}>
+                Forget saved profile
+              </button>
+            </>
+          ) : null}
           {provider === "bedrock" && !shortTermKey ? (
             <>
               <label htmlFor="chat-region">AWS region</label>
@@ -233,14 +278,18 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
               <p className="muted">Long-term keys (ABSK…) work in any region, so pick the one to call. Short-term keys carry their own region.</p>
             </>
           ) : null}
-          <label htmlFor="chat-key">{provider === "bedrock" ? "Bedrock API key" : "Anthropic API key"}</label>
-          <p className="muted">
-            Stored in the OS keychain. Questions and the tenant data the tools read are sent to {provider === "bedrock" ? "Amazon Bedrock" : "Anthropic"}.
-          </p>
-          <input id="chat-key" type="password" autoComplete="off" value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} />
-          <button type="submit" className="axis-btn axis-btn-primary" disabled={!keyDraft.trim() || (provider === "bedrock" && !shortTermKey && !region.trim())}>
-            Save key
-          </button>
+          {provider !== "aws" ? (
+            <>
+              <label htmlFor="chat-key">{provider === "bedrock" ? "Bedrock API key" : "Anthropic API key"}</label>
+              <p className="muted">
+                Stored in the OS keychain. Questions and the tenant data the tools read are sent to {provider === "bedrock" ? "Amazon Bedrock" : "Anthropic"}.
+              </p>
+              <input id="chat-key" type="password" autoComplete="off" value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} />
+              <button type="submit" className="axis-btn axis-btn-primary" disabled={!keyDraft.trim() || (provider === "bedrock" && !shortTermKey && !region.trim())}>
+                Save key
+              </button>
+            </>
+          ) : null}
           <p className="muted">
             No key? Sign in to an Anthropic Console account instead: run <code>ant auth login</code> in a terminal, then check again.
           </p>
@@ -287,7 +336,7 @@ export function ChatPanel({ onCollapse, onPopout }: { onCollapse?: () => void; o
 
       {error ? <p className="chat-error" role="alert">{error}</p> : null}
 
-      {source === "key" || source === "bedrock" || source === "ant" ? (
+      {source === "key" || source === "bedrock" || source === "aws" || source === "ant" ? (
         <form
           className="chat-compose"
           onSubmit={(event) => {

@@ -611,6 +611,8 @@ export const REVIEW_KINDS = [
   "tenantSetting",
   "authStrength",
   "caTemplate",
+  "caAuthContext",
+  "termsOfUse",
   "intuneRole",
   "intuneConnector",
   "appConfig",
@@ -685,6 +687,11 @@ export async function updateConditionalAccessPolicy(id: string, policy: Record<s
 /** POST /beta/identity/conditionalAccess/policies; returns the created policy. */
 export async function createConditionalAccessPolicy(policy: Record<string, unknown>): Promise<Record<string, unknown>> {
   return invoke("create_conditional_access_policy_cmd", { policy });
+}
+
+/** POST /beta/identity/conditionalAccess/namedLocations (ipNamedLocation or countryNamedLocation); returns the created location. */
+export async function createNamedLocation(location: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return invoke("create_named_location_cmd", { location });
 }
 
 export async function fetchPolicySets(): Promise<InventoryResponse<PolicySetSummary>> {
@@ -2079,14 +2086,15 @@ export function isTauri(): boolean {
 // Tenant chat (Claude via Anthropic or Amazon Bedrock, read-only tools). Keys stay in the OS keychain and never come back.
 export type ChatMessage = { role: "user" | "assistant"; content: string | Array<Record<string, unknown>> };
 
-export type ChatSource = "key" | "bedrock" | "ant";
+export type ChatSource = "key" | "bedrock" | "aws" | "ant";
 
-/** "key" = Anthropic API key, "bedrock" = Bedrock API key, "ant" = Console sign-in from `ant auth login`; `problem` says why none works. */
+/** "key" = Anthropic API key, "bedrock" = Bedrock API key, "aws" = AWS CLI profile for Bedrock, "ant" = Console sign-in from `ant auth login`; `problem` says why none works. */
 export async function chatKeyStatus(): Promise<{ source: ChatSource | null; problem: string | null }> {
   return invoke("chat_key_status_cmd");
 }
 
-export async function chatKeySet(key: string, provider: "anthropic" | "bedrock" = "anthropic", region?: string): Promise<void> {
+/** With provider "aws", `key` is an AWS CLI profile name and `region` may be empty to use the profile's. */
+export async function chatKeySet(key: string, provider: "anthropic" | "bedrock" | "aws" = "anthropic", region?: string): Promise<void> {
   return invoke("chat_key_set_cmd", { key, provider, region: region ?? null });
 }
 
