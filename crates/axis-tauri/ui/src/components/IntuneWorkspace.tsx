@@ -162,6 +162,7 @@ import {
   IntuneConnectorsView,
   IntuneRolesView,
   NotificationTemplatesView,
+  PolicySetsView,
   TermsAndConditionsView,
 } from "./modules/IntuneAdminPages";
 import { UsersView } from "./modules/EntraDirectoryPages";
@@ -180,6 +181,7 @@ const ADMIN_PAGES: Record<string, typeof IntuneRolesView> = {
   "/intune/enrollment/android": AndroidEnrollmentProfilesView,
   "/intune/enrollment/ios": AppleEnrollmentProfilesView,
   "/intune/users": UsersView,
+  "/intune/policy-sets": PolicySetsView,
 };
 import { PacksKitsView } from "./PacksKitsView";
 import { PacksLibrary } from "./packs/PacksLibrary";

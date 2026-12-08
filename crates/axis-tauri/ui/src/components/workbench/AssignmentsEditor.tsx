@@ -626,7 +626,7 @@ export function AssignmentsEditor({
       {saveMessage ? <div className="axis-alert axis-alert-info">{saveMessage}</div> : null}
       {!supportsAllUsers ? (
         <div className="axis-alert axis-alert-info">
-          Device limit restrictions apply to <strong>groups</strong> only — not All users or All
+          {kind === "policySet" ? "Policy sets" : "Device limit restrictions"} apply to <strong>groups</strong> only — not All users or All
           devices.
           {hiddenUserAssignments || hiddenDeviceAssignments
             ? " Graph may still report a broad assignment on this object (often the tenant default); it is hidden here. Save to replace with group targets."

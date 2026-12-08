@@ -3,6 +3,7 @@ import { WriteActionButton } from "../../lib/readOnly";
 import { resolveReviewNames } from "../../lib/tauri";
 import { useNativeJsonImport } from "../workbench/NativeJsonImportDialog";
 import { AssignmentFilterCreateDialog } from "./AssignmentFilterCreateDialog";
+import { PolicySetCreateDialog } from "./PolicySetCreateDialog";
 import { asList, asRecord, humanize, isoDate, ReviewSections, ReviewWorkbench, type ReviewHelpers, type ReviewNames, type ReviewRow } from "./ReviewWorkbench";
 
 type Route = { pathname: string; search: URLSearchParams };
@@ -214,6 +215,62 @@ export const AssignmentFiltersView = page({
             { label: "Management type", value: humanize(row.assignmentFilterManagementType) },
             { label: "Description", value: text(row.description) },
             { label: "Rule", value: text(row.rule) },
+          ],
+        },
+      ]}
+    />
+  ),
+});
+
+// Policy sets
+
+function PolicySetPageActions({ helpers }: { helpers: ReviewHelpers }) {
+  const [creating, setCreating] = useState(false);
+  const importJson = useNativeJsonImport({
+    title: "Policy set",
+    description: "Import an exported policy set (Axis pack JSON or Graph JSON). Items are matched to this tenant's apps, policies and profiles by name.",
+    acceptKinds: ["policySet"],
+    onImported: (created) => {
+      helpers.reload();
+      helpers.select(created.id);
+    },
+  });
+  return (
+    <>
+      <WriteActionButton type="button" className="axis-btn" onClick={() => importJson.openDialog()}>
+        Import JSON
+      </WriteActionButton>
+      <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setCreating(true)}>
+        New
+      </WriteActionButton>
+      {creating ? <PolicySetCreateDialog helpers={helpers} onClose={() => setCreating(false)} /> : null}
+      {importJson.dialog}
+    </>
+  );
+}
+
+export const PolicySetsView = page({
+  kind: "policySet",
+  headerActions: (helpers) => <PolicySetPageActions helpers={helpers} />,
+  inspectorNote: "",
+  eyebrow: "Manage",
+  title: "Policy sets",
+  description: "Apps, policies and profiles bundled so they're assigned to groups together.",
+  columns: [
+    { key: "status", label: "Status", filter: true, value: (row) => humanize(row.status) },
+    { key: "description", secondary: true, label: "Description", value: (row) => text(row.description) },
+    { key: "modified", label: "Modified", value: (row) => isoDate(row.lastModifiedDateTime) },
+  ],
+  summary: (row) => (
+    <ReviewSections
+      sections={[
+        {
+          title: "Policy set",
+          fields: [
+            { label: "Status", value: humanize(row.status) },
+            { label: "Description", value: text(row.description) },
+            { label: "Scope tags", value: asList(row.roleScopeTags) },
+            { label: "Created", value: isoDate(row.createdDateTime) },
           ],
         },
       ]}

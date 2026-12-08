@@ -40,6 +40,8 @@ import {
 } from "../ui/ContextMenu";
 import { AssignmentsEditor } from "./AssignmentsEditor";
 import { CloseButton } from "../ui/CloseButton";
+import { BooleanToggle } from "./BooleanToggle";
+import { PolicyCompareDialog } from "./BaselineMergeDialog";
 
 export type ObjectListTarget = {
   id: string;
@@ -886,8 +888,231 @@ export function BulkListActions({
     <>
       <BulkExportAction targets={targets} />
       <BulkScopeTagsAction targets={targets} />
+      {/* An empty delete clears the selection and reloads the list, which is what a rename needs. */}
+      <BulkRenameAction targets={targets} onRenamed={() => onDeleted?.([])} />
+      <BulkCompareAction targets={targets} onMerged={() => onDeleted?.([])} />
       {onDeleted ? <BulkDeleteAction targets={targets} onDeleted={onDeleted} /> : null}
     </>
+  );
+}
+
+/** Compare and merge two or more selected Settings Catalog policies. */
+export function BulkCompareAction({ targets, onMerged }: { targets: ObjectListTarget[]; onMerged?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const policies = targets.filter((target) => target.kind === "configurationPolicy");
+  if (policies.length < 2) return null;
+  return (
+    <>
+      <button type="button" className="axis-btn" title="Compare the selected policies side by side and merge them" onClick={() => setOpen(true)}>
+        Compare ({policies.length})
+      </button>
+      {open ? (
+        <PolicyCompareDialog
+          policies={policies.map((target) => ({ id: target.id, name: target.title }))}
+          onClose={() => setOpen(false)}
+          onDone={() => {
+            setOpen(false);
+            onMerged?.();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** Kinds whose name the generic metadata PATCH can change (`can_update_object_metadata`). */
+function canRenameKind(kind: string): boolean {
+  return canEditGraphMetadata(kind) || kind === "policySet" || kind === "assignmentFilter";
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function renameWith(name: string, find: string, replace: string, matchCase: boolean): string {
+  if (!find) return name;
+  return name.replace(new RegExp(escapeRegExp(find), matchCase ? "g" : "gi"), () => replace);
+}
+
+/** Splits a name into plain text and the parts `find` matches, for the rename preview. */
+function renameParts(name: string, find: string, matchCase: boolean): Array<{ text: string; match: boolean }> {
+  if (!find) return [{ text: name, match: false }];
+  const pattern = new RegExp(escapeRegExp(find), matchCase ? "g" : "gi");
+  const parts: Array<{ text: string; match: boolean }> = [];
+  let last = 0;
+  for (const found of name.matchAll(pattern)) {
+    const at = found.index ?? 0;
+    if (at > last) parts.push({ text: name.slice(last, at), match: false });
+    parts.push({ text: found[0], match: true });
+    last = at + found[0].length;
+  }
+  if (last < name.length) parts.push({ text: name.slice(last), match: false });
+  return parts;
+}
+
+export function BulkRenameAction({ targets, onRenamed }: { targets: ObjectListTarget[]; onRenamed?: () => void }) {
+  const readOnly = useReadOnly();
+  const [open, setOpen] = useState(false);
+  const renamable = targets.filter((target) => canRenameKind(target.kind));
+  if (readOnly || renamable.length === 0) return null;
+  return (
+    <>
+      <button type="button" className="axis-btn" title="Find and replace text in the selected names" onClick={() => setOpen(true)}>
+        {renamable.length === 1 ? "Rename" : `Rename (${renamable.length})`}
+      </button>
+      {open ? <BulkRenameDialog targets={renamable} onClose={() => setOpen(false)} onRenamed={onRenamed} /> : null}
+    </>
+  );
+}
+
+function BulkRenameDialog({
+  targets,
+  onClose,
+  onRenamed,
+}: {
+  targets: ObjectListTarget[];
+  onClose: () => void;
+  onRenamed?: () => void;
+}) {
+  const [find, setFind] = useState("");
+  const [replace, setReplace] = useState("");
+  const [matchCase, setMatchCase] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const preview = targets.map((target) => ({ target, next: renameWith(target.title, find, replace, matchCase).trim() }));
+  const changes = preview.filter(({ target, next }) => next && next !== target.title);
+  const blank = preview.filter(({ target, next }) => !next && find && target.title).length;
+
+  async function save() {
+    setSaving(true);
+    setProgress(0);
+    setError(null);
+    const failures: string[] = [];
+    let renamed = 0;
+    for (const { target, next } of changes) {
+      try {
+        const response = await updateObjectMetadata({ kind: target.kind, id: target.id, name: next });
+        if (response.error) failures.push(`${target.title}: ${response.error}`);
+        else {
+          renamed++;
+          requestObjectRefresh(target.id);
+        }
+      } catch (err) {
+        failures.push(`${target.title}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      setProgress((value) => value + 1);
+    }
+    setSaving(false);
+    if (renamed > 0) onRenamed?.();
+    if (failures.length > 0) {
+      setError(`${renamed} renamed; ${failures.length} failed. ${failures.slice(0, 3).join(" ")}`);
+      return;
+    }
+    onClose();
+  }
+
+  return (
+    <div
+      className="axis-modal-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) onClose();
+      }}
+    >
+      <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
+        <div className="assignment-dialog-head">
+          <div>
+            <p className="axis-kicker">Find and replace in names</p>
+            <h2>{targets.length === 1 ? targets[0].title : `${targets.length} selected objects`}</h2>
+          </div>
+          <CloseButton onClick={onClose} disabled={saving} />
+        </div>
+        {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+        <div className="object-action-fields">
+          <label className="device-field">
+            Find
+            <input className="axis-input" value={find} autoFocus disabled={saving} onChange={(event) => setFind(event.target.value)} />
+          </label>
+          <label className="device-field">
+            Replace with
+            <input className="axis-input" value={replace} disabled={saving} placeholder="Leave empty to remove the text" onChange={(event) => setReplace(event.target.value)} />
+          </label>
+          <label className="wufb-toggle-row">
+            <BooleanToggle checked={matchCase} disabled={saving} ariaLabel="Match case" onChange={setMatchCase} />
+            <span>Match case</span>
+          </label>
+          {find ? (
+            <div style={{ maxHeight: "20rem", overflow: "auto" }}>
+              <table className="axis-table rename-diff" style={{ fontSize: "0.8rem" }}>
+                <thead>
+                  <tr>
+                    <th>Current name</th>
+                    <th>New name</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.map(({ target, next }) => {
+                    const parts = renameParts(target.title, find, matchCase);
+                    const changed = Boolean(next) && next !== target.title;
+                    return (
+                      <tr key={target.id} className={changed ? undefined : "muted"}>
+                        <td>
+                          {parts.map((part, index) =>
+                            part.match ? (
+                              <del key={index} className="rename-diff-removed">
+                                {part.text}
+                              </del>
+                            ) : (
+                              <span key={index}>{part.text}</span>
+                            ),
+                          )}
+                        </td>
+                        <td>
+                          {!next ? (
+                            <em>No name would be left; skipped</em>
+                          ) : !changed ? (
+                            <em>No match</em>
+                          ) : (
+                            parts.map((part, index) =>
+                              part.match ? (
+                                replace ? (
+                                  <ins key={index} className="rename-diff-added">
+                                    {replace}
+                                  </ins>
+                                ) : null
+                              ) : (
+                                <span key={index}>{part.text}</span>
+                              ),
+                            )
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+        <div className="object-action-footer">
+          <p className="muted">
+            {saving
+              ? `Renaming ${progress} of ${changes.length}…`
+              : !find
+                ? "Type the text to find in the selected names."
+                : `${changes.length} of ${targets.length} will be renamed.${blank ? ` ${blank} skipped: no name would be left.` : ""}`}
+          </p>
+          <div className="device-actions">
+            <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="axis-btn axis-btn-primary" disabled={saving || changes.length === 0} onClick={() => void save()}>
+              {saving ? "Renaming…" : `Rename ${changes.length}`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

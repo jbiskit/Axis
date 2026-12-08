@@ -8,7 +8,7 @@ import type { InventoryResponse } from "../../types/inventory";
 import { PageHeader } from "../ui/PageChrome";
 import { InspectorWithDocumentTabs } from "../workbench/DocumentTabs";
 import { GraphObjectInspector } from "../workbench/GraphObjectInspector";
-import { BulkDeleteAction, listTargetProps, ObjectListMenuHost } from "../workbench/ObjectListMenu";
+import { BulkDeleteAction, BulkRenameAction, listTargetProps, ObjectListMenuHost } from "../workbench/ObjectListMenu";
 import { BulkAssignBar, SelectCheckbox, useCheckedIds } from "../workbench/PolicyBulkAssign";
 import { ListSearchToolbar, SortableTh, useColumnSort, WorkspaceSplit } from "../workbench/shared";
 
@@ -369,6 +369,7 @@ export function ReviewWorkbench({
             Export JSON
           </button>
           {bulkActions?.(checked, helpers)}
+          <BulkRenameAction targets={checked.map(targetOf)} />
           {deletable ? (
             <BulkDeleteAction
               targets={checked.filter(canDeleteRow).map(targetOf)}

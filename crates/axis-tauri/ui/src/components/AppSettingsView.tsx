@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getPreferences, setPreferences, type Preferences } from "../lib/tauri";
 import { navigate } from "../lib/route";
 import { saveDebugTools, useDebugTools } from "../lib/debugTools";
+import { saveTenantChat, useTenantChat } from "../lib/tenantChat";
 import type { Density, Theme } from "../lib/theme";
 import { PageHeader, Panel, PanelHead } from "./ui/PageChrome";
 import { BooleanToggle } from "./workbench/BooleanToggle";
@@ -63,6 +64,7 @@ export function AppSettingsView({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const debugTools = useDebugTools();
+  const tenantChat = useTenantChat();
 
   useEffect(() => {
     void getPreferences()
@@ -153,6 +155,18 @@ export function AppSettingsView({
             disabled={!preferences || saving}
             onChange={(value) => void update({ undoStateTracking: value })}
             hint="Reads each object just before and just after Axis changes it. Undo uses those reads to put the object back, and to stop when someone changed it since. This adds two Graph reads per write, so large bulk changes are slower and more likely to be throttled. When off, writes are still recorded but cannot be undone, including writes made while it was off."
+          />
+        </div>
+      </Panel>
+
+      <Panel padded>
+        <PanelHead title="Tenant chat" />
+        <div className="stack" style={{ marginTop: "0.75rem" }}>
+          <SettingRow
+            label="Tenant chat"
+            checked={tenantChat}
+            onChange={saveTenantChat}
+            hint="Adds a chat button to the title bar. Claude answers questions about the signed-in tenant with read-only lookups, using your Anthropic or Amazon Bedrock key or an ant auth login sign-in. Your questions and the tenant data those lookups read are sent to that provider."
           />
         </div>
       </Panel>

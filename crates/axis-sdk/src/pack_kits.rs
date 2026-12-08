@@ -33,6 +33,7 @@ const PACK_PLATFORMS: &[&str] = &["windows", "macos", "android"];
 const DEFENDER_DIR: &str = "defender-for-office";
 const PURVIEW_DIR: &str = "purview";
 const FILTERS_DIR: &str = "assignment-filters";
+const POLICY_SETS_DIR: &str = "policy-sets";
 
 #[derive(Debug, Error)]
 pub enum PackKitsError {
@@ -226,6 +227,9 @@ fn category_for_rel(rel: &str) -> Option<(String, String, String)> {
     if platform == FILTERS_DIR {
         return Some((platform, FILTERS_DIR.to_string(), "Assignment filters".to_string()));
     }
+    if platform == POLICY_SETS_DIR {
+        return Some((platform, POLICY_SETS_DIR.to_string(), "Intune policy sets".to_string()));
+    }
     if platform == DEFENDER_DIR || platform == PURVIEW_DIR {
         let kinds = if platform == DEFENDER_DIR {
             crate::exchange_write::PACK_KINDS
@@ -415,6 +419,7 @@ fn list_artifacts(
     collect_files(root, DEFENDER_DIR, &mut files)?;
     collect_files(root, PURVIEW_DIR, &mut files)?;
     collect_files(root, FILTERS_DIR, &mut files)?;
+    collect_files(root, POLICY_SETS_DIR, &mut files)?;
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     for (rel, path) in files {
@@ -1120,6 +1125,7 @@ async fn open_github_pack_workspace(
     collect_github_files(&client, &owner, &repo, DEFENDER_DIR, &git_ref, token_ref, &mut files).await?;
     collect_github_files(&client, &owner, &repo, PURVIEW_DIR, &git_ref, token_ref, &mut files).await?;
     collect_github_files(&client, &owner, &repo, FILTERS_DIR, &git_ref, token_ref, &mut files).await?;
+    collect_github_files(&client, &owner, &repo, POLICY_SETS_DIR, &git_ref, token_ref, &mut files).await?;
 
     let mut artifacts = Vec::new();
     let mut seen = BTreeSet::new();

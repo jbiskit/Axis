@@ -123,6 +123,7 @@ pub async fn fetch_review_objects(
         "intuneRole" => intune_roles(access_token).await?,
         "intuneConnector" => intune_connectors(access_token).await,
         "appConfig" => app_configurations(access_token).await?,
+        "policySet" => crate::policy_sets::fetch_policy_sets(access_token).await?,
         "notificationTemplate" => GraphClient::new()
             .fetch_all_pages(access_token, "/deviceManagement/notificationMessageTemplates?$expand=localizedNotificationMessages", "beta", INVENTORY_LIST_MAX + 1)
             .await?,

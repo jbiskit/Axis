@@ -481,6 +481,34 @@ where
         Err(error) => warnings.push(format!("Assignment filters: {error}")),
     }
 
+    // Policy sets name objects on every platform; restore puts them back after those objects.
+    match crate::policy_sets::fetch_policy_sets(access_token).await {
+        Ok(sets) => {
+            for row in sets {
+                let id = row["id"].as_str().unwrap_or_default();
+                let name = row["displayName"].as_str().unwrap_or("Policy set").to_string();
+                let set = match crate::policy_sets::fetch_policy_set(access_token, id).await {
+                    Ok(set) => set,
+                    Err(error) => {
+                        warnings.push(format!("Policy set {name}: {error}"));
+                        continue;
+                    }
+                };
+                let rel = writer.unique_rel("policy-sets", &name, "json");
+                let mut document = json!({
+                    "axisExport": envelope("policySet", id, &exported_at),
+                    "object": crate::policy_sets::pack_object(&set),
+                });
+                if let Some(assignments) = set.get("assignments") {
+                    document["assignments"] = assignments.clone();
+                }
+                writer.write_json(&rel, &document)?;
+                writer.add_include(&rel, false);
+            }
+        }
+        Err(error) => warnings.push(format!("Policy sets: {error}")),
+    }
+
     let services = [
         (admin.exchange.as_ref(), crate::exchange_write::PACK_KINDS, "defender-for-office", "Defender for Office"),
         (admin.compliance.as_ref(), crate::exchange_write::PURVIEW_PACK_KINDS, "purview", "Purview"),

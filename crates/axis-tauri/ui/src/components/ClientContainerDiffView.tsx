@@ -82,7 +82,8 @@ function isRestorableKind(kind: string): boolean {
     value === "endpointsecurityintent" ||
     value.startsWith("mdo:") ||
     value.startsWith("purview:") ||
-    value === "assignmentfilter"
+    value === "assignmentfilter" ||
+    value === "policyset"
   );
 }
 

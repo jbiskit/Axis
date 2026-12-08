@@ -70,11 +70,13 @@ import { isWinGetApp } from "../../lib/storeApp";
 import { AutopilotOverviewSections } from "./AutopilotOverviewSections";
 import { CloseButton } from "../ui/CloseButton";
 import { AssignmentFilterEditor } from "./AssignmentFilterEditor";
+import { PolicySetEditor } from "./PolicySetEditor";
 
 type InspectorTab = "overview" | "status" | "assignments" | "devices" | "payload";
 
 /** Entra / Purview review objects carry their targeting inside the object, not as Graph assignments. */
-const isReviewKind = (kind: string) => (REVIEW_KINDS as readonly string[]).includes(kind);
+// Policy sets are listed like reviews but have assignments and items like other Intune objects.
+const isReviewKind = (kind: string) => kind !== "policySet" && (REVIEW_KINDS as readonly string[]).includes(kind);
 
 function text(value: unknown): string | null {
   if (value == null) return null;
@@ -521,6 +523,7 @@ export function GraphObjectInspector({
     (detail != null &&
       kind !== "configurationPolicy" &&
       kind !== "compliancePolicy" &&
+      kind !== "policySet" &&
       !scriptInfo &&
       !hasScript(detail) &&
       settings.length === 0 &&
@@ -594,7 +597,7 @@ export function GraphObjectInspector({
   ];
   const supportsRemediationSchedule = kind === "script:remediation";
   const canEditScripts = Boolean(scriptInfo);
-  const canAssign = kind !== "autopilotDevice" && kind !== "policySet" && !isReviewKind(kind);
+  const canAssign = kind !== "autopilotDevice" && !isReviewKind(kind);
   const exportJson = detail ? pretty(exportPayload(detail)) : "";
   const savedMeta = scriptMetaFromDetail(detail);
   const dirty =
@@ -1116,7 +1119,9 @@ export function GraphObjectInspector({
               {kind === "assignmentFilter" ? (
                 <AssignmentFilterEditor id={detail.id} object={asRecord(detail.object)} />
               ) : null}
-              {kind === "compliancePolicy" ? (
+              {kind === "policySet" ? (
+                <PolicySetEditor id={detail.id} object={asRecord(detail.object)} items={policySetItems} />
+              ) : kind === "compliancePolicy" ? (
                 <ComplianceSettingsView
                   policyId={detail.id}
                   object={detail.object}

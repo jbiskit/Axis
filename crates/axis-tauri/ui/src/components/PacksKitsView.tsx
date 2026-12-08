@@ -35,6 +35,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   "defender-for-office": "Defender for Office",
   purview: "Purview",
   "assignment-filters": "Assignment filters",
+  "policy-sets": "Intune policy sets",
 };
 
 const CREATE_PLATFORM_OPTIONS = ["windows", "macos", "android"] as const;

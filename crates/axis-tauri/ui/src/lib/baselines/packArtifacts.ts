@@ -39,6 +39,7 @@ function platformLabel(platform: string | undefined): string | undefined {
     case "android":
       return "Android";
     case "assignment-filters":
+    case "policy-sets":
       return undefined;
     default:
       return platform;
@@ -49,6 +50,8 @@ function contentLabel(content: string): string {
   switch (content) {
     case "assignment-filters":
       return "Assignment filters";
+    case "policy-sets":
+      return "Intune policy sets";
     case "script-platform":
       return "Scripts · Platform";
     case "script-remediation":

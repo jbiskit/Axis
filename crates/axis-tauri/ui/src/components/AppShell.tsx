@@ -13,6 +13,7 @@ import { GlobalSearch } from "./GlobalSearch";
 import type { SearchSource } from "../lib/globalSearch";
 import { TaskTracker } from "./TaskTracker";
 import { ChatPanel } from "./ChatPanel";
+import { useTenantChat } from "../lib/tenantChat";
 import { popOutObject } from "../lib/popout";
 import { openExternalUrl } from "../lib/tauri";
 
@@ -495,6 +496,7 @@ export function AppShell({
 
   // "closed" never mounted; "collapsed" keeps the conversation while hidden.
   const [chat, setChat] = useState<"closed" | "open" | "collapsed">("closed");
+  const tenantChat = useTenantChat();
 
   const [openMenu, setOpenMenu] = useState<"client" | "account" | null>(null);
   const clientMenuRef = useRef<HTMLDivElement | null>(null);
@@ -674,6 +676,7 @@ export function AppShell({
           </span>
           <ThrottleIndicator />
           <TaskTracker />
+          {tenantChat ? (
           <button
             type="button"
             className={`axis-btn axis-btn-ghost axis-btn-icon${chat === "open" ? " is-on" : ""}`}
@@ -686,6 +689,7 @@ export function AppShell({
               <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
             </svg>
           </button>
+          ) : null}
           <div className="shell-view-toggles" role="group" aria-label="View">
             <button
               type="button"
@@ -912,7 +916,7 @@ export function AppShell({
           )}
         </main>
       </div>
-        {chat === "closed" ? null : (
+        {chat === "closed" || !tenantChat ? null : (
           <aside className="shell-chat" hidden={chat === "collapsed"}>
             <ChatPanel
               onCollapse={() => setChat("collapsed")}

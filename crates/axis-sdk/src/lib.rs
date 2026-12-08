@@ -39,6 +39,7 @@ mod pack_export;
 mod pack_kits;
 mod pack_restore;
 mod policy_health;
+mod policy_sets;
 mod purview;
 mod readiness;
 mod remote_help;
@@ -198,6 +199,7 @@ pub use exchange_write::{
 };
 pub use purview::{fetch_sensitive_types, purview_catalog, PURVIEW_CATALOG_JSON};
 pub use assignment_filters::{save_assignment_filter, AssignmentFilterInput};
+pub use policy_sets::{policy_set_candidates, save_policy_set, PolicySetCandidates, PolicySetInput};
 pub use object_metadata::{
     can_delete_graph_object, can_update_object_metadata, delete_graph_object,
     fetch_windows_autopilot_settings, mobile_app_delete_links, mobile_app_relationships,

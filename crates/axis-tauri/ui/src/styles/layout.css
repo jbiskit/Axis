@@ -2587,8 +2587,18 @@
   color: var(--axis-muted);
 }
 
-.row-link.selected {
+/* The object open in the inspector: tinted, bold, with an accent bar. Review pages use is-selected. */
+.row-link.selected,
+.row-link.is-selected,
+.row-link.selected:hover,
+.row-link.is-selected:hover {
   background: var(--axis-accent-soft);
+  font-weight: 600;
+}
+
+.row-link.selected > td:first-child,
+.row-link.is-selected > td:first-child {
+  box-shadow: inset 3px 0 0 var(--axis-accent);
 }
 
 .login-screen {
@@ -9166,4 +9176,24 @@ button.packs-kits-mode-option:disabled {
 }
 .chat-markdown a {
   color: var(--axis-ink);
+}
+
+/* Bulk rename preview: found text struck in red, its replacement in green. */
+.rename-diff td {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rename-diff-removed {
+  background: color-mix(in srgb, var(--axis-danger) 22%, transparent);
+  color: var(--axis-danger);
+  text-decoration: line-through;
+  border-radius: 3px;
+}
+
+.rename-diff-added {
+  background: color-mix(in srgb, var(--axis-success, #2e9d5b) 22%, transparent);
+  color: var(--axis-success, #2e9d5b);
+  text-decoration: none;
+  border-radius: 3px;
 }

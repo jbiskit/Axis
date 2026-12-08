@@ -3282,6 +3282,24 @@ pub async fn save_assignment_filter_cmd(
     axis_sdk::save_assignment_filter(&token, input).await.map_err(|error| error.to_string())
 }
 
+/// Creates a policy set, or saves an existing one's name, description and items. Returns its id.
+#[tauri::command]
+pub async fn save_policy_set_cmd(
+    state: State<'_, AppState>,
+    input: axis_sdk::PolicySetInput,
+) -> Result<String, String> {
+    ensure_write_allowed(&state).await?;
+    let token = session_token(&state).await?.ok_or_else(|| "Sign in to save policy sets.".to_string())?;
+    axis_sdk::save_policy_set(&token, input).await.map_err(|error| error.to_string())
+}
+
+/// Apps, policies and profiles in this tenant a policy set can hold.
+#[tauri::command]
+pub async fn policy_set_candidates_cmd(state: State<'_, AppState>) -> Result<axis_sdk::PolicySetCandidates, String> {
+    let token = session_token(&state).await?.ok_or_else(|| "Sign in to list policy set items.".to_string())?;
+    Ok(axis_sdk::policy_set_candidates(&token).await)
+}
+
 #[tauri::command]
 pub async fn update_remote_help_settings_cmd(
     state: State<'_, AppState>,

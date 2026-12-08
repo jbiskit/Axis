@@ -401,6 +401,15 @@ pub fn assignment_capabilities_for(
             supports_all_devices: true,
             supports_all_users: true,
         },
+        // Learn: policy sets take included and excluded groups; no filters on the set itself.
+        "policySet" => AssignmentCapabilities {
+            writable: true,
+            supports_intent: false,
+            supports_filters: false,
+            supports_schedule: false,
+            supports_all_devices: false,
+            supports_all_users: false,
+        },
         "script:remediation" => AssignmentCapabilities {
             writable: true,
             supports_intent: false,
@@ -1067,7 +1076,13 @@ pub async fn assign_object_assignments(
         .iter()
         .map(|draft| build_assignment_body(draft, &spec))
         .collect::<Result<_, _>>()?;
-    let body = json!({ spec.collection_name: assignments });
+    let mut body = json!({ spec.collection_name: assignments });
+    if kind == "policySet" {
+        // The set's `update` action takes items and assignments together; no item changes here.
+        body["addedPolicySetItems"] = json!([]);
+        body["updatedPolicySetItems"] = json!([]);
+        body["deletedPolicySetItems"] = json!([]);
+    }
     GraphClient::new()
         .post_no_content(access_token, &spec.path, "beta", &body)
         .await
@@ -1189,6 +1204,16 @@ fn assign_spec(
 ) -> Result<AssignSpec, GraphError> {
     let enc = urlencoding::encode(id).into_owned();
     Ok(match kind {
+        // Graph beta: POST policySets/{id}/update replaces the set's assignments.
+        "policySet" => AssignSpec {
+            path: format!("/deviceAppManagement/policySets/{enc}/update"),
+            collection_name: "assignments",
+            assignment_odata: "#microsoft.graph.policySetAssignment",
+            include_intent: false,
+            include_filters: false,
+            remediation: false,
+            app_settings_kind: None,
+        },
         "configurationPolicy" => AssignSpec {
             path: format!("/deviceManagement/configurationPolicies/{enc}/assign"),
             collection_name: "assignments",

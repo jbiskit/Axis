@@ -407,6 +407,7 @@ fn is_restorable_kind(kind: &str) -> bool {
         || kind.starts_with("mdo:")
         || kind.starts_with("purview:")
         || kind == "assignmentFilter"
+        || kind == "policySet"
 }
 
 pub fn list_restore_candidates(pack_root: &Path) -> Result<Vec<RestoreCandidate>, PackRestoreError> {
@@ -1128,6 +1129,8 @@ struct LiveIndex {
     exchange: Option<Arc<ExchangeLive>>,
     /// Live assignment filters, read only when the run has filters.
     filters: Vec<Value>,
+    /// Live policy sets, read only when the run has policy sets.
+    policy_sets: Vec<Value>,
 }
 
 /// Exchange Online and Security & Compliance rows for the Defender for Office and Purview kinds a
@@ -1156,6 +1159,8 @@ fn dependency_order(targets: &mut [RestorePayload]) {
     targets.sort_by_key(|payload| match payload {
         // Assignments name filters by id, so filters exist before anything that uses them.
         payload if is_filter(payload) => 0,
+        // A set names apps, policies and profiles; they exist before it.
+        RestorePayload::Named { graph_kind, .. } if graph_kind == "policySet" => 5,
         RestorePayload::Defender { kind, object, .. } => match kind.as_str() {
             "mdo:quarantine" | "purview:adaptiveScope" => 0,
             "purview:label" if object["ParentName"].is_string() => 2,
@@ -1249,6 +1254,11 @@ async fn load_live_index(
         exchange: load_exchange_live(admin, payloads).await,
         filters: if payloads.iter().any(is_filter) {
             crate::assignment_filters::fetch_filters(access_token).await?
+        } else {
+            Vec::new()
+        },
+        policy_sets: if payloads.iter().any(|p| matches!(p, RestorePayload::Named { graph_kind, .. } if graph_kind == "policySet")) {
+            crate::policy_sets::fetch_policy_sets(access_token).await?
         } else {
             Vec::new()
         },
@@ -1549,6 +1559,10 @@ async fn compare_payload_to_live(
             let live: Value = GraphClient::new().fetch(access_token, &path, "beta").await?;
             Ok(crate::assignment_filters::filters_equivalent(object, &live))
         }
+        RestorePayload::Named { graph_kind, object, .. } if graph_kind == "policySet" => {
+            let live = crate::policy_sets::fetch_policy_set(access_token, live_id).await?;
+            Ok(crate::policy_sets::sets_equivalent(object, &live))
+        }
         RestorePayload::Named {
             graph_kind, object, ..
         } => {
@@ -1716,11 +1730,12 @@ fn resolve_named_match(
                 .first()
                 .map(|item| (item.id.clone(), item.name.clone()))
         }
-        "assignmentFilter" => {
+        "assignmentFilter" | "policySet" => {
+            let rows = if graph_kind == "policySet" { &live.policy_sets } else { &live.filters };
             let field = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_string();
-            let by_id = source_id.and_then(|id| live.filters.iter().find(|row| row["id"].as_str() == Some(id)));
+            let by_id = source_id.and_then(|id| rows.iter().find(|row| row["id"].as_str() == Some(id)));
             by_id
-                .or_else(|| live.filters.iter().find(|row| field(row, "displayName").trim().eq_ignore_ascii_case(display_name.trim())))
+                .or_else(|| rows.iter().find(|row| field(row, "displayName").trim().eq_ignore_ascii_case(display_name.trim())))
                 .map(|row| (field(row, "id"), field(row, "displayName")))
         }
         _ => None,
@@ -1738,6 +1753,7 @@ fn named_collection_path(graph_kind: &str) -> Result<&'static str, PackRestoreEr
         "windowsUpdate:quality" => "/deviceManagement/windowsQualityUpdateProfiles",
         "windowsUpdate:drivers" => "/deviceManagement/windowsDriverUpdateProfiles",
         "assignmentFilter" => crate::assignment_filters::FILTERS_PATH,
+        "policySet" => crate::policy_sets::POLICY_SETS_PATH,
         other => {
             return Err(PackRestoreError::Message(format!(
                 "Restore does not create {other} objects yet."
@@ -1854,6 +1870,17 @@ async fn apply_add(
                 .as_str()
                 .map(str::to_string)
                 .ok_or_else(|| PackRestoreError::Message("Graph created the filter but returned no id.".into()))
+        }
+        RestorePayload::Named { graph_kind, display_name, description, object, .. } if graph_kind == "policySet" => {
+            let items = crate::policy_sets::remap_items(access_token, object).await.map_err(PackRestoreError::Message)?;
+            let input = crate::policy_sets::PolicySetInput {
+                id: None,
+                display_name: display_name.clone(),
+                description: description.clone().unwrap_or_default(),
+                role_scope_tags: Vec::new(),
+                items,
+            };
+            Ok(crate::policy_sets::save_policy_set(access_token, input).await?)
         }
         RestorePayload::Named {
             graph_kind,
@@ -2012,6 +2039,18 @@ async fn apply_update(
             let live: Value = client.fetch(access_token, &path, "beta").await?;
             let body = crate::assignment_filters::filter_update_body(object, &live).map_err(PackRestoreError::Message)?;
             client.patch_no_content(access_token, &path, "beta", &body).await?;
+            Ok(())
+        }
+        RestorePayload::Named { graph_kind, display_name, description, object, .. } if graph_kind == "policySet" => {
+            let items = crate::policy_sets::remap_items(access_token, object).await.map_err(PackRestoreError::Message)?;
+            let input = crate::policy_sets::PolicySetInput {
+                id: Some(live_id.to_string()),
+                display_name: display_name.clone(),
+                description: description.clone().unwrap_or_default(),
+                role_scope_tags: Vec::new(),
+                items,
+            };
+            crate::policy_sets::save_policy_set(access_token, input).await?;
             Ok(())
         }
         RestorePayload::Named {
@@ -2230,6 +2269,7 @@ fn named_graph_kind_for_axis(axis_kind: &str) -> Option<&'static str> {
         "windowsUpdate:quality" => Some("windowsUpdate:quality"),
         "windowsUpdate:drivers" => Some("windowsUpdate:drivers"),
         "assignmentFilter" => Some("assignmentFilter"),
+        "policySet" => Some("policySet"),
         _ => None,
     }
 }
@@ -2260,6 +2300,9 @@ fn named_kinds_from_odata_type(odata: &str) -> Option<(&'static str, &'static st
     }
     if lower.ends_with("assignmentfilter") {
         return Some(("assignmentFilter", "assignmentFilter"));
+    }
+    if lower.ends_with(".policyset") {
+        return Some(("policySet", "policySet"));
     }
     if lower.contains("deviceenrollment") && lower.contains("configuration") {
         return Some(("enrollmentConfiguration", "enrollmentConfiguration"));
@@ -2423,11 +2466,13 @@ fn named_payload_from_graph_export(
     path: &Path,
     rel: &str,
 ) -> Option<RestorePayload> {
-    // Graph list rows for filters carry no @odata.type.
+    // Graph rows for filters and policy sets carry no @odata.type; `roleScopeTags` (not
+    // `roleScopeTagIds`) is only on policy sets.
     let odata = value.get("@odata.type").and_then(Value::as_str).or_else(|| {
         value
             .get("assignmentFilterManagementType")
             .map(|_| "#microsoft.graph.deviceAndAppManagementAssignmentFilter")
+            .or_else(|| value.get("roleScopeTags").map(|_| "#microsoft.graph.policySet"))
     })?;
     let (graph_kind, axis_kind) = named_kinds_from_odata_type(odata)?;
     let mut object = value.clone();
@@ -2440,6 +2485,12 @@ fn named_payload_from_graph_export(
         map.remove("detectionScriptText");
         map.remove("remediationScriptText");
         map.remove("assignments");
+    }
+    // Policy set: the inspector export keeps items under extras.
+    if graph_kind == "policySet" && object.get("items").is_none() {
+        if let (Some(items), Some(map)) = (value.pointer("/extras/items"), object.as_object_mut()) {
+            map.insert("items".into(), items.clone());
+        }
     }
     // Compliance: inspector stores scheduled actions under extras.
     if graph_kind == "compliancePolicy" {
@@ -2520,7 +2571,7 @@ fn restore_payload_from_json_document(
         return Ok(payload);
     }
     Err(PackRestoreError::Message(
-        "Document is not a supported pack export or Graph Export JSON (catalog, endpoint security, Autopilot, compliance, GPO, Windows Update, or assignment filter)."
+        "Document is not a supported pack export or Graph Export JSON (catalog, endpoint security, Autopilot, compliance, GPO, Windows Update, assignment filter, or policy set)."
             .into(),
     ))
 }

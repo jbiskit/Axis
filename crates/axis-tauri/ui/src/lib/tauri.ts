@@ -615,6 +615,7 @@ export const REVIEW_KINDS = [
   "intuneConnector",
   "appConfig",
   "assignmentFilter",
+  "policySet",
   "notificationTemplate",
   "brandingProfile",
   "deviceCategory",
@@ -1757,6 +1758,42 @@ export type AssignmentFilterInput = {
 /** Creates a filter or saves an existing one's name, description and rule; resolves to its id. */
 export async function saveAssignmentFilter(input: AssignmentFilterInput): Promise<string> {
   return invoke<string>("save_assignment_filter_cmd", { input });
+}
+
+export type PolicySetItemInput = {
+  /** `@odata.type` without `#microsoft.graph.`, e.g. `mobileAppPolicySetItem`. */
+  itemType: string;
+  payloadId: string;
+  /** Apps only: Graph `installIntent`. */
+  intent?: string;
+};
+
+export type PolicySetInput = {
+  /** Omit to create. */
+  id?: string;
+  displayName: string;
+  description: string;
+  /** Create only. */
+  roleScopeTags: string[];
+  /** Every item the set should hold; the rest are removed. */
+  items: PolicySetItemInput[];
+};
+
+export type PolicySetCandidates = {
+  /** What a set can hold, in Learn's order. */
+  sections: Array<{ name: string; itemType: string }>;
+  items: Array<{ section: string; itemType: string; id: string; name: string }>;
+  warnings: string[];
+};
+
+/** Creates a policy set or saves an existing one's name, description and items; resolves to its id. */
+export async function savePolicySet(input: PolicySetInput): Promise<string> {
+  return invoke<string>("save_policy_set_cmd", { input });
+}
+
+/** Apps, policies and profiles in this tenant a policy set can hold. */
+export async function fetchPolicySetCandidates(): Promise<PolicySetCandidates> {
+  return invoke<PolicySetCandidates>("policy_set_candidates_cmd");
 }
 
 export async function updateEnrollmentLimit(input: {
