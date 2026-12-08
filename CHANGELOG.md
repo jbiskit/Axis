@@ -6,6 +6,10 @@ Notable user-facing changes to Axis are recorded here.
 
 Add release notes here before preparing the next version.
 
+### Added
+
+- Hovering a named location in a Conditional Access policy's inspector (Conditions → Locations) or in the network column of the policy viewer shows its details. For an IP location that's its ranges and whether it's trusted. For a country location it's the countries, whether unknown countries are included, and the lookup method. Long lists scroll.
+
 ## [0.1.14] - 2026-12-08
 
 Add release notes here before preparing the next version.

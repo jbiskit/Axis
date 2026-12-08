@@ -7,6 +7,7 @@ import {
   type ConditionalAccessCoverage,
   type CoverageGap,
 } from "../../lib/tauri";
+import { LocationTip } from "../ui/LocationTip";
 import { PageHeader, Panel, PanelHead } from "../ui/PageChrome";
 import { GroupBuilderView } from "../workbench/GroupBuilderView";
 import { AttentionTable, count, KpiTiles, OverviewHeader, pct, plural, ShareCard, type Issue, type Kpi } from "../overview/OverviewParts";
@@ -291,8 +292,15 @@ const includeExcludeFields = (include: string[], exclude: string[]) => [
   { label: "Exclude", value: exclude },
 ];
 
+/** The inspector's sections, with named locations loaded so hovering one shows its ranges or countries. */
+function PolicySections({ row, names, signedIn }: { row: ReviewRow; names: ReviewNames; signedIn: boolean }) {
+  const locations = useInventory(loaderFor("namedLocation"), signedIn, signedIn);
+  const byId = useMemo(() => new Map(locations.items.map((location) => [String(location.id), location])), [locations.items]);
+  return <ReviewSections sections={policySections(row, names, byId)} />;
+}
+
 /** Portal order: assignments, then conditions, then access controls. */
-function policySections(row: ReviewRow, names: ReviewNames): ReviewSection[] {
+function policySections(row: ReviewRow, names: ReviewNames, locationById: Map<string, ReviewRow> = new Map()): ReviewSection[] {
   const users = userTargets(row, names);
   const resources = resourceTargets(row, names);
   const conditions = asRecord(row.conditions);
@@ -338,10 +346,17 @@ function policySections(row: ReviewRow, names: ReviewNames): ReviewSection[] {
         },
         {
           label: "Locations",
-          fields: includeExcludeFields(
-            named(locations.includeLocations, names, LOCATION_SPECIAL),
-            named(locations.excludeLocations, names, LOCATION_SPECIAL),
-          ),
+          fields: (["includeLocations", "excludeLocations"] as const).map((key, at) => {
+            const ids = asList(locations[key]);
+            return {
+              label: at ? "Exclude" : "Include",
+              value: named(ids, names, LOCATION_SPECIAL),
+              render: (item: string, index: number) => {
+                const location = locationById.get(ids[index]);
+                return location ? <LocationTip locations={[location]}>{item}</LocationTip> : item;
+              },
+            };
+          }),
         },
       ],
     },
@@ -1032,7 +1047,7 @@ export function EntraWorkspace({ route, signedIn }: { route: { pathname: string;
               Edit policy
             </button>
           </div>
-          <ReviewSections sections={policySections(row, names)} />
+          <PolicySections row={row} names={names} signedIn={signedIn} />
         </>
       )}
       pathname={pathname}

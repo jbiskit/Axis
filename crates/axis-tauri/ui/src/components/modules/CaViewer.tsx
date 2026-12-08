@@ -9,6 +9,7 @@ import {
   searchReadinessUsers,
 } from "../../lib/tauri";
 import { PageHeader, Panel, PanelHead } from "../ui/PageChrome";
+import { LocationTip } from "../ui/LocationTip";
 import { looksLikeId, Picker, type PickOption } from "../ui/Picker";
 import { BooleanToggle } from "../workbench/BooleanToggle";
 import { SelectCheckbox, useCheckedIds } from "../workbench/PolicyBulkAssign";
@@ -278,6 +279,8 @@ const exportJson = (contents: unknown, suggestedName: string, title: string) =>
 
 export function CaViewer({ signedIn }: { signedIn: boolean }) {
   const policies = useInventory(loaderFor("conditionalAccessPolicy"), signedIn, signedIn);
+  const namedLocations = useInventory(loaderFor("namedLocation"), signedIn, signedIn);
+  const locationById = useMemo(() => new Map(namedLocations.items.map((row) => [String(row.id), row])), [namedLocations.items]);
   const [names, setNames] = useState<ReviewNames>({});
   const [showOff, setShowOff] = useState(false);
   const [mode, setMode] = useState<"whatif" | "signins">("whatif");
@@ -640,10 +643,18 @@ export function CaViewer({ signedIn }: { signedIn: boolean }) {
                           : index === lane.stop
                             ? "fail"
                             : "skip";
+                  const used =
+                    gate.key === "network"
+                      ? ["includeLocations", "excludeLocations"]
+                          .flatMap((key) => asList(asRecord(asRecord(row.conditions).locations)[key]))
+                          .flatMap((locationId) => locationById.get(locationId) ?? [])
+                      : [];
                   return (
-                    <span key={gate.key} className={`ca-gate ca-gate-${mark}`} title={`${gate.label}: ${labels[gate.key]}`}>
+                    <span key={gate.key} className={`ca-gate ca-gate-${mark}`} title={used.length ? undefined : `${gate.label}: ${labels[gate.key]}`}>
                       <span className="ca-node">{mark === "pass" ? "✓" : mark === "fail" ? "✗" : ""}</span>
-                      <span className="ca-gate-label">{labels[gate.key]}</span>
+                      <LocationTip locations={used}>
+                        <span className="ca-gate-label">{labels[gate.key]}</span>
+                      </LocationTip>
                     </span>
                   );
                 })}

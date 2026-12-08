@@ -141,4 +141,8 @@
 .ca-picked button:hover { color: var(--axis-danger); }
 .ca-new-location { display: grid; gap: var(--axis-space-2); padding: var(--axis-space-3); border: 1px dashed var(--axis-border-strong); border-radius: 8px; }
 .ca-body { max-height: 360px; overflow: auto; font-size: 0.75rem; white-space: pre-wrap; margin: var(--axis-space-2) 0 0; }
+.ca-tip-anchor { display: inline-flex; min-width: 0; max-width: 100%; }
+.ca-tip { position: fixed; z-index: 1000; display: grid; gap: var(--axis-space-2); width: 280px; max-height: 260px; overflow: auto; padding: var(--axis-space-2) var(--axis-space-3); border: 1px solid var(--axis-border-strong); border-radius: 8px; background: var(--axis-surface-1); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); font-size: var(--axis-text-sm); font-weight: normal; text-align: left; white-space: normal; cursor: default; }
+.ca-tip-item { display: grid; gap: 2px; }
+.ca-tip-item ul { margin: 2px 0 0; padding-left: 1rem; font-family: var(--axis-font-mono, monospace); font-size: 0.75rem; }
 .ca-confirm-list { margin: var(--axis-space-2) 0 var(--axis-space-3); padding-left: 1.2rem; display: grid; gap: var(--axis-space-1); max-height: 320px; overflow: auto; font-size: var(--axis-text-sm); }

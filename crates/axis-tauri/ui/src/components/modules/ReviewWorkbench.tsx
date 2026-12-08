@@ -109,14 +109,14 @@ export function counted(parts: Array<[number, string]>): string {
 }
 
 /** A read-only field; a list renders one entry per line, empty renders "Not configured". */
-export type ReviewField = { label: string; value: string | string[] };
+export type ReviewField = { label: string; value: string | string[]; render?: (item: string, index: number) => ReactNode };
 
 /** What page and bulk actions can do to the list they act on. */
 export type ReviewHelpers = { reload: () => void; select: (id: string) => void; clear: () => void };
 /** One topic card, laid out like the Windows Update ring sections. */
 export type ReviewSection = { title: string; fields?: ReviewField[]; groups?: Array<{ label: string; fields: ReviewField[] }> };
 
-function ReviewFieldView({ label, value }: ReviewField) {
+function ReviewFieldView({ label, value, render }: ReviewField) {
   const items = (Array.isArray(value) ? value : [value]).filter(Boolean);
   return (
     <div className="device-field">
@@ -124,7 +124,7 @@ function ReviewFieldView({ label, value }: ReviewField) {
       {items.length ? (
         <ul className="review-value">
           {items.map((item, index) => (
-            <li key={`${index}-${item}`}>{item}</li>
+            <li key={`${index}-${item}`}>{render ? render(item, index) : item}</li>
           ))}
         </ul>
       ) : (
