@@ -299,7 +299,7 @@ export function IntuneWorkspace({
   const catalogList = pathname === "/intune/policies" || pathname === "/intune/policies/settings-catalog" ||
     pathname === "/intune/policies/browse" || pathname.startsWith("/intune/endpoint-security");
   const updateList = pathname.startsWith("/intune/windows-update") && !pathname.endsWith("deployment-status");
-  const devices = useDevices(deviceList, signedIn);
+  const devices = useDevices(deviceList || pathname === "/intune/what-if", signedIn);
   const catalog = useInventory(fetchConfigurationPolicies, catalogList, signedIn);
   const compliance = useInventory(fetchCompliancePolicies, pathname === "/intune/policies/compliance", signedIn);
   const admx = useInventory(fetchGroupPolicyConfigurations, signedIn && pathname.includes("admx"), signedIn);
@@ -399,7 +399,7 @@ export function IntuneWorkspace({
           title="What if"
           description="Pick a device or user, resolve the groups it belongs to, and see which tenant objects would apply."
         />
-        <AssignmentWhatIf devices={devices} />
+        <AssignmentWhatIf devices={devices.items} />
       </div>
     );
   }
