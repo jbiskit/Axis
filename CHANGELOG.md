@@ -4,6 +4,10 @@ Notable user-facing changes to Axis are recorded here.
 
 ## [Unreleased]
 
+Add release notes here before preparing the next version.
+
+## [0.1.15] - 2026-12-15
+
 ### Added
 
 - Device conflicts show contributing policies and their configured values. Review the impact before aligning values, removing settings or excluding groups across multiple policies.
