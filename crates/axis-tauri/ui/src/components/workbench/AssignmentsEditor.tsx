@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BooleanToggle } from "./BooleanToggle";
+import { AppAssignmentFields, appAssignmentError } from "./AppAssignmentFields";
 import {
   assignmentFingerprint,
   assignmentTargetLabel,
@@ -29,6 +30,7 @@ import type {
 import {
   assignObjectAssignments,
   loadAssignmentWorkspace,
+  readAssignmentsForEdit,
   searchDirectoryGroups,
 } from "../../lib/tauri";
 import { READ_ONLY_WRITE_HINT, useReadOnly } from "../../lib/readOnly";
@@ -37,10 +39,19 @@ import { IncludeExcludeToggle } from "./IncludeExcludeToggle";
 import {
   AssignmentReviewDialog,
   assignmentChangeNeedsReview,
+  assignmentMethods,
+  assignmentVersion,
   diffAssignments,
+  type AssignmentMethod,
+  type GroupReplacement,
+  type ReviewedTarget,
 } from "./AssignmentReviewDialog";
 
-type AssignmentRow = AssignmentDraft & { key: string };
+type AssignmentRow = AssignmentDraft & { key: string; previousLocalTime?: boolean };
+
+function toDraft({ key: _key, previousLocalTime: _previous, ...draft }: AssignmentRow): AssignmentDraft {
+  return draft;
+}
 
 function withRemediationScheduleDefaults(
   draft: AssignmentDraft,
@@ -126,16 +137,16 @@ function formatFilterOption(filter: AssignmentFilter): string {
   return bits.join(" · ");
 }
 
-function summarize(rows: AssignmentRow[], supportsIntent: boolean, supportsSchedule: boolean): string {
+function summarize(rows: AssignmentRow[], supportsIntent: boolean, supportsSchedule: boolean, objectOdataType?: string | null): string {
   if (rows.length === 0) return "No assignments (clear all)";
   return rows
     .map((row) =>
-      summarizeAssignmentDraft(row, { supportsIntent, supportsSchedule }),
+      summarizeAssignmentDraft(row, { supportsIntent, supportsSchedule, objectOdataType }),
     )
     .join(" · ");
 }
 
-export type AssignmentEditorTarget = { id: string; title: string };
+export type AssignmentEditorTarget = { id: string; title: string; odataType?: string | null };
 
 export function AssignmentsEditor({
   kind,
@@ -158,7 +169,7 @@ export function AssignmentsEditor({
   onSaved?: () => void;
   draftMode?: boolean;
   draftHint?: string;
-  onDraftChange?: (drafts: AssignmentDraft[], writable: boolean) => void;
+  onDraftChange?: (drafts: AssignmentDraft[], writable: boolean, valid: boolean) => void;
 }) {
   const readOnly = useReadOnly();
   const resolvedTargets = useMemo<AssignmentEditorTarget[]>(() => {
@@ -167,6 +178,14 @@ export function AssignmentsEditor({
     return [];
   }, [targets, id, title]);
   const isBulk = resolvedTargets.length > 1;
+  const [bulkMethod, setBulkMethod] = useState<AssignmentMethod>("add");
+  const method = isBulk ? bulkMethod : "replace";
+  const swapping = method === "swap";
+  const [fromGroup, setFromGroup] = useState<DirectoryGroup>();
+  const [toGroup, setToGroup] = useState<DirectoryGroup>();
+  const appType = objectOdataType?.split(".").pop()?.replace(/^#/, "").toLowerCase() ?? "";
+  const supportsAppSettings = kind === "mobileApp" &&
+    ["win32lobapp", "win32catalogapp", "wingetapp", "windowsautoupdatecatalogapp"].includes(appType);
   const workspaceId = resolvedTargets.map((target) => target.id).join("\0");
   const assignmentsKey = useMemo(() => JSON.stringify(assignments ?? []), [assignments]);
   const onDraftChangeRef = useRef(onDraftChange);
@@ -177,6 +196,7 @@ export function AssignmentsEditor({
   const [review, setReview] = useState<{
     drafts: AssignmentDraft[];
     baseline: AssignmentDraft[] | null;
+    swap?: GroupReplacement;
   } | null>(null);
   const [filters, setFilters] = useState<AssignmentFilter[]>([]);
   const [filtersError, setFiltersError] = useState<string | null>(null);
@@ -200,6 +220,11 @@ export function AssignmentsEditor({
   useEffect(() => {
     let cancelled = false;
     setFiltersLoading(true);
+    setWritable(false);
+    setBulkMethod("add");
+    setFromGroup(undefined);
+    setToGroup(undefined);
+    setReview(null);
     setLoadError(null);
     setSaveError(null);
     setSaveMessage(null);
@@ -207,6 +232,7 @@ export function AssignmentsEditor({
       kind,
       isBulk || draftMode ? [] : assignments,
       objectOdataType,
+      !draftMode,
     )
       .then((response) => {
         if (cancelled) return;
@@ -220,7 +246,7 @@ export function AssignmentsEditor({
         setBaselineDrafts(nextRows);
         setFilters(response.filters);
         setFiltersError(response.filtersError);
-        setWritable(response.capabilities.writable);
+        setWritable(response.capabilities.writable && !response.error);
         setSupportsIntent(response.capabilities.supportsIntent);
         setSupportsSchedule(response.capabilities.supportsSchedule);
         setSupportsAllDevices(response.capabilities.supportsAllDevices !== false);
@@ -276,21 +302,25 @@ export function AssignmentsEditor({
   }, [groupQuery]);
 
   const summary = useMemo(
-    () => summarize(rows, supportsIntent, supportsSchedule),
-    [rows, supportsIntent, supportsSchedule],
+    () => summarize(rows, supportsIntent, supportsSchedule, objectOdataType),
+    [rows, supportsIntent, supportsSchedule, objectOdataType],
   );
   const dirty = useMemo(
     () => assignmentFingerprint(rows) !== baselineFingerprint,
     [rows, baselineFingerprint],
   );
 
+  const invalidSettings = !swapping && supportsAppSettings && rows.some((row) =>
+    row.targetKind !== "exclusionGroup" && appAssignmentError(row.appSettings));
+
   useEffect(() => {
     if (!draftMode || filtersLoading) return;
     onDraftChangeRef.current?.(
-      rows.map(({ key: _key, ...draft }) => draft),
+      rows.map(toDraft),
       writable,
+      !invalidSettings,
     );
-  }, [draftMode, filtersLoading, rows, writable]);
+  }, [draftMode, filtersLoading, rows, writable, invalidSettings]);
 
   const hiddenDeviceAssignments = useMemo(() => {
     if (supportsAllDevices || isBulk || draftMode) return false;
@@ -373,11 +403,22 @@ export function AssignmentsEditor({
 
   const setRowIntent = (key: string, intent: AssignmentIntent) => {
     setRows((current) =>
-      current.map((row) =>
-        row.key === key
-          ? { ...row, intent, key: rowKey(row.targetKind, row.groupId, intent) }
-          : row,
-      ),
+      current.map((row) => {
+        if (row.key !== key) return row;
+        const next = { ...row, intent, key: rowKey(row.targetKind, row.groupId, intent) };
+        const time = row.appSettings?.installTimeSettings;
+        if (intent === "available" && time) {
+          next.previousLocalTime = time.useLocalTime;
+          next.appSettings = {
+            ...row.appSettings,
+            installTimeSettings: time.startDateTime ? { startDateTime: time.startDateTime } : null,
+          };
+        } else if (row.intent === "available" && row.previousLocalTime) {
+          next.appSettings = { ...row.appSettings, installTimeSettings: { ...time, useLocalTime: true } };
+          next.previousLocalTime = undefined;
+        }
+        return next;
+      }),
     );
   };
 
@@ -406,6 +447,8 @@ export function AssignmentsEditor({
           ...row,
           targetKind,
           key: nextKey,
+          appSettings: exclude ? undefined : row.appSettings,
+          previousLocalTime: exclude ? undefined : row.previousLocalTime,
           filterId: exclude ? undefined : row.filterId,
           filterName: exclude ? undefined : row.filterName,
           filterMode: exclude ? undefined : row.filterMode,
@@ -493,28 +536,33 @@ export function AssignmentsEditor({
 
   /** Bulk saves, and single saves that remove, rewrite, or broaden assignments, are reviewed first. */
   function requestSave() {
-    const drafts: AssignmentDraft[] = rows.map(({ key: _key, ...draft }) => draft);
+    const drafts = rows.map(toDraft);
     if (isBulk) {
-      setReview({ drafts, baseline: null });
+      setReview({
+        drafts: swapping ? [] : drafts,
+        baseline: null,
+        swap: swapping && fromGroup && toGroup ? { from: fromGroup, to: toGroup } : undefined,
+      });
       return;
     }
     if (assignmentChangeNeedsReview(diffAssignments(baselineDrafts, drafts))) {
       setReview({ drafts, baseline: baselineDrafts });
       return;
     }
-    void save();
+    void save(resolvedTargets.map((target) => ({ ...target, drafts })));
   }
 
-  async function save() {
+  async function save(saveTargets: ReviewedTarget[]) {
+    if (!canSave) return;
     setSaveBusy(true);
     setSaveError(null);
     setSaveMessage(null);
     try {
-      if (resolvedTargets.length === 0) {
+      if (saveTargets.length === 0) {
         setSaveError("No policies selected.");
         return;
       }
-      const drafts: AssignmentDraft[] = rows.map(({ key: _key, ...draft }) => draft);
+      const drafts = swapping ? [] : rows.map(toDraft);
       if (
         !supportsAllDevices &&
         drafts.some((draft) => draft.targetKind === "allDevices")
@@ -527,33 +575,37 @@ export function AssignmentsEditor({
         return;
       }
       const failures: string[] = [];
-      for (const target of resolvedTargets) {
-        const response = await assignObjectAssignments({
-          kind,
-          id: target.id,
-          drafts,
-          objectOdataType,
-        });
-        if (!response.ok) {
-          failures.push(`${target.title}: ${response.error ?? "Save failed"}`);
+      for (const target of saveTargets) {
+        try {
+          if (target.version !== undefined) {
+            const current = await readAssignmentsForEdit(kind, target.id);
+            if (assignmentVersion(current.assignments) !== target.version) {
+              throw new Error("Assignments changed after review. Review again before saving.");
+            }
+          }
+          const response = await assignObjectAssignments({
+            kind,
+            id: target.id,
+            drafts: target.drafts,
+            objectOdataType: target.odataType ?? objectOdataType,
+          });
+          if (!response.ok) failures.push(`${target.title}: ${response.error ?? "Save failed"}`);
+        } catch (error) {
+          failures.push(`${target.title}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      const okCount = resolvedTargets.length - failures.length;
+      const okCount = saveTargets.length - failures.length;
       if (failures.length) {
         setSaveError(
-          `Updated ${okCount}/${resolvedTargets.length}. ${failures.join(" · ")}`,
+          `Updated ${okCount}/${saveTargets.length}. ${failures.join(" · ")}`,
         );
-        if (okCount > 0) {
-          setBaselineFingerprint(assignmentFingerprint(drafts));
-          setBaselineDrafts(drafts);
-          onSaved?.();
-        }
+        // Keep partial failures visible. Reopening review reads the successful targets again.
         return;
       }
       setSaveMessage(
-        drafts.length
+        drafts.length || swapping
           ? isBulk
-            ? `Updated assignments (${drafts.length}) on ${okCount} policies.`
+            ? `Updated assignments on ${okCount} of ${resolvedTargets.length} selected objects.`
             : `Updated assignments (${drafts.length}).`
           : isBulk
             ? `Cleared all assignments on ${okCount} policies.`
@@ -574,10 +626,13 @@ export function AssignmentsEditor({
     : !writable
       ? "Assignment writes for this object type are not wired yet."
       : undefined;
-  const canSave = !readOnly && writable && !saveBusy && (dirty || isBulk);
-  const saveClassName = !(dirty || isBulk)
+  const hasChanges = swapping
+    ? Boolean(fromGroup && toGroup && fromGroup.id.toLowerCase() !== toGroup.id.toLowerCase())
+    : isBulk ? method === "replace" || rows.length > 0 : dirty;
+  const canSave = !readOnly && writable && !invalidSettings && !loadError && !filtersLoading && !saveBusy && hasChanges;
+  const saveClassName = !hasChanges
     ? "axis-btn"
-    : rows.length > 0
+    : rows.length > 0 || swapping
       ? "axis-btn axis-btn-primary"
       : "axis-btn axis-btn-danger";
 
@@ -590,9 +645,28 @@ export function AssignmentsEditor({
               ? draftHint ??
                 `${title} — adjust the assignments that will be applied to the new copy.`
               : isBulk
-              ? `Save writes this assignment list to ${resolvedTargets.length} selected policies (includes and excludes). Leave empty and save to clear assignments on all of them.`
+              ? method === "add"
+                ? "Add missing targets to each selection. Existing assignments stay in place."
+                : method === "update"
+                ? "Update matching targets only. The draft replaces their include or exclude mode, filters, intent and schedules."
+                : swapping
+                ? "Swap one group wherever it is assigned. Keep each inclusion, exclusion, filter, intent and schedule."
+                : "Replace every selected assignment list. An empty list clears all assignments."
               : `${title} — save writes the assignment list below to Intune (includes and excludes). Leave empty and save to clear all assignments.`}
           </p>
+          {isBulk && (
+            <label className="device-field">
+              Assignment method
+              <select className="axis-input" value={method} disabled={saveBusy || Boolean(review)}
+                onChange={(event) => {
+                  setBulkMethod(event.target.value as AssignmentMethod);
+                  setSaveError(null);
+                  setSaveMessage(null);
+                }}>
+                {Object.entries(assignmentMethods).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            </label>
+          )}
         </div>
         {!draftMode ? <button
           type="button"
@@ -600,23 +674,22 @@ export function AssignmentsEditor({
           disabled={!canSave}
           title={
             saveBlockedReason ??
-            (dirty || isBulk ? undefined : "No assignment changes to save.")
+            (hasChanges ? undefined : "No assignment changes to save.")
           }
           onClick={requestSave}
         >
           {saveBusy
             ? "Saving…"
-            : rows.length > 0
-              ? isBulk
-                ? `Update assignments (${rows.length}) · ${resolvedTargets.length}`
-                : `Update assignments (${rows.length})`
-              : isBulk
-                ? `Clear all assignments · ${resolvedTargets.length}`
-                : "Clear all assignments"}
+            : isBulk
+              ? `Review changes · ${resolvedTargets.length}`
+              : rows.length > 0 ? `Update assignments (${rows.length})` : "Clear all assignments"}
         </button> : null}
       </div>
 
       {loadError ? <div className="axis-alert axis-alert-danger">{loadError}</div> : null}
+      {kind === "mobileApp" && isBulk && !appType && !swapping && (
+        <p className="muted">Select apps of the same type to configure notifications and scheduling. New assignments use each app type’s defaults.</p>
+      )}
       {draftMode && !filtersLoading && !writable ? (
         <div className="axis-alert axis-alert-warning">
           Assignment copying is not available for this object type. The copy will be unassigned.
@@ -642,7 +715,13 @@ export function AssignmentsEditor({
         </div>
       ) : null}
 
-      <div className="assignment-quick">
+      {swapping ? (
+        <div className="stack">
+          <div><strong>Current group</strong> · {fromGroup?.displayName ?? "Choose below"} <small>{fromGroup?.id}</small></div>
+          <div><strong>Replacement group</strong> · {toGroup?.displayName ?? "Choose below"} <small>{toGroup?.id}</small></div>
+          {fromGroup && fromGroup.id === toGroup?.id && <p role="alert">Choose two different groups.</p>}
+        </div>
+      ) : <div className="assignment-quick">
         <p className="muted" style={{ margin: 0 }}>
           Quick targets
         </p>
@@ -664,10 +743,10 @@ export function AssignmentsEditor({
             onChange={setGroupPickerMode}
           />
         </div>
-      </div>
+      </div>}
 
       <label className="device-field">
-        {groupPickerMode === "exclude" ? "Find group to exclude" : "Find group to include"}
+        {swapping ? "Find current or replacement group" : groupPickerMode === "exclude" ? "Find group to exclude" : "Find group to include"}
         <input
           className="axis-input"
           value={groupQuery}
@@ -686,6 +765,15 @@ export function AssignmentsEditor({
       {groupHits.length > 0 ? (
         <ul className="assignment-hits">
           {groupHits.map((group) => {
+            if (swapping) return (
+              <li className="assignment-hit" key={group.id}>
+                <div className="assignment-hit-name">{group.displayName}<br /><small>{group.id}</small></div>
+                <span className="assignment-hit-actions">
+                  <button type="button" className="axis-btn" onClick={() => setFromGroup(group)}>Current</button>
+                  <button type="button" className="axis-btn" onClick={() => setToGroup(group)}>Replacement</button>
+                </span>
+              </li>
+            );
             const assignedMode = groupRowMode(rows, group.id);
             return (
               <li
@@ -725,7 +813,8 @@ export function AssignmentsEditor({
         </ul>
       ) : null}
 
-      <CreateEntraGroupPanel
+      {!swapping && <>
+      {method !== "update" && <CreateEntraGroupPanel
         disabled={readOnly}
         namePlaceholder="e.g. Contoso — Policy pilots"
         successHint={
@@ -736,7 +825,7 @@ export function AssignmentsEditor({
         onCreated={(group) =>
           addRow(groupPickerMode === "exclude" ? "exclusionGroup" : "group", group)
         }
-      />
+      />}
 
       <div>
         <div className="assignment-list-head">
@@ -760,7 +849,7 @@ export function AssignmentsEditor({
         <ul className="assignment-rows">
           {rows.length === 0 ? (
             <li className="muted">
-              No targets — save below to <strong>clear all assignments</strong>. Or{" "}
+              {method !== "replace" ? "Select targets for the draft. You can " : <>No targets — save to <strong>clear all assignments</strong>. Or{" "}</>}
               {supportsAllUsers
                 ? supportsAllDevices
                   ? "add All users, All devices, or include/exclude a group above."
@@ -814,6 +903,12 @@ export function AssignmentsEditor({
                     </select>
                   </label>
                 ) : null}
+                {supportsAppSettings && row.targetKind !== "exclusionGroup" && (
+                  <AppAssignmentFields row={row} appType={appType} onChange={(appSettings) => {
+                    setRows((current) => current.map((item) => item.key === row.key ? { ...item, appSettings } : item));
+                    setSaveMessage(null);
+                  }} />
+                )}
                 {supportsFilters && row.targetKind !== "exclusionGroup" ? (
                   <div className="assignment-filter-row">
                     <label className="assignment-filter">
@@ -953,7 +1048,7 @@ export function AssignmentsEditor({
         </ul>
       </div>
 
-      <p className="assignment-summary">{summary}</p>
+      <p className="assignment-summary">{method !== "replace" && !rows.length ? "No targets selected" : summary}</p>
       {rows.length > 0 ? (
         <button
           type="button"
@@ -962,6 +1057,7 @@ export function AssignmentsEditor({
           Clear list
         </button>
       ) : null}
+      </>}
       {review ? (
         <AssignmentReviewDialog
           kind={kind}
@@ -969,12 +1065,14 @@ export function AssignmentsEditor({
           targets={resolvedTargets}
           drafts={review.drafts}
           baseline={review.baseline}
+          method={method}
+          swap={review.swap}
           supportsIntent={supportsIntent}
           supportsSchedule={supportsSchedule}
           busy={saveBusy}
           onCancel={() => setReview(null)}
-          onConfirm={() => {
-            void save().finally(() => setReview(null));
+          onConfirm={(reviewedTargets) => {
+            void save(reviewedTargets).finally(() => setReview(null));
           }}
         />
       ) : null}

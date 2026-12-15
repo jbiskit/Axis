@@ -1,5 +1,4 @@
 import { AppShell } from "./components/AppShell";
-import { useState } from "react";
 import { ContextSwapDialog, MissingContextDialog } from "./components/ContextSwapDialog";
 import { CreateClientContainerDialog } from "./components/CreateClientContainerDialog";
 import { IntuneWorkspace } from "./components/IntuneWorkspace";
@@ -12,27 +11,18 @@ import { PopoutView } from "./components/PopoutView";
 import { UnsavedLeaveGuard } from "./components/workbench/UnsavedLeaveGuard";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { useClientContainer } from "./hooks/useClientContainer";
-import { useDevices } from "./hooks/useDevices";
 import { useHashRoute } from "./hooks/useHashRoute";
 import { useSession } from "./hooks/useSession";
 import { useUpdater } from "./hooks/useUpdater";
 import { requestLeave } from "./lib/inspectorDrafts";
 import { isPopoutRoute } from "./lib/popout";
 import { clearShellBannerDismissals, ReadOnlyProvider } from "./lib/readOnly";
-import type { SearchSource } from "./lib/globalSearch";
 
 export default function App() {
   const session = useSession();
   const route = useHashRoute();
   const isPopout = isPopoutRoute(route.pathname);
   const updater = useUpdater(!isPopout);
-  const client = useClientContainer(session.signedIn && !isPopout);
-  const devicesEnabled =
-    session.signedIn &&
-    !isPopout &&
-    (route.pathname.startsWith("/intune/devices") || route.pathname === "/intune");
-  const devices = useDevices(devicesEnabled, session.signedIn);
-  const [searchSources, setSearchSources] = useState<SearchSource[]>([]);
 
   const updateDialog = (
     <UpdateDialog
@@ -108,6 +98,29 @@ export default function App() {
     );
   }
 
+  if (session.switching) {
+    return session.contextSwapTargetMode && session.browserSignIn ? (
+      <ContextSwapDialog targetMode={session.contextSwapTargetMode} onCancel={() => void session.cancelLogin()} />
+    ) : (
+      <div className="login-screen">Switching sessions…</div>
+    );
+  }
+
+  return (
+    <>
+      <SignedInWorkspace key={session.sessionGeneration} session={session} route={route} updater={updater} />
+      {updateDialog}
+    </>
+  );
+}
+
+function SignedInWorkspace({ session, route, updater }: {
+  session: ReturnType<typeof useSession>;
+  route: ReturnType<typeof useHashRoute>;
+  updater: ReturnType<typeof useUpdater>;
+}) {
+  const client = useClientContainer(session.signedIn);
+
   return (
     <ReadOnlyProvider value={session.isReadOnly}>
       <AppShell
@@ -124,7 +137,7 @@ export default function App() {
         updateStatus={updater.status}
         onAutoCheckChange={updater.setAutoCheck}
         onCheckForUpdate={() => void updater.checkNow()}
-        onSwapContext={() => void session.swapContext()}
+        onSwapContext={() => requestLeave(() => void session.swapContext())}
         contextSwapBusy={session.contextSwapActive}
         clientContainer={client.status}
         clientContainerBusy={client.busy}
@@ -132,6 +145,8 @@ export default function App() {
         onCreateClientContainer={() => void client.beginCreate()}
         onCloseClientContainer={() => void client.clear()}
         onExportClientSnapshot={() => void client.exportSnapshot()}
+        snapshotIssues={client.snapshotIssues}
+        onDismissSnapshotIssues={client.dismissSnapshotIssues}
         onSnoozeClientStale={(days) => void client.snooze(days)}
         onCompareClientSnapshots={() => {
           window.location.hash = "/intune/client";
@@ -143,7 +158,6 @@ export default function App() {
             void session.logout();
           });
         }}
-        searchSources={searchSources}
       >
         {moduleForPath(route.pathname) === "entra" ? (
           <EntraWorkspace route={route} signedIn={session.signedIn} />
@@ -159,26 +173,13 @@ export default function App() {
           glanceError={session.glanceError}
           accountName={session.accountName}
           signedIn={session.signedIn}
-          devices={devices.devices}
-          devicesLoading={devices.loading}
-          devicesError={devices.error}
-          devicesTruncated={devices.truncated}
-          devicesFetchedAt={devices.fetchedAt}
           onRefreshGlance={() => void session.reloadGlance()}
-          onRefreshDevices={() => void devices.reload()}
           clientContainer={client.status}
           onRefreshClientContainer={() => void client.refresh()}
-          onSearchSourcesChange={setSearchSources}
         />
         )}
       </AppShell>
       <UnsavedLeaveGuard />
-      {session.contextSwapActive && session.contextSwapTargetMode ? (
-        <ContextSwapDialog
-          targetMode={session.contextSwapTargetMode}
-          onCancel={() => void session.cancelLogin()}
-        />
-      ) : null}
       {session.missingContextTarget ? (
         <MissingContextDialog
           targetMode={session.missingContextTarget}
@@ -203,7 +204,6 @@ export default function App() {
           onCreate={(name, primaryDomain) => void client.finishCreate(name, primaryDomain)}
         />
       ) : null}
-      {updateDialog}
     </ReadOnlyProvider>
   );
 }

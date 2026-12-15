@@ -26,6 +26,8 @@ pub struct InventoryList<T> {
     pub items: Vec<T>,
     pub truncated: bool,
     pub fetched_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 impl<T> InventoryList<T> {
@@ -38,6 +40,7 @@ impl<T> InventoryList<T> {
             items,
             truncated,
             fetched_at: Utc::now().to_rfc3339(),
+            warning: None,
         }
     }
 
@@ -46,7 +49,24 @@ impl<T> InventoryList<T> {
             items: vec![],
             truncated: false,
             fetched_at: Utc::now().to_rfc3339(),
+            warning: None,
         }
+    }
+
+    /// Keep usable families visible, but do not cache a partial response as a successful read.
+    fn combined(items: Vec<T>, failures: Vec<(&str, GraphError)>) -> Result<Self, GraphError> {
+        let mut list = Self::from_items(items);
+        if list.items.is_empty() {
+            if let Some((_, error)) = failures.into_iter().next() {
+                return Err(error);
+            }
+        } else if !failures.is_empty() {
+            list.warning = Some(failures.into_iter()
+                .map(|(kind, error)| format!("{kind}: {error}"))
+                .collect::<Vec<_>>()
+                .join(" "));
+        }
+        Ok(list)
     }
 }
 
@@ -237,7 +257,7 @@ pub struct WindowsUpdatePolicy {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GraphNamed {
+pub(crate) struct GraphNamed {
     id: Option<String>,
     // Windows Update ring pause and uninstall state; absent on other objects.
     #[serde(default)]
@@ -313,6 +333,8 @@ struct GraphNamed {
     #[serde(default)]
     template_reference: Option<TemplateReference>,
     #[serde(default)]
+    template_id: Option<String>,
+    #[serde(default)]
     assignments: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     priority: Option<i32>,
@@ -321,6 +343,8 @@ struct GraphNamed {
     /// Present on `deviceEnrollmentPlatformRestrictionConfiguration` (singular).
     #[serde(default)]
     platform_type: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
     /// Present on `deviceEnrollmentLimitConfiguration`.
     #[serde(default)]
     limit: Option<i32>,
@@ -352,6 +376,42 @@ async fn list_beta<T: DeserializeOwned + Send + 'static>(
 
 async fn list_named(access_token: &str, path: &str) -> Result<Vec<GraphNamed>, GraphError> {
     list_beta(access_token, path).await
+}
+
+/// Pack and restore callers need the entire family. UI inventories retain their display limit.
+pub(crate) async fn pack_rows(
+    client: &GraphClient,
+    token: &str,
+    kind: &str,
+) -> Result<Vec<GraphNamed>, GraphError> {
+    let rings = format!("/deviceManagement/deviceConfigurations?$filter={WUFB_FILTER}");
+    let path = match kind {
+        "configurationPolicy" => "/deviceManagement/configurationPolicies?$select=id,name,description,platforms,technologies,settingCount,templateReference",
+        "script:platform-powershell" => "/deviceManagement/deviceManagementScripts",
+        "script:platform-shell" => "/deviceManagement/deviceShellScripts",
+        "script:remediation" => "/deviceManagement/deviceHealthScripts",
+        "script:compliance" => "/deviceManagement/deviceComplianceScripts",
+        "endpointSecurityIntent" => "/deviceManagement/intents?$select=id,displayName,description,templateId",
+        "windowsUpdate:rings" => rings.as_str(),
+        _ => crate::pack_restore::named_collection_path(kind)
+            .map_err(|error| GraphError::Request {
+                status: 400, code: None, message: error.to_string(), permission_related: false,
+            })?,
+    };
+    let mut rows = client.fetch_all_pages::<GraphNamed>(token, path, "beta", usize::MAX).await?;
+    if kind == "script:remediation" {
+        rows.retain(|row| row.is_global_script != Some(true));
+    }
+    if rows.iter().any(|row| {
+        row.id.as_deref().unwrap_or("").trim().is_empty()
+            || row.display_name.as_deref().or(row.name.as_deref()).unwrap_or("").trim().is_empty()
+    }) {
+        return Err(GraphError::Request {
+            status: 502, code: None, permission_related: false,
+            message: format!("Incomplete {kind} inventory. Graph returned an object without an ID or name."),
+        });
+    }
+    Ok(rows)
 }
 
 fn title(row: &GraphNamed) -> String {
@@ -394,7 +454,7 @@ fn assigned_from_row(row: &GraphNamed) -> Option<bool> {
         .or_else(|| row.assignments.as_ref().map(|rows| !rows.is_empty()))
 }
 
-fn as_policy(row: GraphNamed) -> Option<CatalogPolicySummary> {
+pub(crate) fn as_policy(row: GraphNamed) -> Option<CatalogPolicySummary> {
     let id = take_id(&row)?;
     let is_assigned = assigned_from_row(&row);
     // Single-platform restriction rows expose `platformType` (e.g. windows) instead of
@@ -402,7 +462,8 @@ fn as_policy(row: GraphNamed) -> Option<CatalogPolicySummary> {
     let platforms = row
         .platforms
         .clone()
-        .or_else(|| row.platform_type.clone());
+        .or_else(|| row.platform_type.clone())
+        .or_else(|| row.platform.clone());
     // Device limit configs: surface Graph `limit` in setting_count for list columns.
     let setting_count = row
         .setting_count
@@ -423,7 +484,8 @@ fn as_policy(row: GraphNamed) -> Option<CatalogPolicySummary> {
         template_id: row
             .template_reference
             .as_ref()
-            .and_then(|value| value.template_id.clone()),
+            .and_then(|value| value.template_id.clone())
+            .or(row.template_id),
         template_display_name: row
             .template_reference
             .as_ref()
@@ -434,7 +496,7 @@ fn as_policy(row: GraphNamed) -> Option<CatalogPolicySummary> {
     })
 }
 
-fn as_script(row: GraphNamed, kind: &str) -> Option<TenantScriptSummary> {
+pub(crate) fn as_script(row: GraphNamed, kind: &str) -> Option<TenantScriptSummary> {
     let id = take_id(&row)?;
     Some(TenantScriptSummary {
         kind: kind.into(),
@@ -521,7 +583,7 @@ fn as_policy_set(row: GraphNamed) -> Option<PolicySetSummary> {
     })
 }
 
-fn as_windows_update(row: GraphNamed, family: &str) -> Option<WindowsUpdatePolicy> {
+pub(crate) fn as_windows_update(row: GraphNamed, family: &str) -> Option<WindowsUpdatePolicy> {
     let id = take_id(&row)?;
     let ring_state = (family == "rings").then(|| {
         use crate::windows_update::{RingChannelState, RingUpdateState};
@@ -759,8 +821,10 @@ async fn list_with_assignments(
     select_path: &str,
 ) -> Result<Vec<GraphNamed>, GraphError> {
     for expand in ["$expand=assignments($select=id)", "$expand=assignments"] {
-        if let Ok(rows) = list_named(access_token, &format!("{select_path}&{expand}")).await {
-            return Ok(rows);
+        match list_named(access_token, &format!("{select_path}&{expand}")).await {
+            Ok(rows) => return Ok(rows),
+            Err(error) if error.can_try_alternate_query() => continue,
+            Err(error) => return Err(error),
         }
     }
     list_named(access_token, select_path).await
@@ -861,7 +925,8 @@ async fn list_scripts_kind(
     let expanded = format!("{path}?$expand=assignments");
     let rows = match list_named(access_token, &expanded).await {
         Ok(rows) => rows,
-        Err(_) => list_named(access_token, path).await?,
+        Err(error) if error.can_try_alternate_query() => list_named(access_token, path).await?,
+        Err(error) => return Err(error),
     };
     Ok(rows
         .into_iter()
@@ -872,65 +937,26 @@ async fn list_scripts_kind(
 pub async fn fetch_tenant_scripts(
     access_token: &str,
 ) -> Result<InventoryList<TenantScriptSummary>, GraphError> {
+    let sources = [
+        ("/deviceManagement/deviceManagementScripts", "platform-powershell"),
+        ("/deviceManagement/deviceShellScripts", "platform-shell"),
+        ("/deviceManagement/deviceHealthScripts", "remediation"),
+        ("/deviceManagement/deviceComplianceScripts", "compliance"),
+    ];
+    let reads = sources.iter()
+        .map(|&(path, kind)| list_scripts_kind(access_token, path, kind))
+        .collect();
     let mut items = Vec::new();
     let mut errors = Vec::new();
-
-    match list_scripts_kind(
-        access_token,
-        "/deviceManagement/deviceManagementScripts",
-        "platform-powershell",
-    )
-    .await
-    {
-        Ok(rows) => items.extend(rows),
-        Err(error) => errors.push(error),
-    }
-    match list_scripts_kind(
-        access_token,
-        "/deviceManagement/deviceShellScripts",
-        "platform-shell",
-    )
-    .await
-    {
-        Ok(rows) => items.extend(rows),
-        Err(error) => errors.push(error),
-    }
-    match list_scripts_kind(
-        access_token,
-        "/deviceManagement/deviceHealthScripts",
-        "remediation",
-    )
-    .await
-    {
-        Ok(rows) => items.extend(
-            rows.into_iter()
-                .filter(|row| row.is_global_script != Some(true)),
-        ),
-        Err(error) => errors.push(error),
-    }
-    match list_scripts_kind(
-        access_token,
-        "/deviceManagement/deviceComplianceScripts",
-        "compliance",
-    )
-    .await
-    {
-        Ok(rows) => items.extend(rows),
-        Err(error) => errors.push(error),
-    }
-
-    if items.is_empty() {
-        if let Some(error) = errors.into_iter().next() {
-            return Err(error);
+    for ((_, kind), result) in sources.into_iter().zip(crate::graph::read_in_order(reads).await) {
+        match result {
+            Ok(rows) => items.extend(rows.into_iter()
+                .filter(|row| kind != "remediation" || row.is_global_script != Some(true))),
+            Err(error) => errors.push((kind, error)),
         }
     }
-
-    items.sort_by(|a, b| {
-        a.display_name
-            .to_lowercase()
-            .cmp(&b.display_name.to_lowercase())
-    });
-    Ok(InventoryList::from_items(items))
+    items.sort_by_cached_key(|item| item.display_name.to_lowercase());
+    InventoryList::combined(items, errors)
 }
 
 pub async fn fetch_remediation_scripts(
@@ -1025,78 +1051,30 @@ pub async fn fetch_autopilot_profiles(
 pub async fn fetch_windows_update_policies(
     access_token: &str,
 ) -> Result<InventoryList<WindowsUpdatePolicy>, GraphError> {
+    let rings = format!("/deviceManagement/deviceConfigurations?$filter={WUFB_FILTER}");
+    let drivers = format!("/deviceManagement/windowsDriverUpdateProfiles?$filter={DRIVER_FILTER}");
+    let (rings, feature, quality, drivers) = tokio::join!(
+        list_named(access_token, &rings),
+        list_named(access_token, "/deviceManagement/windowsFeatureUpdateProfiles"),
+        list_named(access_token, "/deviceManagement/windowsQualityUpdateProfiles"),
+        async {
+            match list_named(access_token, &drivers).await {
+                Err(error) if error.can_try_alternate_query() =>
+                    list_named(access_token, "/deviceManagement/windowsDriverUpdateProfiles").await,
+                result => result,
+            }
+        },
+    );
     let mut items = Vec::new();
     let mut errors = Vec::new();
-
-    match list_named(
-        access_token,
-        &format!("/deviceManagement/deviceConfigurations?$filter={WUFB_FILTER}"),
-    )
-    .await
-    {
-        Ok(rows) => items.extend(
-            rows.into_iter()
-                .filter_map(|row| as_windows_update(row, "rings")),
-        ),
-        Err(error) => errors.push(error),
-    }
-    match list_named(
-        access_token,
-        "/deviceManagement/windowsFeatureUpdateProfiles",
-    )
-    .await
-    {
-        Ok(rows) => items.extend(
-            rows.into_iter()
-                .filter_map(|row| as_windows_update(row, "feature")),
-        ),
-        Err(error) => errors.push(error),
-    }
-    match list_named(
-        access_token,
-        "/deviceManagement/windowsQualityUpdateProfiles",
-    )
-    .await
-    {
-        Ok(rows) => items.extend(
-            rows.into_iter()
-                .filter_map(|row| as_windows_update(row, "quality")),
-        ),
-        Err(error) => errors.push(error),
-    }
-    match list_named(
-        access_token,
-        &format!("/deviceManagement/windowsDriverUpdateProfiles?$filter={DRIVER_FILTER}"),
-    )
-    .await
-    {
-        Ok(rows) => items.extend(
-            rows.into_iter()
-                .filter_map(|row| as_windows_update(row, "drivers")),
-        ),
-        Err(_) => {
-            if let Ok(rows) = list_named(
-                access_token,
-                "/deviceManagement/windowsDriverUpdateProfiles",
-            )
-            .await
-            {
-                items.extend(
-                    rows.into_iter()
-                        .filter_map(|row| as_windows_update(row, "drivers")),
-                );
-            }
+    for (kind, result) in [("rings", rings), ("feature", feature), ("quality", quality), ("drivers", drivers)] {
+        match result {
+            Ok(rows) => items.extend(rows.into_iter().filter_map(|row| as_windows_update(row, kind))),
+            Err(error) => errors.push((kind, error)),
         }
     }
-
-    if items.is_empty() {
-        if let Some(error) = errors.into_iter().next() {
-            return Err(error);
-        }
-    }
-
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(InventoryList::from_items(items))
+    items.sort_by_cached_key(|item| item.name.to_lowercase());
+    InventoryList::combined(items, errors)
 }
 
 pub async fn fetch_enrollment_configurations(

@@ -136,6 +136,8 @@ pub struct PolicySetInput {
     /// Empty to create.
     #[serde(default)]
     pub id: Option<String>,
+    #[serde(default)]
+    pub expected_last_modified_date_time: Option<String>,
     pub display_name: String,
     #[serde(default)]
     pub description: String,
@@ -173,10 +175,14 @@ fn text<'a>(object: &'a Value, key: &str) -> &'a str {
 
 /// Every object in the tenant a set can hold, in Learn's order.
 pub async fn policy_set_candidates(access_token: &str) -> PolicySetCandidates {
+    load_candidates(access_token, SOURCES.iter()).await
+}
+
+async fn load_candidates(access_token: &str, sources: impl Iterator<Item = &'static Source>) -> PolicySetCandidates {
     let client = GraphClient::new();
-    let lists = futures::future::join_all(SOURCES.iter().map(|source| {
+    let lists = futures::future::join_all(sources.map(|source| {
         let client = &client;
-        async move { (source, client.fetch_all_pages::<Value>(access_token, source.path, "beta", 5000).await) }
+        async move { (source, client.fetch_all_pages::<Value>(access_token, source.path, "beta", usize::MAX).await) }
     }))
     .await;
     let mut out = PolicySetCandidates {
@@ -227,13 +233,18 @@ fn validate(input: &PolicySetInput) -> Result<(), GraphError> {
     Ok(())
 }
 
-async fn post_update(client: &GraphClient, access_token: &str, id: &str, added: Vec<Value>, updated: Vec<Value>, deleted: Vec<String>) -> Result<(), GraphError> {
+async fn post_update(client: &GraphClient, access_token: &str, id: &str, added: Vec<Value>, updated: Vec<Value>, deleted: Vec<String>, assignments: &Value) -> Result<(), GraphError> {
     if added.is_empty() && updated.is_empty() && deleted.is_empty() {
         return Ok(());
     }
-    // `assignments` is left out so the set's group targets stay as they are.
+    let targets = assignments.as_array().ok_or_else(|| invalid("Cannot verify existing assignments. Refresh the set before editing items."))?;
+    let assignments = targets.iter().map(|row| {
+        let target = row["target"].as_object().filter(|t| t.contains_key("@odata.type"))
+            .ok_or_else(|| invalid("Incomplete policy set assignment. No items were changed."))?;
+        Ok(json!({ "@odata.type": "#microsoft.graph.policySetAssignment", "target": target }))
+    }).collect::<Result<Vec<_>, GraphError>>()?;
     let path = format!("{POLICY_SETS_PATH}/{}/update", urlencoding::encode(id));
-    let body = json!({ "addedPolicySetItems": added, "updatedPolicySetItems": updated, "deletedPolicySetItems": deleted });
+    let body = json!({ "addedPolicySetItems": added, "updatedPolicySetItems": updated, "deletedPolicySetItems": deleted, "assignments": assignments });
     client.post_no_content(access_token, &path, "beta", &body).await.map_err(at("POST", &path))
 }
 
@@ -241,10 +252,25 @@ async fn post_update(client: &GraphClient, access_token: &str, id: &str, added: 
 pub(crate) async fn fetch_policy_set(access_token: &str, id: &str) -> Result<Value, GraphError> {
     let client = GraphClient::new();
     let base = format!("{POLICY_SETS_PATH}/{}", urlencoding::encode(id));
-    match client.fetch_plain(access_token, &format!("{base}?$expand=items,assignments"), "beta").await {
-        Ok(value) => Ok(value),
-        Err(_) => client.fetch_plain(access_token, &format!("{base}?$expand=items"), "beta").await,
+    let mut set: Value = match client.fetch_plain(access_token, &format!("{base}?$expand=items,assignments"), "beta").await {
+        Ok(value) => value,
+        Err(error) if error.can_try_alternate_query() => {
+            let mut value: Value = client.fetch_plain(access_token, &format!("{base}?$expand=items"), "beta").await?;
+            // Packs can still export the members if assignment access is unavailable.
+            if let Ok(mut targets) = client.fetch_plain::<Value>(access_token, &format!("{base}?$expand=assignments"), "beta").await {
+                client.complete_expansion(access_token, &mut targets, "assignments").await?;
+                value["assignments"] = targets["assignments"].take();
+            }
+            value
+        }
+        Err(error) => return Err(error),
+    };
+    client.complete_expansion(access_token, &mut set, "items").await?;
+    client.complete_expansion(access_token, &mut set, "assignments").await?;
+    if !set["items"].is_array() {
+        return Err(invalid("Graph did not return the policy set's items."));
     }
+    Ok(set)
 }
 
 /// Creates a set, or saves an existing one's name, description and items. Items not in `input`
@@ -256,14 +282,17 @@ pub async fn save_policy_set(access_token: &str, input: PolicySetInput) -> Resul
     let basics = json!({ "displayName": name, "description": input.description.trim() });
     if let Some(id) = input.id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         let path = format!("{POLICY_SETS_PATH}/{}", urlencoding::encode(id));
-        client.patch_no_content(access_token, &path, "beta", &basics).await.map_err(at("PATCH", &path))?;
         let live = fetch_policy_set(access_token, id).await?;
+        if input.expected_last_modified_date_time.as_deref().is_some_and(|date| date != text(&live, "lastModifiedDateTime")) {
+            return Err(invalid("This policy set changed in Intune. Refresh and review it before saving."));
+        }
+        let rename = text(&live, "displayName") != name || text(&live, "description") != input.description.trim();
         let live_items = live["items"].as_array().cloned().unwrap_or_default();
         let live_of = |item: &PolicySetItemInput| {
             live_items.iter().find(|row| text(row, "payloadId").eq_ignore_ascii_case(item.payload_id.trim()))
         };
-        let added = input.items.iter().filter(|item| live_of(*item).is_none()).map(item_body).collect();
-        let updated = input
+        let added: Vec<_> = input.items.iter().filter(|item| live_of(*item).is_none()).map(item_body).collect();
+        let updated: Vec<_> = input
             .items
             .iter()
             .filter_map(|item| {
@@ -276,24 +305,30 @@ pub async fn save_policy_set(access_token: &str, input: PolicySetInput) -> Resul
                 })
             })
             .collect();
-        let deleted = live_items
+        let deleted: Vec<_> = live_items
             .iter()
             .filter(|row| !input.items.iter().any(|item| text(row, "payloadId").eq_ignore_ascii_case(item.payload_id.trim())))
             .filter_map(|row| row["id"].as_str().map(str::to_string))
             .collect();
-        post_update(&client, access_token, id, added, updated, deleted).await?;
+        let changing_items = !added.is_empty() || !updated.is_empty() || !deleted.is_empty();
+        post_update(&client, access_token, id, added, updated, deleted, &live["assignments"]).await?;
+        if rename {
+            client.patch_no_content(access_token, &path, "beta", &basics).await.map_err(at("PATCH", &path))
+                .map_err(|error| if changing_items { invalid(format!("Items saved. Refresh before retrying the name or description. {error}")) } else { error })?;
+        }
         return Ok(id.to_string());
     }
     let mut body = basics;
+    body["@odata.type"] = json!("#microsoft.graph.policySet");
     if !input.role_scope_tags.is_empty() {
         body["roleScopeTags"] = json!(input.role_scope_tags);
     }
     let created: Value = client.post(access_token, POLICY_SETS_PATH, "beta", &body).await.map_err(at("POST", POLICY_SETS_PATH))?;
     let id = created["id"].as_str().map(str::to_string).ok_or_else(|| invalid("Graph created the policy set but returned no id."))?;
     let added = input.items.iter().map(item_body).collect();
-    post_update(&client, access_token, &id, added, Vec::new(), Vec::new())
+    post_update(&client, access_token, &id, added, Vec::new(), Vec::new(), &json!([]))
         .await
-        .map_err(|error| invalid(format!("Created the policy set {name}, but Intune didn't add its items: {error}")))?;
+        .map_err(|error| invalid(format!("Created {name} ({id}), but Intune didn't add its items. Refresh and edit this set instead of creating another copy. {error}")))?;
     Ok(id)
 }
 
@@ -344,40 +379,64 @@ pub(crate) fn sets_equivalent(pack: &Value, live: &Value) -> bool {
 /// Pack items as items of this tenant: the same id when it exists here, else the object of the
 /// same type and name. Errors name every item with no match, so nothing is half-restored.
 pub(crate) async fn remap_items(access_token: &str, pack: &Value) -> Result<Vec<PolicySetItemInput>, String> {
-    let rows = pack["items"].as_array().cloned().unwrap_or_default();
+    let rows = pack["items"].as_array().filter(|rows| {
+        pack.get("items@odata.nextLink").is_none()
+            && pack.get("items@odata.count").is_none_or(|count| count.as_u64() == Some(rows.len() as u64))
+    })
+        .ok_or_else(|| "Incomplete policy set. Export all items before restoring.".to_string())?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let candidates = policy_set_candidates(access_token).await;
+    let sources = SOURCES.iter().filter(|source| {
+        rows.iter().any(|row| source.item_type.eq_ignore_ascii_case(short_type(text(row, "@odata.type"))))
+    });
+    let candidates = load_candidates(access_token, sources).await;
     let mut items = Vec::new();
-    let mut missing = Vec::new();
-    for row in &rows {
+    let mut issues = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (index, row) in rows.iter().enumerate() {
         let item_type = short_type(text(row, "@odata.type"));
         let name = text(row, "displayName");
+        let label = if name.is_empty() { text(row, "payloadId") } else { name };
+        if label.is_empty() {
+            issues.push(format!("Item {} has no name or payload ID.", index + 1));
+            continue;
+        }
+        let Some(source) = SOURCES.iter().find(|s| s.item_type.eq_ignore_ascii_case(item_type)) else {
+            issues.push(format!("Unsupported item type {item_type:?} — {label}"));
+            continue;
+        };
+        let label = format!("{} — {label}", source.section);
         let same_type = || candidates.items.iter().filter(|c| c.item_type.eq_ignore_ascii_case(item_type));
-        let found = same_type()
-            .find(|c| c.id.eq_ignore_ascii_case(text(row, "payloadId")))
-            .or_else(|| same_type().find(|c| !name.is_empty() && c.name.trim().eq_ignore_ascii_case(name)));
+        let mut found = same_type().find(|c| c.id.eq_ignore_ascii_case(text(row, "payloadId")));
+        if found.is_none() && !name.is_empty() {
+            let mut matches = same_type().filter(|c| c.name.trim().eq_ignore_ascii_case(name.trim()));
+            found = matches.next();
+            if matches.next().is_some() {
+                issues.push(format!("Multiple matches: {label}"));
+                continue;
+            }
+        }
         match found {
+            Some(candidate) if !seen.insert(candidate.id.to_ascii_lowercase()) => issues.push(format!("Duplicate member: {label}")),
+            Some(_) if row["intent"].as_str().is_some_and(|v| !INTENTS.contains(&v)) => issues.push(format!("Invalid intent: {label}")),
             Some(candidate) => items.push(PolicySetItemInput {
                 item_type: candidate.item_type.clone(),
                 payload_id: candidate.id.clone(),
                 intent: row["intent"].as_str().map(str::to_string),
             }),
-            None => missing.push(if name.is_empty() { text(row, "payloadId").to_string() } else { name.to_string() }),
+            None if candidates.warnings.iter().any(|w| w.starts_with(source.section)) => issues.push(format!("Could not verify: {label}")),
+            None => issues.push(format!("Missing: {label}")),
         }
     }
-    if missing.is_empty() {
+    if issues.is_empty() {
         return Ok(items);
     }
-    let mut message = format!("This tenant has nothing named {} to put in the set. Restore or create those objects first.", missing.join(", "));
-    if !candidates.warnings.is_empty() {
-        message.push_str(&format!(" Graph didn't list: {}.", candidates.warnings.join("; ")));
-    }
-    Err(message)
+    issues.extend(candidates.warnings);
+    Err(format!("Matched {} of {} items. Create missing objects or resolve duplicates, then check again.\n{}", items.len(), rows.len(), issues.join("\n")))
 }
 
 /// Every set in the tenant, as Graph lists them.
 pub(crate) async fn fetch_policy_sets(access_token: &str) -> Result<Vec<Value>, GraphError> {
-    GraphClient::new().fetch_all_pages(access_token, POLICY_SETS_PATH, "beta", 5000).await
+    GraphClient::new().fetch_all_pages(access_token, POLICY_SETS_PATH, "beta", usize::MAX).await
 }

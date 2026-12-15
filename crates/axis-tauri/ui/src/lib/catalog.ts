@@ -166,6 +166,8 @@ export type SettingValueDraft =
  * `$type` choice plus whichever dependent field that choice requires.
  */
 export type GroupCollectionRow = {
+  /** The row in the original Graph collection. Newly added rows have no source. */
+  sourceIndex?: number;
   children: Record<string, SettingValueDraft>;
   /**
    * Per-row `settingDefinitionId -> settingInstanceTemplateId`. Each row in a
@@ -473,7 +475,8 @@ export function settingDraftSaveError(
     for (const row of draft.rows) {
       for (const [childId, childDraft] of Object.entries(row.children)) {
         const childDetail = dependents[childId];
-        if (!childDetail || childDraft.kind === "unsupported") continue;
+        if (childDraft.kind === "unsupported") return childDraft.reason;
+        if (!childDetail) return `Missing definition for ${childId}. Refresh before saving.`;
         const nested = settingDraftSaveError(childDetail, childDraft, dependents, true);
         if (nested) return nested;
       }
@@ -1061,6 +1064,23 @@ export function wrapSettingInstanceForPolicy(
   return group(asCollection);
 }
 
+/** Only a full group editor may remove a repeated row. A single leaf edit
+ * carries no row order, so the SDK keeps all of its siblings. */
+export function groupRowEdits(edits: Array<{
+  detail: CatalogSettingDetail;
+  original: SettingValueDraft;
+  draft: SettingValueDraft;
+  added: boolean;
+}>) {
+  return edits.flatMap(({ detail, original, draft, added }) => {
+    if (added || draft.kind !== "groupCollection" || original.kind !== "groupCollection" ||
+        !original.rows.some((row) => row.sourceIndex != null)) return [];
+    const sources = draft.rows.map((row) => row.sourceIndex ?? null);
+    if (original.rows.every((_, index) => sources[index] === index)) return [];
+    return [{ definitionId: detail.id, originalCount: original.rows.length, sources }];
+  });
+}
+
 /** Wrap Apple parents and merge siblings that share a group collection. */
 export function instancesReadyForGraph(
   rows: Array<{
@@ -1069,9 +1089,14 @@ export function instancesReadyForGraph(
     byId?: Record<string, CatalogSettingDetail>;
   }>,
   templateRefs?: Record<string, string>,
+  requireAll = false,
 ): Record<string, unknown>[] {
   const wrapped = rows
-    .filter((row) => !isEffectivelyEmptyInstance(row.instance))
+    .filter((row) => {
+      if (!isEffectivelyEmptyInstance(row.instance)) return true;
+      if (requireAll) throw new Error(`Cannot save an empty value for ${row.detail.displayName}.`);
+      return false;
+    })
     .map((row) =>
       wrapSettingInstanceForPolicy(
         row.instance,
@@ -1087,12 +1112,18 @@ export function instancesReadyForGraph(
   const merged = new Map<string, Record<string, unknown>>();
   for (const instance of wrapped) {
     const id = instanceDefinitionId(instance);
-    if (!id) continue;
+    if (!id) {
+      if (requireAll) throw new Error("A setting is missing its definition ID.");
+      continue;
+    }
     const previous = merged.get(id);
     if (!previous) {
       order.push(id);
       merged.set(id, instance);
       continue;
+    }
+    if (requireAll && !(isGroupInstance(previous) && isGroupInstance(instance))) {
+      throw new Error(`Multiple edits target the same setting ${id}.`);
     }
     merged.set(
       id,
@@ -1570,7 +1601,7 @@ export function draftFromSettingInstance(
         }
         children[childId] = draftFromSettingInstance(childInstance, childDetail, dependents);
       }
-      rows.push({ children });
+      rows.push({ children, sourceIndex: rows.length });
     }
     return { kind: "groupCollection", rows };
   }

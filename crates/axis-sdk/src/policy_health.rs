@@ -33,13 +33,13 @@ impl PolicyHealth {
 struct IntuneReportPayload {
     #[serde(default, rename = "Schema", alias = "schema")]
     schema: Vec<ReportColumn>,
-    #[serde(default, rename = "Values", alias = "values")]
+    #[serde(rename = "Values", alias = "values")]
     values: Vec<Value>,
     #[serde(default, rename = "TotalRowCount", alias = "totalRowCount")]
     total_row_count: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ReportColumn {
     #[serde(default, rename = "Column", alias = "column")]
     column: Option<String>,
@@ -72,13 +72,14 @@ pub async fn fetch_configuration_policy_health(
     let mut last_error = None;
     for path in REPORT_PATHS {
         match fetch_report_pages(&client, access_token, path, SELECT, "").await {
-            Ok(payload) => {
-                return Ok(rows_from_report(&payload)
-                    .into_iter()
-                    .filter_map(map_health)
-                    .collect());
+            Ok(rows) => {
+                return rows.into_iter().map(|row| {
+                    validate_report_counts(path, &row, &SELECT[4..9])?;
+                    map_health(row).ok_or_else(|| incomplete_report(path, "A row is missing its identity"))
+                }).collect();
             }
-            Err(error) => last_error = Some(error),
+            Err(error) if error.can_try_alternate_query() => last_error = Some(error),
+            Err(error) => return Err(error),
         }
     }
     Err(last_error.unwrap_or_else(|| GraphError::Request {
@@ -153,13 +154,14 @@ pub async fn fetch_app_install_health(
     let mut last_error = None;
     for path in APP_REPORT_PATHS {
         match fetch_report_pages(&client, access_token, path, APP_SELECT, "").await {
-            Ok(payload) => {
-                return Ok(rows_from_report(&payload)
-                    .into_iter()
-                    .filter_map(map_app_install)
-                    .collect());
+            Ok(rows) => {
+                return rows.into_iter().map(|row| {
+                    validate_report_counts(path, &row, &APP_SELECT[2..])?;
+                    map_app_install(row).ok_or_else(|| incomplete_report(path, "A row is missing its identity"))
+                }).collect();
             }
-            Err(error) => last_error = Some(error),
+            Err(error) if error.can_try_alternate_query() => last_error = Some(error),
+            Err(error) => return Err(error),
         }
     }
     Err(last_error.unwrap_or_else(|| GraphError::Request {
@@ -222,8 +224,7 @@ fn map_app_install(row: Value) -> Option<AppInstallHealth> {
 /// Every row of an Intune `get*` report as an object keyed by column (all columns, `_loc` labels included).
 /// `filter` is the report's own filter, e.g. `(PolicyId eq '…')`; empty for every row.
 pub(crate) async fn fetch_report_rows(access_token: &str, path: &str, filter: &str) -> Result<Vec<Value>, GraphError> {
-    let payload = fetch_report_pages(&GraphClient::new(), access_token, path, &[], filter).await?;
-    Ok(rows_from_report(&payload))
+    fetch_report_pages(&GraphClient::new(), access_token, path, &[], filter).await
 }
 
 /// Per-device status of one classic device configuration (update rings included), from the report
@@ -252,54 +253,68 @@ fn is_guid(value: &str) -> bool {
         && parts.iter().all(|part| part.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+fn incomplete_report(path: &str, reason: &str) -> GraphError {
+    GraphError::Request {
+        status: 502,
+        code: None,
+        message: format!("Incomplete Intune report {path}. {reason}. Refresh to try again."),
+        permission_related: false,
+    }
+}
+
 async fn fetch_report_pages(
     client: &GraphClient,
     access_token: &str,
     path: &str,
     select: &[&str],
     filter: &str,
-) -> Result<IntuneReportPayload, GraphError> {
-    let page_size = 50i64;
-    let base = json!({
-        "select": select,
-        "filter": filter,
-        "skip": 0,
-        "top": page_size,
-    });
-    let first: IntuneReportPayload = client.post_intune_report(access_token, path, &base).await?;
-    let mut values = first.values.clone();
-    let schema = first.schema;
-    let total = first.total_row_count.filter(|value| *value >= 0);
-    let mut skip = values.len() as i64;
-    while skip < 5000 {
-        let done = match total {
-            Some(total) => skip >= total,
-            None => values.len() < page_size as usize || skip == 0,
-        };
-        if done {
-            break;
-        }
-        let page_body = json!({
-            "select": select,
-            "filter": filter,
-            "skip": skip,
-            "top": page_size,
+) -> Result<Vec<Value>, GraphError> {
+    use sha2::{Digest, Sha256};
+    let mut rows = Vec::new();
+    let mut schema: Vec<ReportColumn> = Vec::new();
+    let mut total = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let body = json!({
+            "select": select, "filter": filter, "skip": rows.len(), "top": 50,
         });
-        let page: IntuneReportPayload = client
-            .post_intune_report(access_token, path, &page_body)
-            .await?;
+        let mut page: IntuneReportPayload = client.post_intune_report(access_token, path, &body).await?;
+        if let Some(count) = page.total_row_count.filter(|count| *count >= 0) {
+            if total.is_some_and(|previous| previous != count) {
+                return Err(incomplete_report(path, "The reported total changed while reading pages"));
+            }
+            total = Some(count);
+        }
         if page.values.is_empty() {
+            if total.is_some_and(|count| rows.len() as i64 != count) {
+                return Err(incomplete_report(path, "The report ended before its declared total"));
+            }
             break;
         }
-        let page_len = page.values.len() as i64;
-        values.extend(page.values);
-        skip += page_len;
+        if page.schema.is_empty() {
+            page.schema.clone_from(&schema);
+        } else if schema.is_empty() {
+            schema.clone_from(&page.schema);
+        } else if schema != page.schema {
+            return Err(incomplete_report(path, "Column order changed while reading pages"));
+        }
+        if page.values.iter().any(|row| !row.is_object()
+            && !row.as_array().is_some_and(|cells| !schema.is_empty() && cells.len() == schema.len()))
+        {
+            return Err(incomplete_report(path, "The report returned an unreadable row"));
+        }
+        if !seen.insert(Sha256::digest(serde_json::to_vec(&page.values)?)) {
+            return Err(incomplete_report(path, "The report repeated a page"));
+        }
+        rows.extend(rows_from_report(&page));
+        if let Some(count) = total {
+            if rows.len() as i64 > count {
+                return Err(incomplete_report(path, "The report exceeded its declared total"));
+            }
+            if rows.len() as i64 == count { break; }
+        }
     }
-    Ok(IntuneReportPayload {
-        schema,
-        values,
-        total_row_count: total,
-    })
+    Ok(rows)
 }
 
 fn rows_from_report(payload: &IntuneReportPayload) -> Vec<Value> {
@@ -370,12 +385,26 @@ fn report_string(row: &Value, key: &str) -> String {
     }
 }
 
-fn report_u32(row: &Value, key: &str) -> u32 {
-    match report_field(row, key) {
-        Some(Value::Number(value)) => value.as_u64().or_else(|| value.as_i64().map(|n| n.max(0) as u64)).unwrap_or(0) as u32,
-        Some(Value::String(value)) => value.parse::<f64>().ok().map(|n| n.max(0.0) as u32).unwrap_or(0),
-        _ => 0,
+fn report_count(row: &Value, key: &str) -> Option<u32> {
+    let number = match report_field(row, key)? {
+        Value::Number(value) => value.as_f64()?,
+        Value::String(value) => value.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    (number.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&number)).then_some(number as u32)
+}
+
+fn validate_report_counts(path: &str, row: &Value, columns: &[&str]) -> Result<(), GraphError> {
+    for column in columns {
+        if report_count(row, column).is_none() {
+            return Err(incomplete_report(path, &format!("Missing or invalid count for {column}")));
+        }
     }
+    Ok(())
+}
+
+fn report_u32(row: &Value, key: &str) -> u32 {
+    report_count(row, key).unwrap_or_default()
 }
 
 #[cfg(test)]

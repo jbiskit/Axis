@@ -1,6 +1,6 @@
 use crate::AppState;
 use axis_sdk::{
-    add_directory_group_member, add_settings_to_policy, apply_filter_names, apply_group_metadata, apply_kit_apply,
+    add_directory_group_member, edit_policy_settings, apply_filter_names, apply_group_metadata, apply_kit_apply,
     apply_restore, assign_object_assignments, assignment_capabilities_for, assignment_target_ids,
     attach_catalog_icon, attach_catalog_intunewin, catalog_dependency_chain,
     collect_managed_device_diagnostics, copy_catalog_app_version, create_autopilot_profile,
@@ -10,7 +10,7 @@ use axis_sdk::{
     create_local_pack, create_policy_with_settings, create_policy_with_template,
     create_tenant_script, create_winget_app, decode_access_token_claims, delete_catalog_apps,
     delete_graph_object, delete_managed_device, dest_dir_from_save_as, diff_pack_roots,
-    download_public_icon, drafts_from_graph_assignments, duplicate_graph_object,
+    checked_assignment_drafts, download_public_icon, drafts_from_graph_assignments, duplicate_graph_object_step, DuplicateError,
     enable_laps_for_tenant, export_selected_graph_objects, export_tenant_pack,
     fetch_app_protection_policies, fetch_applied_policy_settings, fetch_assignment_snapshot,
     fetch_autopilot_devices, fetch_autopilot_profile_assigned_devices, fetch_autopilot_profiles,
@@ -73,7 +73,7 @@ use axis_sdk::{
     PackExportOptions, PackExportProgress, PackExportResult, PackImportResult, PackKitSummary,
     PackKitWriteInput, PackWorkspace, PolicySetSummary, PolicySettingIssue, ReadinessReport,
     ReadinessUserHit, RemediationDeviceStatusReport, RestoreApplyResult, RestoreCandidate,
-    RestoreMode, RestorePlan, SaveCatalogAppInput, SelectedExportResult, SessionMode,
+    RestoreMode, RestoreOptions, RestorePlan, RestoreStep, SaveCatalogAppInput, SelectedExportResult, SessionMode,
     SettingConflictDetail, SettingsCatalogPlatform, SnapshotManifest, StoreCatalogHit,
     StoreCatalogManifest, TenantScriptSummary, UpdateAutopilotProfileInput,
     UpdateCompliancePolicyInput, UpdateEnrollmentLimitInput,
@@ -426,7 +426,8 @@ pub async fn catalog_dependency_chain_cmd(
 ) -> Result<CatalogDependencyChain, String> {
     let app = require_catalog_package(&state, source_root.as_deref(), &app_path)?;
     let root = catalog_root(&state, source_root.as_deref())?;
-    catalog_dependency_chain(&root.to_string_lossy(), &app.to_string_lossy())
+    tokio::task::spawn_blocking(move || catalog_dependency_chain(&root.to_string_lossy(), &app.to_string_lossy()))
+        .await.map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
 }
 
@@ -437,7 +438,9 @@ pub async fn read_catalog_app_config_cmd(
     source_root: Option<String>,
 ) -> Result<CatalogAppDocument, String> {
     let app = require_catalog_package(&state, source_root.as_deref(), &app_path)?;
-    read_catalog_app_config(&app.to_string_lossy()).map_err(|error| error.to_string())
+    tokio::task::spawn_blocking(move || read_catalog_app_config(&app.to_string_lossy()))
+        .await.map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -447,10 +450,11 @@ pub async fn save_catalog_app_config_cmd(
     input: SaveCatalogAppInput,
 ) -> Result<CatalogAppDocument, String> {
     let app = require_catalog_package(&state, source_root.as_deref(), &input.app_path)?;
-    save_catalog_app_config(SaveCatalogAppInput {
+    tokio::task::spawn_blocking(move || save_catalog_app_config(SaveCatalogAppInput {
         app_path: app.to_string_lossy().into_owned(),
         config: input.config,
-    })
+    }))
+    .await.map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())
 }
 
@@ -567,6 +571,7 @@ pub async fn upload_catalog_intunewin_cmd(
     state: State<'_, AppState>,
     app_path: String,
     source_root: Option<String>,
+    expected_selection: String,
     existing_app_id: Option<String>,
     content_only: Option<bool>,
 ) -> Result<Win32UploadResult, String> {
@@ -579,6 +584,7 @@ pub async fn upload_catalog_intunewin_cmd(
     upload_catalog_win32(
         &token,
         &package,
+        &expected_selection,
         existing_app_id.as_deref(),
         content_only.unwrap_or(false),
         |progress| {
@@ -677,6 +683,8 @@ pub async fn apply_pack_kit_cmd(
     kit_rel_path: String,
     mode: String,
     keys: Vec<String>,
+    expected_live_ids: std::collections::HashMap<String, String>,
+    retry_step: Option<RestoreStep>,
 ) -> Result<KitApplyResult, String> {
     ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
@@ -691,7 +699,8 @@ pub async fn apply_pack_kit_cmd(
         return Err("Select at least one object to apply.".into());
     }
     let exchange = pack_admin_tokens(&state).await;
-    apply_kit_apply(&token, &exchange, &root, kit_rel_path.trim(), mode, &keys, |message| {
+    let options = RestoreOptions { expected_live_ids, retry_step, ..Default::default() };
+    apply_kit_apply(&token, &exchange, &root, kit_rel_path.trim(), mode, &keys, options, |message| {
         let _ = app.emit(KIT_APPLY_PROGRESS_EVENT, &message);
     })
     .await
@@ -774,6 +783,8 @@ pub async fn apply_pack_changes_cmd(
     kit_rel_path: Option<String>,
     add_keys: Vec<String>,
     update_keys: Vec<String>,
+    expected_live_ids: std::collections::HashMap<String, String>,
+    retry_step: Option<RestoreStep>,
 ) -> Result<PackApplyChangesResult, String> {
     ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
@@ -805,18 +816,32 @@ pub async fn apply_pack_changes_cmd(
         let progress = |message: String| {
             let _ = app.emit(KIT_APPLY_PROGRESS_EVENT, &message);
         };
-        let (items, added, updated, skipped, failed, warnings) = match kit.as_deref() {
-            Some(kit) => {
-                let result = apply_kit_apply(&token, &exchange, &root, kit, mode, keys, progress)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                (result.items, result.added, result.updated, result.skipped, result.failed, result.warnings)
-            }
-            None => {
-                let result = apply_restore(&token, &exchange, &root, "pack", mode, keys, false, progress)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                (result.items, result.added, result.updated, result.skipped, result.failed, result.warnings)
+        let options = RestoreOptions {
+            expected_live_ids: expected_live_ids.clone(),
+            retry_step,
+            ..Default::default()
+        };
+        let batch = match kit.as_deref() {
+            Some(kit) => apply_kit_apply(&token, &exchange, &root, kit, mode, keys, options, progress)
+                .await.map(|r| (r.items, r.added, r.updated, r.skipped, r.failed, r.warnings)),
+            None => apply_restore(&token, &exchange, &root, "pack", mode, keys, options, progress)
+                .await.map(|r| (r.items, r.added, r.updated, r.skipped, r.failed, r.warnings)),
+        };
+        let (items, added, updated, skipped, failed, warnings) = match batch {
+            Ok(result) => result,
+            Err(error) => {
+                let reason = error.to_string();
+                out.failed += keys.len() as u32;
+                out.items.extend(keys.iter().map(|key| axis_sdk::RestorePlanItem {
+                    key: key.clone(),
+                    kind: key.split("::").next().unwrap_or_default().into(),
+                    display_name: key.clone(),
+                    status: axis_sdk::RestoreItemStatus::Failed,
+                    live_id: None,
+                    message: Some(reason.clone()),
+                    retry_step: None,
+                }));
+                continue;
             }
         };
         out.items.extend(items);
@@ -929,8 +954,7 @@ pub async fn client_container_list_snapshots_cmd(
 pub struct ClientSnapshotExportResult {
     pub snapshot: SnapshotManifest,
     pub pack: PackExportResult,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub report: Option<EnvironmentReport>,
+    pub report_warnings: Vec<String>,
     pub status: ClientContainerStatus,
 }
 
@@ -986,8 +1010,9 @@ pub async fn client_container_export_snapshot_cmd(
     };
 
     let exchange = pack_admin_tokens(&state).await;
-    let pack = match export_tenant_pack(
-        &token,
+    let reads = axis_sdk::SnapshotReads::new(&token);
+    let pack = match axis_sdk::export_snapshot_pack(
+        &reads,
         &exchange,
         &pack_root,
         options,
@@ -1014,8 +1039,8 @@ pub async fn client_container_export_snapshot_cmd(
         .map(str::to_string)
         .collect::<Vec<_>>();
     let prepared_for = status.manifest.as_ref().map(|m| m.name.clone());
-    let report = match generate_environment_report(
-        &token,
+    let report = match axis_sdk::generate_snapshot_report(
+        reads,
         &axis_version,
         prepared_for.as_deref(),
         None,
@@ -1028,39 +1053,30 @@ pub async fn client_container_export_snapshot_cmd(
     .await
     {
         Ok(report) => {
-            let html_name = report.suggested_name.clone();
-            let md_name = report.suggested_markdown_name.clone();
-            if let Err(error) = std::fs::write(report_root.join(&html_name), report.html.as_bytes())
+            if let Err(error) =
+                std::fs::write(report_root.join(&report.suggested_name), report.html.as_bytes())
             {
                 let _ = std::fs::remove_dir_all(&snap_root);
                 return Err(format!("Failed to write environment report HTML: {error}"));
             }
             if let Err(error) =
-                std::fs::write(report_root.join(&md_name), report.markdown.as_bytes())
+                std::fs::write(report_root.join(&report.suggested_markdown_name), report.markdown.as_bytes())
             {
                 let _ = std::fs::remove_dir_all(&snap_root);
                 return Err(format!(
                     "Failed to write environment report Markdown: {error}"
                 ));
             }
-            Some(report)
+            report
         }
         Err(error) => {
-            // Pack already written — keep snapshot, surface report failure as warning via None
-            // and a soft error string is worse UX than failing the whole snapshot. Fail the
-            // snapshot so callers know the export is incomplete.
             let _ = std::fs::remove_dir_all(&snap_root);
             return Err(format!("Environment report failed: {error}"));
         }
     };
 
-    let report_html = report
-        .as_ref()
-        .map(|r| format!("{}/{}", SNAPSHOT_REPORT_DIR, r.suggested_name));
-    let report_markdown = report
-        .as_ref()
-        .map(|r| format!("{}/{}", SNAPSHOT_REPORT_DIR, r.suggested_markdown_name));
-    let report_object_count = report.as_ref().map(|r| r.object_count);
+    let report_html = format!("{}/{}", SNAPSHOT_REPORT_DIR, report.suggested_name);
+    let report_markdown = format!("{}/{}", SNAPSHOT_REPORT_DIR, report.suggested_markdown_name);
     discard_if_container_closed(&state, &root, &snap_root)?;
 
     let snapshot = finalize_snapshot(
@@ -1072,9 +1088,9 @@ pub async fn client_container_export_snapshot_cmd(
         pack.files_written,
         pack.catalog_count,
         pack.include_count,
-        report_html.as_deref(),
-        report_markdown.as_deref(),
-        report_object_count,
+        Some(&report_html),
+        Some(&report_markdown),
+        Some(report.object_count),
         Some(&axis_version),
     )
     .map_err(|error| error.to_string())?;
@@ -1084,7 +1100,7 @@ pub async fn client_container_export_snapshot_cmd(
     Ok(ClientSnapshotExportResult {
         snapshot,
         pack,
-        report,
+        report_warnings: report.warnings,
         status,
     })
 }
@@ -1258,6 +1274,8 @@ pub async fn client_container_restore_apply_cmd(
     mode: String,
     keys: Vec<String>,
     restore_assignments: Option<bool>,
+    expected_live_ids: std::collections::HashMap<String, String>,
+    retry_step: Option<RestoreStep>,
 ) -> Result<RestoreApplyResult, String> {
     ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
@@ -1289,7 +1307,11 @@ pub async fn client_container_restore_apply_cmd(
         snapshot_id.trim(),
         mode,
         &keys,
-        restore_assignments.unwrap_or(false),
+        RestoreOptions {
+            restore_assignments: restore_assignments.unwrap_or(false),
+            expected_live_ids,
+            retry_step,
+        },
         |message| {
             let _ = app.emit(RESTORE_PROGRESS_EVENT, &message);
         },
@@ -1655,9 +1677,9 @@ where
     };
 
     match live.await {
-        Ok(list) => Ok(InventoryResponse {
+        Ok(mut list) => Ok(InventoryResponse {
+            error: list.warning.take(),
             list,
-            error: None,
             mode: "live",
         }),
         Err(error) => Ok(InventoryResponse {
@@ -1955,6 +1977,17 @@ pub async fn create_named_location_cmd(
     axis_sdk::create_named_location(&token, location)
         .await
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn configuration_policy_impact_cmd(
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, u32>, String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    let rows = axis_sdk::fetch_configuration_policy_health(&token)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(rows.into_iter().map(|row| (row.policy_id.clone(), row.targeted_devices())).collect())
 }
 
 /// Per-device rows for a classic device configuration (update rings): the portal's Device status report.
@@ -3305,6 +3338,12 @@ pub async fn save_policy_set_cmd(
     axis_sdk::save_policy_set(&token, input).await.map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub async fn preview_policy_set_import_cmd(state: State<'_, AppState>, document: Value) -> Result<usize, String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::preview_policy_set_import(&token, &document).await
+}
+
 /// Apps, policies and profiles in this tenant a policy set can hold.
 #[tauri::command]
 pub async fn policy_set_candidates_cmd(state: State<'_, AppState>) -> Result<axis_sdk::PolicySetCandidates, String> {
@@ -3418,6 +3457,8 @@ pub async fn add_settings_to_policy_cmd(
     state: State<'_, AppState>,
     policy_id: String,
     settings: Vec<Value>,
+    remove_definition_ids: Option<Vec<String>>,
+    group_rows: Option<Vec<axis_sdk::SettingGroupRows>>,
 ) -> Result<CreateCatalogPolicyResponse, String> {
     ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
@@ -3427,7 +3468,9 @@ pub async fn add_settings_to_policy_cmd(
             mode: "live",
         });
     };
-    match add_settings_to_policy(&token, &policy_id, &settings).await {
+    let removals = remove_definition_ids.unwrap_or_default();
+    let groups = group_rows.unwrap_or_default();
+    match edit_policy_settings(&token, &policy_id, &settings, &removals, &groups).await {
         Ok(()) => Ok(CreateCatalogPolicyResponse {
             policy: Some(CreatedCatalogPolicy {
                 id: policy_id,
@@ -4620,6 +4663,7 @@ pub async fn duplicate_graph_object_cmd(
     display_name: Option<String>,
     description: Option<String>,
     copy_assignments: Option<bool>,
+    resume_id: Option<String>,
 ) -> Result<DuplicateGraphObjectResponse, String> {
     ensure_write_allowed(&state).await?;
     let Some(token) = session_token(&state).await? else {
@@ -4628,19 +4672,24 @@ pub async fn duplicate_graph_object_cmd(
             error: Some("Not signed in.".into()),
         });
     };
-    match duplicate_graph_object(
+    match duplicate_graph_object_step(
         &token,
         &kind,
         &id,
         display_name.as_deref(),
         description.as_deref(),
         copy_assignments.unwrap_or(false),
+        resume_id.as_deref(),
     )
     .await
     {
         Ok(object) => Ok(DuplicateGraphObjectResponse {
             object: Some(object),
             error: None,
+        }),
+        Err(DuplicateError::Definitions { object, source }) => Ok(DuplicateGraphObjectResponse {
+            object: Some(object),
+            error: Some(source.to_string()),
         }),
         Err(error) => Ok(DuplicateGraphObjectResponse {
             object: None,
@@ -4924,6 +4973,17 @@ pub async fn fetch_verified_domains_cmd(state: State<'_, AppState>) -> Result<In
 }
 
 #[tauri::command]
+pub async fn search_directory_devices_cmd(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<DirectoryGroupMember>, String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::search_directory_devices(&token, &query)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn search_directory_groups_cmd(
     state: State<'_, AppState>,
     query: String,
@@ -5015,12 +5075,18 @@ pub async fn load_assignment_workspace_cmd(
     kind: String,
     assignments: Vec<Value>,
     object_odata_type: Option<String>,
+    for_replacement: Option<bool>,
 ) -> Result<AssignmentWorkspaceResponse, String> {
     let odata = object_odata_type.as_deref();
     let capabilities = assignment_capabilities_for(&kind, odata);
-    let Some(token) = session_token(&state).await? else {
+    let mut drafts = if for_replacement.unwrap_or(false) {
+        checked_assignment_drafts(&kind, odata, &assignments).map_err(|error| error.to_string())?
+    } else {
         let mut drafts = drafts_from_graph_assignments(&assignments, capabilities.supports_intent);
         normalize_assignment_drafts_for(&kind, odata, &mut drafts);
+        drafts
+    };
+    let Some(token) = session_token(&state).await? else {
         return Ok(AssignmentWorkspaceResponse {
             drafts,
             filters: Vec::new(),
@@ -5030,8 +5096,7 @@ pub async fn load_assignment_workspace_cmd(
         });
     };
 
-    let mut drafts = drafts_from_graph_assignments(&assignments, capabilities.supports_intent);
-    normalize_assignment_drafts_for(&kind, odata, &mut drafts);
+    let mut lookup_warning = None;
     let group_ids: Vec<String> = drafts
         .iter()
         .filter_map(|draft| draft.group_id.clone())
@@ -5040,13 +5105,8 @@ pub async fn load_assignment_workspace_cmd(
         match resolve_directory_groups(&token, &group_ids).await {
             Ok(groups) => apply_group_metadata(&mut drafts, &groups),
             Err(error) => {
-                return Ok(AssignmentWorkspaceResponse {
-                    drafts,
-                    filters: Vec::new(),
-                    capabilities,
-                    filters_error: None,
-                    error: Some(error.to_string()),
-                });
+                // Group IDs are present and remain editable when names are unavailable.
+                lookup_warning = Some(format!("Could not resolve group names. {error}"));
             }
         }
     }
@@ -5071,7 +5131,10 @@ pub async fn load_assignment_workspace_cmd(
         drafts,
         filters,
         capabilities,
-        filters_error,
+        filters_error: match (lookup_warning, filters_error) {
+            (Some(left), Some(right)) => Some(format!("{left} {right}")),
+            (left, right) => left.or(right),
+        },
         error: None,
     })
 }

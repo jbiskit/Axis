@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   createWinGetApp,
   fetchStoreCatalogManifest,
   searchStoreCatalog,
   type StoreCatalogHit,
+  type StoreCatalogManifest,
 } from "../../lib/tauri";
 import type { MobileAppSummary } from "../../types/inventory";
 import { InstallBehaviorToggle } from "./StoreAppEditor";
@@ -22,6 +23,8 @@ export function CreateStoreAppDialog({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState("");
+  const [manifest, setManifest] = useState<StoreCatalogManifest | null>(null);
+  const manifestRequest = useRef(0);
   const [displayName, setDisplayName] = useState("");
   const [publisher, setPublisher] = useState("");
   const [description, setDescription] = useState("");
@@ -36,11 +39,14 @@ export function CreateStoreAppDialog({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    manifestRequest.current++;
     if (!open) return;
     setSearch("");
     setHits([]);
     setSearchError(null);
     setSelectedId("");
+    setManifest(null);
+    setLoadingManifest(false);
     setDisplayName("");
     setPublisher("");
     setDescription("");
@@ -90,6 +96,8 @@ export function CreateStoreAppDialog({
   if (!open) return null;
 
   async function selectHit(hit: StoreCatalogHit) {
+    const request = ++manifestRequest.current;
+    setManifest(null);
     setSelectedId(hit.packageIdentifier);
     setDisplayName(hit.packageName);
     setPublisher(hit.publisher);
@@ -104,7 +112,9 @@ export function CreateStoreAppDialog({
     setLoadingManifest(true);
     try {
       const response = await fetchStoreCatalogManifest(hit.packageIdentifier);
+      if (request !== manifestRequest.current) return;
       if (response.manifest) {
+        setManifest(response.manifest);
         setDisplayName(response.manifest.packageName);
         setPublisher(response.manifest.publisher);
         setDeveloper(response.manifest.publisher);
@@ -112,24 +122,24 @@ export function CreateStoreAppDialog({
         setInformationUrl(response.manifest.informationUrl ?? "");
         setPrivacyUrl(response.manifest.privacyInformationUrl ?? "");
         setRunAsAccount(response.manifest.runAsAccount === "user" ? "user" : "system");
-      } else if (response.error) {
-        setError(response.error);
+      } else {
+        setError(response.error || "Could not load package details.");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load package details.");
+      if (request === manifestRequest.current) setError(err instanceof Error ? err.message : "Could not load package details.");
     } finally {
-      setLoadingManifest(false);
+      if (request === manifestRequest.current) setLoadingManifest(false);
     }
   }
 
   async function create() {
-    if (!selectedId || !displayName.trim() || !publisher.trim()) return;
+    if (!manifest || !displayName.trim() || !publisher.trim()) return;
     setBusy(true);
     setError(null);
     try {
       const response = await createWinGetApp({
         displayName: displayName.trim(),
-        packageIdentifier: selectedId,
+        packageIdentifier: manifest.packageIdentifier,
         publisher: publisher.trim(),
         description: description.trim() || null,
         developer: developer.trim() || null,
@@ -151,7 +161,7 @@ export function CreateStoreAppDialog({
     }
   }
 
-  const canCreate = Boolean(selectedId && displayName.trim() && publisher.trim()) && !busy && !loadingManifest;
+  const canCreate = Boolean(manifest && displayName.trim() && publisher.trim()) && !busy && !loadingManifest;
 
   return (
     <div
@@ -218,7 +228,7 @@ export function CreateStoreAppDialog({
           {selectedId ? (
             <div className="win32-grid" style={{ marginTop: "0.75rem" }}>
               <p className="muted" style={{ gridColumn: "1 / -1", margin: 0 }}>
-                {loadingManifest ? "Loading package details…" : `Package ${selectedId}`}
+                {loadingManifest ? "Loading package details…" : `${manifest?.win32Installer ? "Microsoft Store (Win32)" : "Package"} · ${selectedId}`}
               </p>
               <label className="device-field">
                 Display name
@@ -259,11 +269,13 @@ export function CreateStoreAppDialog({
               <label className="device-field" style={{ gridColumn: "1 / -1" }}>
                 Install behavior
                 <span className="muted" style={{ display: "block", fontSize: "0.7rem", marginBottom: "0.25rem" }}>
-                  System installs for the device. User installs for the signed-in user.
+                  {manifest?.fixedInstallScope
+                    ? "The publisher specifies the install behavior for this Win32 app."
+                    : "System installs for the device. User installs for the signed-in user."}
                 </span>
                 <InstallBehaviorToggle
                   runAsAccount={runAsAccount}
-                  disabled={busy || loadingManifest}
+                  disabled={busy || loadingManifest || manifest?.fixedInstallScope}
                   onChange={setRunAsAccount}
                 />
               </label>

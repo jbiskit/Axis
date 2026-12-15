@@ -304,7 +304,7 @@ export function PackDriftView({ sourceId, signedIn }: { sourceId: string; signed
             </button>
           </div>
 
-          {importResult ? <ApplyResult result={importResult} /> : null}
+          {importResult ? <ApplyResult result={importResult} packRoot={packRoot} kitRelPath={kitRel || null} onChange={setImportResult} /> : null}
 
           {!plan ? (
             <PackContents

@@ -2,7 +2,11 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::hash::BuildHasher;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::write_log;
 
@@ -12,8 +16,14 @@ const GRAPH_BASE: &str = "https://graph.microsoft.com";
 /// `Retry-After`; without one, back off 2s, 4s, 8s … up to `MAX_BACKOFF_SECS`.
 const MAX_RETRIES: u32 = 5;
 const MAX_BACKOFF_SECS: u64 = 30;
-/// A `Retry-After` longer than this is capped, so one request cannot hang the UI.
-const MAX_RETRY_AFTER_SECS: u64 = 120;
+/// Return a retry-later error for long pauses instead of shortening Graph's delay.
+const MAX_INLINE_WAIT: Duration = Duration::from_secs(120);
+
+/// Shared by the dashboard, the title bar inventories, exports and inspectors.
+/// A permit lasts through body consumption, never through a backoff sleep.
+static REQUESTS: Semaphore = Semaphore::const_new(12);
+pub(crate) const READ_CONCURRENCY: usize = 6;
+static COOLDOWNS: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
 
 /// Sent each time a request is throttled and is about to be retried.
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +35,19 @@ pub struct ThrottleNotice {
     pub attempt: u32,
     pub max_attempts: u32,
     pub wait_ms: u64,
+}
+
+/// Start the next independent read as soon as any slot becomes free. Build
+/// the futures before polling so callers can borrow the client and input rows.
+pub(crate) async fn read_in_order<F: std::future::Future>(reads: Vec<F>) -> Vec<F::Output> {
+    use futures::StreamExt;
+    let mut results: Vec<_> = futures::stream::iter(reads.into_iter().enumerate())
+        .map(|(index, read)| async move { (index, read.await) })
+        .buffer_unordered(READ_CONCURRENCY)
+        .collect()
+        .await;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 type ThrottleListener = Box<dyn Fn(ThrottleNotice) + Send + Sync>;
@@ -46,7 +69,7 @@ fn retry_wait(response: &reqwest::Response, attempt: u32) -> std::time::Duration
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
     let secs = match header {
-        Some(secs) => secs.clamp(1, MAX_RETRY_AFTER_SECS),
+        Some(secs) => secs.max(1),
         None => (2u64 << attempt.min(4)).min(MAX_BACKOFF_SECS),
     };
     std::time::Duration::from_secs(secs)
@@ -76,6 +99,12 @@ impl GraphError {
                 ..
             }
         )
+    }
+
+    /// A different filter or expansion may succeed on a rejected query.
+    /// Never start another pagination pass on throttling, timeouts or a dropped connection.
+    pub(crate) fn can_try_alternate_query(&self) -> bool {
+        matches!(self.status(), Some(400 | 403 | 404 | 405 | 422 | 501))
     }
 
     pub fn status(&self) -> Option<u16> {
@@ -109,18 +138,94 @@ struct GraphErrorDetail {
     message: Option<String>,
 }
 
+// Group sibling requests without keeping an account, URL, or bearer value in memory
+// after the request. An account switch must not inherit another session's wait.
+fn throttle_bucket(request: &reqwest::Request) -> u64 {
+    static HASHER: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
+    let mut path = request.url().path().trim_start_matches('/').split('/').skip(1);
+    HASHER.get_or_init(Default::default).hash_one((
+        request.headers().get(reqwest::header::AUTHORIZATION),
+        request.method(),
+        path.next(),
+        path.next(),
+    ))
+}
+
+fn retry_later(status: StatusCode, wait: Duration) -> GraphError {
+    GraphError::Request {
+        status: status.as_u16(),
+        code: None,
+        message: format!(
+            "Microsoft Graph is busy. Try again in {} seconds.",
+            wait.as_secs().saturating_add((wait.subsec_nanos() != 0) as u64),
+        ),
+        permission_related: false,
+    }
+}
+
+async fn request_slot(bucket: u64) -> Result<SemaphorePermit<'static>, GraphError> {
+    loop {
+        let slot = REQUESTS.acquire().await.expect("Graph request queue stays open");
+        // Recheck after queueing. A sibling may have received a 429 in the meantime.
+        let wait = {
+            let mut pauses = COOLDOWNS.lock().unwrap_or_else(|error| error.into_inner());
+            let now = Instant::now();
+            pauses.retain(|(_, until)| *until > now);
+            pauses.iter().find(|(key, _)| *key == bucket).map(|(_, until)| *until - now)
+        };
+        let Some(wait) = wait else { return Ok(slot) };
+        drop(slot);
+        if wait > MAX_INLINE_WAIT {
+            return Err(retry_later(StatusCode::TOO_MANY_REQUESTS, wait));
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+
+fn pause_bucket(bucket: u64, wait: Duration) {
+    let Some(until) = Instant::now().checked_add(wait) else { return };
+    let mut pauses = COOLDOWNS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((_, previous)) = pauses.iter_mut().find(|(key, _)| *key == bucket) {
+        *previous = (*previous).max(until);
+    } else {
+        pauses.push((bucket, until));
+    }
+}
+
+struct GraphResponse {
+    inner: reqwest::Response,
+    _slot: SemaphorePermit<'static>,
+}
+
+impl GraphResponse {
+    fn status(&self) -> StatusCode {
+        self.inner.status()
+    }
+
+    async fn json<T: DeserializeOwned>(self) -> Result<T, reqwest::Error> {
+        self.inner.json().await
+    }
+
+    async fn text(self) -> Result<String, reqwest::Error> {
+        self.inner.text().await
+    }
+}
+
 pub struct GraphClient {
     http: reqwest::Client,
 }
 
 impl Default for GraphClient {
     fn default() -> Self {
-        // reqwest sends no User-Agent by default; Information Protection label APIs expect one.
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("Axis/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_default();
-        Self { http }
+        // Clones share the connection pool. Authorization stays on individual requests.
+        static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+        let http = HTTP.get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(concat!("Axis/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .unwrap_or_default()
+        });
+        Self { http: http.clone() }
     }
 }
 
@@ -406,45 +511,79 @@ impl GraphClient {
     /// again. A 503 or 504 can arrive after a POST was carried out, so those are
     /// only retried for GET, PUT, PATCH, and DELETE, where repeating is harmless.
     /// The last throttled response is returned when retries run out.
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, reqwest::Error> {
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<GraphResponse, GraphError> {
+        let mut request = request.build()?;
+        // A stalled read must eventually give its slot back to other screens.
+        if request.method() == Method::GET && request.timeout().is_none() {
+            *request.timeout_mut() = Some(Duration::from_secs(120));
+        }
+        let bucket = throttle_bucket(&request);
         let mut attempt = 0;
         loop {
-            // A streamed body cannot be cloned; send it once.
-            let Some(next) = request.try_clone() else {
-                return request.send().await;
-            };
-            let next = next.build()?;
-            let repeatable = next.method() != Method::POST;
-            let response = self.http.execute(next).await?;
+            let slot = request_slot(bucket).await?;
+            let repeatable = request.method() != Method::POST;
+            let next = request.try_clone();
+            let response = self.http.execute(request).await?;
             let status = response.status();
             let retry = status == StatusCode::TOO_MANY_REQUESTS || (repeatable && is_throttled(status));
-            if !retry || attempt >= MAX_RETRIES {
-                return Ok(response);
+            if !retry {
+                return Ok(GraphResponse { inner: response, _slot: slot });
             }
             let wait = retry_wait(&response, attempt);
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                pause_bucket(bucket, wait);
+            }
+            // Never replay a streamed request or an ambiguous POST.
+            let Some(next) = next.filter(|_| attempt < MAX_RETRIES) else {
+                return Ok(GraphResponse { inner: response, _slot: slot });
+            };
+            if wait > MAX_INLINE_WAIT {
+                return Err(retry_later(status, wait));
+            }
             attempt += 1;
             if let Some(listener) = THROTTLE_LISTENER.get() {
                 let url = response.url();
                 listener(ThrottleNotice {
-                    status: response.status().as_u16(),
+                    status: status.as_u16(),
                     path: url.path().trim_start_matches("/beta").trim_start_matches("/v1.0").to_string(),
                     attempt,
                     max_attempts: MAX_RETRIES,
                     wait_ms: wait.as_millis() as u64,
                 });
             }
+            drop(response);
+            drop(slot);
             tokio::time::sleep(wait).await;
+            request = next;
         }
     }
 
     /// GET an object's current state for the write log. `None` when it cannot be read.
     pub(crate) async fn read_state(&self, access_token: &str, version: &str, path: &str) -> Option<Value> {
         let url = format!("{GRAPH_BASE}/{version}{path}");
+        if path.ends_with("/assignments") {
+            let rows = self.fetch_all_pages::<Value>(access_token, path, version, usize::MAX).await.ok()?;
+            if rows.iter().any(|row| !row["target"].is_object()) {
+                return None;
+            }
+            return Some(json!({ "value": rows }));
+        }
         let response = self.send(self.http.get(url).bearer_auth(access_token)).await.ok()?;
         if !response.status().is_success() {
             return None;
         }
-        response.json::<Value>().await.ok()
+        let mut state = response.json::<Value>().await.ok()?;
+        self.complete_expansion(access_token, &mut state, "settings").await.ok()?;
+        if path.ends_with("?$expand=settings") {
+            let rows = state["settings"].as_array()?;
+            if state["settingCount"].as_u64().is_some_and(|count| count != rows.len() as u64)
+                || rows.iter().any(|row| !row["settingInstance"].is_object())
+            {
+                return None;
+            }
+            crate::settings_catalog::validate_setting_collection(rows).ok()?;
+        }
+        Some(state)
     }
 
     /// GET with extra headers and no ConsistencyLevel (BitLocker / LAPS).
@@ -593,10 +732,8 @@ impl GraphClient {
         Ok(serde_json::from_value(result?)?)
     }
 
-    /// Count a Graph collection. Prefer `@odata.count` when the resource allows
-    /// it. Several Intune beta APIs reject `$count` (and `$top=0`) — skip those
-    /// and page `$select=id&$top=100` with `ConsistencyLevel: eventual`, matching
-    /// Next.js `graphCount`.
+    /// Only try another query shape when the service rejects a query option.
+    /// A transport failure or exhausted retry is not a reason to restart pagination.
     pub async fn count(
         &self,
         access_token: &str,
@@ -614,18 +751,8 @@ impl GraphClient {
                         return Ok(count);
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error,
-                        GraphError::Request {
-                            permission_related: true,
-                            ..
-                        }
-                    ) =>
-                {
-                    return Err(error);
-                }
-                Err(_) => {}
+                Err(error) if matches!(error.status(), Some(400 | 405 | 501)) => {}
+                Err(error) => return Err(error),
             }
         }
 
@@ -634,21 +761,10 @@ impl GraphClient {
             .await
         {
             Ok(total) => Ok(total),
-            Err(error)
-                if matches!(
-                    error,
-                    GraphError::Request {
-                        permission_related: true,
-                        ..
-                    }
-                ) =>
-            {
-                Err(error)
+            Err(error) if matches!(error.status(), Some(400 | 405 | 501)) => {
+                self.count_by_paging(access_token, path, version, false).await
             }
-            Err(_) => {
-                self.count_by_paging(access_token, path, version, false)
-                    .await
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -665,9 +781,13 @@ impl GraphClient {
             "$top=100"
         };
         let mut url = format!("{GRAPH_BASE}/{version}{}", append_query(path, query));
+        let mut visited = std::collections::HashSet::new();
         let mut total = 0u32;
 
-        while !url.is_empty() {
+        loop {
+            if !url.starts_with("https://graph.microsoft.com/") || !visited.insert(url.clone()) {
+                return Err(incomplete_page());
+            }
             let mut request = self.http.get(&url).bearer_auth(access_token);
             request = request.header("ConsistencyLevel", "eventual");
             let response = self.send(request).await?;
@@ -680,9 +800,10 @@ impl GraphClient {
                 ));
             }
 
-            let page: GraphCollection<serde_json::Value> = response.json().await?;
+            let page: GraphCollection<serde::de::IgnoredAny> = response.json().await?;
             total = total.saturating_add(page.value.len() as u32);
-            url = page.next_link.unwrap_or_default();
+            let Some(next) = page.next_link else { break };
+            url = next;
         }
 
         Ok(total)
@@ -712,6 +833,31 @@ impl GraphClient {
         ))
     }
 
+    /// Finish a paged navigation property before using an expanded object as a write baseline.
+    pub(crate) async fn complete_expansion(
+        &self,
+        access_token: &str,
+        object: &mut Value,
+        field: &str,
+    ) -> Result<(), GraphError> {
+        let key = format!("{field}@odata.nextLink");
+        if let Some(link) = object.get(&key) {
+            let url = link.as_str().filter(|url| !url.is_empty()).ok_or_else(incomplete_page)?;
+            let rest = self.collect_pages::<Value>(access_token, url.to_string(), usize::MAX, false).await?;
+            object[field].as_array_mut().ok_or_else(incomplete_page)?.extend(rest);
+            if let Some(map) = object.as_object_mut() {
+                map.remove(&key);
+            }
+        }
+        if let Some(count) = object.get(format!("{field}@odata.count")) {
+            let count = count.as_u64().ok_or_else(incomplete_page)?;
+            if object[field].as_array().is_none_or(|rows| rows.len() as u64 != count) {
+                return Err(incomplete_page());
+            }
+        }
+        Ok(())
+    }
+
     pub async fn fetch_all_pages<T: DeserializeOwned + Send + 'static>(
         &self,
         access_token: &str,
@@ -719,12 +865,68 @@ impl GraphClient {
         version: &str,
         max_items: usize,
     ) -> Result<Vec<T>, GraphError> {
-        let mut url = format!("{GRAPH_BASE}/{version}{path}");
+        self.collect_pages(access_token, format!("{GRAPH_BASE}/{version}{path}"), max_items, true).await
+    }
+
+    /// Intune can report the first page size as @odata.count even when more settings follow.
+    pub(crate) async fn fetch_policy_settings(
+        &self,
+        access_token: &str,
+        policy_id: &str,
+        setting_count: u64,
+    ) -> Result<Vec<Value>, GraphError> {
+        let path = format!("/deviceManagement/configurationPolicies/{policy_id}/settings");
+        let url = format!("{GRAPH_BASE}/beta{path}?$top=1000");
+        let rows = self.collect_pages(access_token, url, usize::MAX, false).await?;
+        if rows.len() as u64 != setting_count {
+            return Err(GraphError::Request {
+                status: 502,
+                code: None,
+                message: format!("GET {path} returned {} settings, expected {setting_count}. Refresh before saving.", rows.len()),
+                permission_related: false,
+            });
+        }
+        Ok(rows)
+    }
+
+    async fn collect_pages<T: DeserializeOwned + Send>(
+        &self,
+        access_token: &str,
+        url: String,
+        max_items: usize,
+        check_collection_count: bool,
+    ) -> Result<Vec<T>, GraphError> {
         let mut items = Vec::new();
+        self.visit_pages(access_token, url, max_items, check_collection_count, |page: Vec<T>| items.extend(page)).await?;
+        Ok(items)
+    }
 
-        while !url.is_empty() && items.len() < max_items {
+    pub(crate) async fn for_each_page<T: DeserializeOwned + Send>(
+        &self,
+        access_token: &str,
+        path: &str,
+        version: &str,
+        visit: impl FnMut(Vec<T>) + Send,
+    ) -> Result<(), GraphError> {
+        self.visit_pages(access_token, format!("{GRAPH_BASE}/{version}{path}"), usize::MAX, true, visit).await
+    }
+
+    async fn visit_pages<T: DeserializeOwned + Send>(
+        &self,
+        access_token: &str,
+        mut url: String,
+        max_items: usize,
+        check_collection_count: bool,
+        mut visit: impl FnMut(Vec<T>) + Send,
+    ) -> Result<(), GraphError> {
+        let mut visited = std::collections::HashSet::new();
+        let mut received = 0;
+        let mut expected = None;
+        while received < max_items {
+            if !url.starts_with("https://graph.microsoft.com/") || !visited.insert(url.clone()) {
+                return Err(incomplete_page());
+            }
             let response = self.send(self.http.get(&url).bearer_auth(access_token)).await?;
-
             let status = response.status();
             if !status.is_success() {
                 return Err(graph_error_from_response(
@@ -732,16 +934,29 @@ impl GraphClient {
                     response.json().await.unwrap_or_default(),
                 ));
             }
-
-            let page: GraphCollection<T> = response.json().await?;
-            items.extend(page.value);
-            url = page.next_link.unwrap_or_default();
+            let mut page: GraphCollection<T> = response.json().await?;
+            if visited.len() == 1 && check_collection_count && max_items == usize::MAX {
+                expected = page.odata_count;
+            }
+            page.value.truncate(max_items - received);
+            received += page.value.len();
+            visit(page.value);
+            let Some(next) = page.next_link else { break };
+            url = next;
         }
-
-        if items.len() > max_items {
-            items.truncate(max_items);
+        if expected.is_some_and(|count| count as usize != received) {
+            return Err(incomplete_page());
         }
-        Ok(items)
+        Ok(())
+    }
+}
+
+fn incomplete_page() -> GraphError {
+    GraphError::Request {
+        status: 502,
+        code: None,
+        message: "The Graph collection is incomplete. Check the continuation links and row count.".into(),
+        permission_related: false,
     }
 }
 
@@ -767,11 +982,8 @@ fn graph_error_from_response(status: StatusCode, body: serde_json::Value) -> Gra
         .collect();
     let message = if details.is_empty() { message } else { format!("{message} {}", details.join(" ")) };
     let permission_related = is_permission_error(status, code.as_deref(), &message);
-    // Only reached once `send` has used up its retries.
     let message = if is_throttled(status) {
-        format!(
-            "Microsoft Graph is busy and throttled this request after {MAX_RETRIES} retries. Wait a few minutes and try again. ({message})"
-        )
+        format!("Microsoft Graph is busy. Wait a few minutes and try again. ({message})")
     } else {
         message
     };

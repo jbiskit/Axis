@@ -12,7 +12,7 @@ use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use zip::ZipArchive;
 
-use crate::app_catalog::{find_intune_win_path, read_catalog_app_config};
+use crate::app_catalog::{open_reviewed_package, package_config};
 use crate::app_icon::resolve_catalog_large_icon;
 use crate::graph::{GraphClient, GraphError};
 use crate::win32_apps::win32_lob_body_from_catalog;
@@ -124,10 +124,9 @@ pub async fn find_catalog_upload_matches(
     app_path: &str,
 ) -> Result<Vec<Win32AppMatch>, IntuneWinError> {
     let app_dir = PathBuf::from(app_path.trim());
-    let document = read_catalog_app_config(app_path)
+    let config = package_config(&app_dir)
         .map_err(|error| IntuneWinError::Message(error.to_string()))?;
-    let display_name = document
-        .config
+    let display_name = config
         .pointer("/application/name")
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -405,33 +404,30 @@ fn outgoing_relationship(row: &Value, parent_app_id: &str) -> bool {
 pub async fn upload_catalog_win32(
     access_token: &str,
     app_path: &str,
+    expected_selection: &str,
     existing_app_id: Option<&str>,
     content_only: bool,
     on_progress: impl Fn(Win32UploadProgress) + Send,
 ) -> Result<Win32UploadResult, IntuneWinError> {
     let app_dir = PathBuf::from(app_path.trim());
     report(&on_progress, "prepare", "Reading the .intunewin package…", 2);
-    let intune_win = find_intune_win_path(&app_dir).ok_or_else(|| {
-        IntuneWinError::Message(
-            "No .intunewin file is attached. Add one under Output before uploading.".into(),
-        )
-    })?;
-    let package_file_name = intune_win
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "package.intunewin".into());
-    let intune_win_for_parse = intune_win.clone();
-    let package = tokio::task::spawn_blocking(move || parse_intunewin(&intune_win_for_parse))
-        .await
-        .map_err(|error| IntuneWinError::Message(error.to_string()))??;
+    let expected = expected_selection.to_owned();
+    let dir = app_dir.clone();
+    let (package_file_name, package) = tokio::task::spawn_blocking(move || {
+        let (name, file) = open_reviewed_package(&dir, &expected)
+            .map_err(|error| IntuneWinError::Message(error.to_string()))?;
+        parse_intunewin(file).map(|package| (name, package))
+    })
+    .await
+    .map_err(|error| IntuneWinError::Message(error.to_string()))??;
 
-    let document = read_catalog_app_config(app_path)
+    let config = package_config(&app_dir)
         .map_err(|error| IntuneWinError::Message(error.to_string()))?;
-    let large_icon = resolve_catalog_large_icon(&app_dir, &document.config)
+    let large_icon = resolve_catalog_large_icon(&app_dir, &config)
         .await
         .map_err(|error| IntuneWinError::Message(error.to_string()))?;
     let mut body = win32_lob_body_from_catalog(
-        &document.config,
+        &config,
         &package_file_name,
         &package.setup_file,
     )?;
@@ -661,8 +657,9 @@ fn report(
     });
 }
 
-fn parse_intunewin(path: &Path) -> Result<ParsedPackage, IntuneWinError> {
-    let xml = detection_xml(path)?;
+fn parse_intunewin(file: File) -> Result<ParsedPackage, IntuneWinError> {
+    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
+    let xml = detection_xml(&mut archive)?;
     let info = element_block(&xml, "ApplicationInfo").unwrap_or(xml);
     let encryption_xml = element_block(&info, "EncryptionInfo").ok_or_else(|| {
         IntuneWinError::Message("EncryptionInfo is missing from Detection.xml.".into())
@@ -698,7 +695,7 @@ fn parse_intunewin(path: &Path) -> Result<ParsedPackage, IntuneWinError> {
     };
     let temp = TempDir::new()?;
     let encrypted_path = temp.0.join(safe_file_name(&inner_file_name));
-    let encrypted_size = extract_entry(path, &inner_file_name, &encrypted_path)?;
+    let encrypted_size = extract_entry(&mut archive, &inner_file_name, &encrypted_path)?;
     Ok(ParsedPackage {
         inner_file_name,
         setup_file,
@@ -710,9 +707,7 @@ fn parse_intunewin(path: &Path) -> Result<ParsedPackage, IntuneWinError> {
     })
 }
 
-fn detection_xml(path: &Path) -> Result<String, IntuneWinError> {
-    let file = File::open(path)?;
-    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
+fn detection_xml(archive: &mut ZipArchive<File>) -> Result<String, IntuneWinError> {
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(zip_error)?;
         if entry.is_dir() {
@@ -730,9 +725,7 @@ fn detection_xml(path: &Path) -> Result<String, IntuneWinError> {
     ))
 }
 
-fn extract_entry(path: &Path, inner_name: &str, dest: &Path) -> Result<u64, IntuneWinError> {
-    let file = File::open(path)?;
-    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
+fn extract_entry(archive: &mut ZipArchive<File>, inner_name: &str, dest: &Path) -> Result<u64, IntuneWinError> {
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(zip_error)?;
         if entry.is_dir() || !entry_matches(entry.name(), inner_name) {

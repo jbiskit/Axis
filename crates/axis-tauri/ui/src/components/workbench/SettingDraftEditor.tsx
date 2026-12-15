@@ -67,7 +67,7 @@ export function SettingDraftEditor({
               onChange={(next) =>
                 onChange({
                   kind: "groupCollection",
-                  rows: [{ children: { ...(row?.children ?? {}), [childId]: next } }],
+                  rows: [{ ...row, children: { ...(row?.children ?? {}), [childId]: next } }],
                 })
               }
             />

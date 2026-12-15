@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSessionRequest } from "../../hooks/useSessionRequest";
 import { fetchCompliancePolicyStatus } from "../../lib/tauri";
 import {
   readCachedComplianceStatus,
@@ -100,12 +101,16 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
   const [pane, setPane] = useState<"devices" | "users" | "settings">("devices");
   const [generating, setGenerating] = useState(false);
 
+  const beginRead = useSessionRequest(policyId);
   async function load(silent = false, generateSettings = false) {
+    const current = beginRead();
+    if (!current()) return;
     if (!silent) setLoading(true);
     if (generateSettings) setGenerating(true);
     setError(null);
     try {
       const response = await fetchCompliancePolicyStatus(policyId, generateSettings);
+      if (!current()) return;
       if (response.report) {
         writeCachedComplianceStatus(policyId, response.report);
         setReport(response.report);
@@ -115,13 +120,14 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
         setError(response.error);
       }
     } catch (err) {
+      if (!current()) return;
       if (!readCachedComplianceStatus(policyId)) {
         setReport(null);
         setError(err instanceof Error ? err.message : "Failed to load compliance status.");
       }
     } finally {
-      setLoading(false);
-      setGenerating(false);
+      if (current()) setLoading(false);
+      if (current()) setGenerating(false);
     }
   }
 

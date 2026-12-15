@@ -30,7 +30,8 @@ import {
   type RoleScopeTag,
 } from "../../lib/tauri";
 import { requestObjectRefresh } from "../../lib/inspectorCache";
-import type { AssignmentDraft } from "../../types/inventory";
+import { useSessionRequest } from "../../hooks/useSessionRequest";
+import type { AssignmentDraft, DuplicatedObject } from "../../types/inventory";
 import { READ_ONLY_WRITE_HINT, useReadOnly } from "../../lib/readOnly";
 import {
   ContextMenu,
@@ -231,10 +232,15 @@ function ObjectActionPane({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingCopy, setPendingCopy] = useState<{
+    object: DuplicatedObject;
+    step: "definitions" | "assignments";
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setPendingCopy(null);
     setError(null);
     void fetchGraphObjectDetail(target.kind, target.id)
       .then((response) => {
@@ -281,41 +287,41 @@ function ObjectActionPane({
     setError(null);
     try {
       if (mode === "duplicate") {
-        const response = await duplicateGraphObject(target.kind, target.id, {
-          displayName: nextName,
-          description,
-          copyAssignments: false,
-        });
-        if (response.error || !response.object) {
-          setError(response.error ?? "Duplicate failed.");
-          return;
+        let copy = pendingCopy?.object;
+        if (pendingCopy?.step !== "assignments") {
+          const response = await duplicateGraphObject(target.kind, target.id, {
+            displayName: nextName,
+            description,
+            copyAssignments: false,
+            resumeId: copy?.id,
+          });
+          if (!response.object) {
+            setError(response.error ?? "Duplicate failed.");
+            return;
+          }
+          copy = response.object;
+          if (response.error) {
+            setPendingCopy({ object: copy, step: "definitions" });
+            setError(response.error);
+            return;
+          }
         }
-        let assignmentError: string | null = null;
+        if (!copy) throw new Error("Cannot verify the copy. Refresh the list.");
         if (assignmentsWritable && assignmentDrafts.length > 0) {
-          const assignmentResponse = await assignObjectAssignments({
+          setPendingCopy({ object: copy, step: "assignments" });
+          const result = await assignObjectAssignments({
             kind: target.kind,
-            id: response.object.id,
+            id: copy.id,
             drafts: assignmentDrafts,
             objectOdataType,
           });
-          assignmentError = assignmentResponse.ok
-            ? null
-            : assignmentResponse.error ?? "Assignment update failed.";
+          if (!result.ok) {
+            setError(result.error || "Assignment update failed.");
+            return;
+          }
         }
-        showToast(
-          assignmentError
-            ? `Created “${response.object.title}”, but assignments failed: ${assignmentError}`
-            : `Created “${response.object.title}”.`,
-          assignmentError ? "danger" : "info",
-        );
-        onDuplicated?.(
-          {
-            id: response.object.id,
-            title: response.object.title,
-            kind: response.object.kind,
-          },
-          target,
-        );
+        showToast(`Created “${copy.title}”.`);
+        onDuplicated?.(copy, target);
       } else {
         const response = await updateObjectMetadata({
           kind: target.kind,
@@ -339,10 +345,10 @@ function ObjectActionPane({
     }
   }
 
-  const handleDraftChange = useCallback((drafts: AssignmentDraft[], writable: boolean) => {
+  const handleDraftChange = useCallback((drafts: AssignmentDraft[], writable: boolean, valid: boolean) => {
     setAssignmentDrafts(drafts);
     setAssignmentsWritable(writable);
-    setAssignmentsReady(true);
+    setAssignmentsReady(valid);
   }, []);
 
   return (
@@ -360,6 +366,11 @@ function ObjectActionPane({
           </div>
           <CloseButton onClick={onClose} disabled={saving} />
         </div>
+        {pendingCopy ? (
+          <div className="axis-alert axis-alert-warning">
+            The copy already exists ({pendingCopy.object.id}). Retry continues on this copy.
+          </div>
+        ) : null}
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {loading ? <p className="muted">Loading object details…</p> : null}
         <div className="object-action-fields">
@@ -368,7 +379,7 @@ function ObjectActionPane({
             <input
               className="axis-input"
               value={name}
-              disabled={saving}
+              disabled={saving || !!pendingCopy}
               autoFocus
               onChange={(event) => setName(event.target.value)}
             />
@@ -378,12 +389,12 @@ function ObjectActionPane({
             <textarea
               className="axis-input object-action-description"
               value={description}
-              disabled={saving || loading}
+              disabled={saving || loading || !!pendingCopy}
               rows={5}
               onChange={(event) => setDescription(event.target.value)}
             />
           </label>
-          {mode === "duplicate" && !loading ? (
+          {mode === "duplicate" && !loading && !pendingCopy ? (
             <AssignmentsEditor
               kind={target.kind}
               title={name.trim() || target.title}
@@ -396,7 +407,11 @@ function ObjectActionPane({
         </div>
         <div className="object-action-footer">
           <p className="muted">
-            {mode === "duplicate"
+            {pendingCopy
+              ? pendingCopy.step === "definitions"
+                ? "Only missing settings will be copied before applying the selected assignments."
+                : "Only the pending assignments will be retried."
+              : mode === "duplicate"
               ? assignmentsWritable && assignmentDrafts.length > 0
                 ? `${assignmentDrafts.length} assignment${assignmentDrafts.length === 1 ? "" : "s"} will be applied.`
                 : "The copy will be created unassigned."
@@ -404,7 +419,7 @@ function ObjectActionPane({
           </p>
           <div className="device-actions">
             <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
-              Cancel
+              {pendingCopy ? "Close" : "Cancel"}
             </button>
             <button
               type="button"
@@ -412,7 +427,7 @@ function ObjectActionPane({
               disabled={saving || loading || !assignmentsReady || !name.trim()}
               onClick={() => void submit()}
             >
-              {saving ? "Saving…" : mode === "duplicate" ? "Create copy" : "Save changes"}
+              {saving ? "Saving…" : pendingCopy ? `Retry ${pendingCopy.step}` : mode === "duplicate" ? "Create copy" : "Save changes"}
             </button>
           </div>
         </div>
@@ -609,31 +624,55 @@ function ScopeTagsDialog({
   const [error, setError] = useState<string | null>(null);
   const targetKey = targets.map((target) => `${target.kind}:${target.id}`).join("\n");
 
+  const beginRead = useSessionRequest(targetKey);
   useEffect(() => {
-    let cancelled = false;
+    const active = beginRead();
+    let stopped = false;
+    let cursor = 0;
+    let completed = 0;
+    const results = Array<string[] | null>(targets.length).fill(null);
     setTags(null);
     setCurrent(null);
+    setChoices({});
     setError(null);
+    setProgress(0);
+
+    // Schedule only a few desktop commands at a time. Closing the dialog or
+    // changing sessions stops the queue without dispatching the rest.
+    async function readNext() {
+      while (!stopped && active() && cursor < targets.length) {
+        const index = cursor++;
+        const target = targets[index];
+        try {
+          results[index] = await fetchObjectScopeTags(target.kind, target.id);
+        } catch {
+          // Keep the corresponding row unknown. Save reads each live tag set again.
+        }
+        completed++;
+        if (!stopped && active() && (completed % 10 === 0 || completed === targets.length)) {
+          setProgress(completed);
+        }
+      }
+    }
     void Promise.all([
       listRoleScopeTags(),
-      Promise.allSettled(targets.map((target) => fetchObjectScopeTags(target.kind, target.id))),
+      Promise.all(Array.from({ length: Math.min(4, targets.length) }, readNext)),
     ])
-      .then(([tagList, settled]) => {
-        if (cancelled) return;
+      .then(([tagList]) => {
+        if (!active()) return;
         setTags([...tagList].sort((a, b) => compareTagName(a, b)));
-        setCurrent(settled.map((result) => (result.status === "fulfilled" ? result.value : null)));
-        const unread = settled.filter((result) => result.status === "rejected").length;
+        setCurrent(results);
+        const unread = results.filter((ids) => ids === null).length;
         if (unread > 0) {
           setError(`Could not read current tags for ${unread} object${unread === 1 ? "" : "s"}.`);
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load scope tags.");
+        stopped = true;
+        if (active()) setError(err instanceof Error ? err.message : "Could not load scope tags.");
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [targetKey]);
+    return () => { stopped = true; };
+  }, [beginRead, targetKey]);
 
   const known = (current ?? []).filter((ids): ids is string[] => ids !== null);
   const countFor = (tagId: string) => known.filter((ids) => ids.includes(tagId)).length;
@@ -697,7 +736,9 @@ function ScopeTagsDialog({
           <CloseButton onClick={onClose} disabled={saving} />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
-        {loading ? <p className="muted">Loading scope tags…</p> : null}
+        {loading ? (
+          <p className="muted">{many ? `Reading scope tags for ${progress} of ${targets.length} objects…` : "Loading scope tags…"}</p>
+        ) : null}
         {tags ? (
           <div className="object-action-fields scope-tag-list">
             {tags.length === 0 ? <p className="muted">This tenant has no scope tags.</p> : null}

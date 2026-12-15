@@ -15,7 +15,10 @@ export function PolicySetCreateDialog({ helpers, onClose }: { helpers: ReviewHel
   useEffect(() => {
     listRoleScopeTags()
       .then(setTags)
-      .catch(() => setTags([]));
+      .catch((err) => {
+        setTags([]);
+        setError(`Could not load scope tags. Creating now uses Intune defaults. ${String(err)}`);
+      });
   }, []);
 
   async function create() {
@@ -38,12 +41,12 @@ export function PolicySetCreateDialog({ helpers, onClose }: { helpers: ReviewHel
   return (
     <Modal
       kicker="New"
-      title="Policy set"
+      title="Create policy set"
       busy={busy}
       error={error}
       onClose={onClose}
       footer={
-        <button type="button" className="axis-btn axis-btn-primary" disabled={busy || !draft.displayName.trim()} onClick={() => void create()}>
+        <button type="button" className="axis-btn axis-btn-primary" disabled={busy || tags === null || !draft.displayName.trim()} onClick={() => void create()}>
           {busy ? "Creating…" : "Create"}
         </button>
       }

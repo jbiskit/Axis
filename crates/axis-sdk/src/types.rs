@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const STALE_DEVICE_DAYS: i64 = 7;
-pub const MANAGED_DEVICE_LIST_PAGE_SIZE: u32 = 100;
 pub const MANAGED_DEVICE_LIST_MAX: usize = 500;
+/// Ask for the display limit plus the row needed for the truncation flag.
+/// Graph can still return smaller pages, in which case the reader follows nextLink.
+pub const MANAGED_DEVICE_LIST_PAGE_SIZE: u32 = MANAGED_DEVICE_LIST_MAX as u32 + 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -54,9 +56,11 @@ impl ManagedDeviceList {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSummary {
+    #[serde(default)]
+    pub complete: bool,
     pub total: u32,
     pub by_os: HashMap<String, u32>,
     pub by_compliance: HashMap<String, u32>,
@@ -243,18 +247,7 @@ impl TenantGlance {
     pub fn empty_with_now() -> Self {
         Self {
             organization_name: None,
-            devices: DeviceSummary {
-                total: 0,
-                by_os: HashMap::new(),
-                by_compliance: HashMap::new(),
-                active: 0,
-                stale: 0,
-                windows_releases: vec![],
-                encrypted: 0,
-                encryption_reported: 0,
-                by_ownership: HashMap::new(),
-                enrolled_last_30_days: vec![],
-            },
+            devices: DeviceSummary::default(),
             policies: PolicyCounts {
                 compliance_policies: 0,
                 configuration_profiles: 0,

@@ -54,11 +54,23 @@ export function assignmentFilterLabel(draft: AssignmentDraft): string | null {
   return `${mode} ${draft.filterName ?? draft.filterId}`;
 }
 
+export const appNotifications: Record<string, string> = {
+  showAll: "Show all toast notifications",
+  showReboot: "Show toast notifications for computer restarts",
+  hideAll: "Hide all toast notifications",
+};
+
+export function assignmentTime(value?: string | null): string {
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
+  return new Date(value).toISOString().slice(0, 16);
+}
+
 export function summarizeAssignmentDraft(
   draft: AssignmentDraft,
   options?: {
     supportsIntent?: boolean;
     supportsSchedule?: boolean;
+    objectOdataType?: string | null;
   },
 ): string {
   const filter = assignmentFilterLabel(draft);
@@ -72,7 +84,30 @@ export function summarizeAssignmentDraft(
       ? summarizeRemediationSchedule(draft.runSchedule, draft.runRemediationScript)
       : null;
   const base = filter ? `${label} (${filter})` : label;
-  return schedule ? `${base} · ${schedule}` : base;
+  const app = draft.appSettings ?? {};
+  const type = (options?.objectOdataType || app["@odata.type"] || "").toLowerCase();
+  const win32 = type.includes("win32lobapp") || type.includes("win32catalogapp");
+  const store = type.includes("wingetapp");
+  if ((!win32 && !store && !type.includes("windowsautoupdatecatalogapp")) ||
+      draft.targetKind === "exclusionGroup" || !options?.supportsIntent) {
+    return schedule ? `${base} · ${schedule}` : base;
+  }
+  const notices = app.notifications ?? app.notificationType ?? "showAll";
+  if (!win32 && !store) return `${base} · ${appNotifications[notices] ?? notices}`;
+  const time = app.installTimeSettings;
+  const restart = app.restartSettings;
+  const when = (value?: string | null) => value
+    ? `${assignmentTime(value).replace("T", " ")} ${draft.intent !== "available" && time?.useLocalTime ? "device local" : "UTC"}`
+    : "as soon as possible";
+  return [
+    base,
+    notices && (appNotifications[notices] ?? notices),
+    (time?.startDateTime || win32) && `Available ${when(time?.startDateTime)}`,
+    draft.intent !== "available" && (time?.deadlineDateTime || draft.intent === "required") && `Deadline ${when(time?.deadlineDateTime)}`,
+    restart
+      ? `Restart grace ${restart.gracePeriodInMinutes} min, countdown ${restart.countdownDisplayBeforeRestartInMinutes} min, snooze ${restart.restartNotificationSnoozeDurationInMinutes || 0} min`
+      : "Restart grace disabled",
+  ].filter(Boolean).join(" · ");
 }
 
 export function intentLabel(intent: AssignmentIntent): string {
@@ -90,6 +125,7 @@ export function assignmentFingerprint(drafts: AssignmentDraft[]): string {
         draft.targetKind,
         draft.groupId ?? "",
         draft.intent ?? "",
+        JSON.stringify(draft.appSettings ?? null),
         filterId,
         filterMode,
         draft.runRemediationScript ?? "",

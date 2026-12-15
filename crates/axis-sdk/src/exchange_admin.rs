@@ -298,6 +298,14 @@ pub async fn fetch_exchange_review_objects(
     tenant_id: &str,
     kind: &str,
 ) -> Result<InventoryList<Value>, GraphError> {
+    Ok(InventoryList::from_items(fetch_exchange_rows(access_token, tenant_id, kind).await?))
+}
+
+pub(crate) async fn fetch_exchange_rows(
+    access_token: &str,
+    tenant_id: &str,
+    kind: &str,
+) -> Result<Vec<Value>, GraphError> {
     let rows = match kind {
         kind if is_compliance_review_kind(kind) => crate::purview::fetch_rows(access_token, tenant_id, kind).await?,
         "mdo:presetPolicies" => preset_rules(access_token, tenant_id).await?,
@@ -315,7 +323,7 @@ pub async fn fetch_exchange_review_objects(
         }
     };
     let rows = rows.into_iter().map(|row| if kind == "mdo:quarantine" { crate::exchange_write::with_permissions_value(row) } else { row });
-    Ok(InventoryList::from_items(rows.map(with_id).collect()))
+    Ok(rows.map(with_id).collect())
 }
 
 /// Puts each policy's rule under `rule` (who it applies to, priority, on/off).

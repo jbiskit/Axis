@@ -3,7 +3,7 @@ use crate::assignments::{
     resolve_directory_groups, AssignmentDraft, AssignmentTargetKind, GroupMembershipKind,
 };
 use crate::compliance_docs::{fetch_compliance_property_docs, CompliancePropertyDoc};
-use crate::glance::fetch_tenant_glance;
+use crate::glance::fetch_glance_and_policy_health;
 use crate::graph::{GraphClient, GraphCollection, GraphError};
 use crate::inventory::{
     fetch_autopilot_profiles, fetch_compliance_policies, fetch_configuration_policies,
@@ -13,11 +13,11 @@ use crate::inventory::{
     MobileAppSummary, TenantScriptSummary, WindowsUpdatePolicy,
 };
 use crate::compliance_status::device_status_overview_path;
-use crate::object_detail::{fetch_graph_object_detail, GraphObjectDetail};
+use crate::object_detail::{fetch_graph_object_detail, GraphObjectDetail, SnapshotReads};
 use crate::object_metadata::{mobile_app_relationships, MobileAppDeleteLink};
 use crate::pack_export::graph_fetch_concurrency;
 use crate::policy_health::{
-    fetch_app_install_health, fetch_configuration_policy_health, index_app_install,
+    fetch_app_install_health, index_app_install,
     index_policy_health, lookup_app_install, lookup_policy_health, AppInstallHealth,
 };
 use crate::types::TenantGlance;
@@ -273,6 +273,7 @@ struct IntuneGroupRow {
 struct AppInventory {
     total: usize,
     assigned: usize,
+    install_complete: bool,
     failed_device_total: u32,
     installed_device_total: u32,
     by_mechanism: Vec<(String, u32, u32)>,
@@ -290,6 +291,23 @@ pub async fn generate_environment_report(
     selection: &EnvironmentReportSelection,
     on_progress: impl Fn(EnvironmentReportProgress),
 ) -> Result<EnvironmentReport, GraphError> {
+    generate_snapshot_report(
+        SnapshotReads::standalone(access_token), axis_version, prepared_for, prepared_by,
+        token_scopes, selection, on_progress,
+    ).await
+}
+
+pub async fn generate_snapshot_report(
+    snapshot: SnapshotReads<'_>,
+    axis_version: &str,
+    prepared_for: Option<&str>,
+    prepared_by: Option<&str>,
+    token_scopes: &[String],
+    selection: &EnvironmentReportSelection,
+    on_progress: impl Fn(EnvironmentReportProgress),
+) -> Result<EnvironmentReport, GraphError> {
+    let reads = &snapshot;
+    let access_token = reads.token;
     let generated_at = Utc::now().to_rfc3339();
     let mut warnings = Vec::new();
 
@@ -387,15 +405,8 @@ pub async fn generate_environment_report(
         0,
         &format!("Loading posture (then up to {concurrency} parallel detail fetches)…"),
     ));
-    let (glance_result, health_result, docs_result, filters_result) = tokio::join!(
-        fetch_tenant_glance(access_token, token_scopes),
-        async {
-            if wants_policies {
-                Some(fetch_configuration_policy_health(access_token).await)
-            } else {
-                None
-            }
-        },
+    let ((glance, health_result), docs_result, filters_result) = tokio::join!(
+        fetch_glance_and_policy_health(access_token, token_scopes),
         async {
             if wants_policies {
                 Some(fetch_compliance_property_docs("").await)
@@ -412,15 +423,14 @@ pub async fn generate_environment_report(
         },
     );
 
-    let glance = match glance_result {
-        Ok(glance) => glance,
-        Err(error) => {
-            warnings.push(format!("Posture snapshot: {error}"));
-            TenantGlance::empty_with_now()
-        }
-    };
+    if !glance.devices.complete {
+        warnings.push("Managed device inventory is incomplete. Fleet totals and compliance are unavailable.".into());
+    }
+    if let Some(reason) = &glance.conflicts.warning {
+        warnings.push(reason.clone());
+    }
 
-    let health_rows = match health_result {
+    let health_rows = match wants_policies.then_some(health_result) {
         Some(Ok(rows)) => rows,
         Some(Err(error)) => {
             warnings.push(format!("Policy device status: {error}"));
@@ -550,11 +560,9 @@ pub async fn generate_environment_report(
         &format!("Fetching {total} report objects (concurrency {concurrency})…"),
     ));
 
-    let token = access_token.to_string();
     let mut completed = 0u32;
     let outcomes: Vec<CardOutcome> = stream::iter(jobs)
         .map(|job| {
-            let token = token.clone();
             let compliance_docs = Arc::clone(&compliance_docs);
             let script_names = Arc::clone(&script_names);
             async move {
@@ -563,7 +571,7 @@ pub async fn generate_environment_report(
                         let (scope, platform) =
                             platform_scope_from_catalog(policy.platforms.as_deref());
                         match load_graph_card(
-                            &token,
+                            reads,
                             "configurationPolicy",
                             &policy.id,
                             SECTION_POLICIES,
@@ -583,7 +591,7 @@ pub async fn generate_environment_report(
                     }
                     ReportCardJob::Script(script) => {
                         let kind = inspector_kind_for_script(&script.kind);
-                        match load_script_card(&token, &script, kind).await {
+                        match load_script_card(reads, &script, kind).await {
                             Ok(card) => CardOutcome::Ok(card),
                             Err(error) => {
                                 CardOutcome::Warn(format!("{}: {error}", script.display_name))
@@ -594,7 +602,7 @@ pub async fn generate_environment_report(
                         let (scope, platform) =
                             platform_scope_from_catalog(policy.platforms.as_deref());
                         match load_graph_card(
-                            &token,
+                            reads,
                             "compliancePolicy",
                             &policy.id,
                             SECTION_POLICIES,
@@ -613,7 +621,7 @@ pub async fn generate_environment_report(
                         }
                     }
                     ReportCardJob::Intent(policy) => {
-                        match load_endpoint_security_card(&token, &policy).await {
+                        match load_endpoint_security_card(access_token, &policy).await {
                             Ok(card) => CardOutcome::Ok(card),
                             Err(error) => CardOutcome::Warn(format!("{}: {error}", policy.name)),
                         }
@@ -621,7 +629,7 @@ pub async fn generate_environment_report(
                     ReportCardJob::Update(policy) => {
                         let kind = format!("windowsUpdate:{}", policy.family);
                         match load_graph_card(
-                            &token,
+                            reads,
                             &kind,
                             &policy.id,
                             SECTION_UPDATES,
@@ -640,7 +648,7 @@ pub async fn generate_environment_report(
                         }
                     }
                     ReportCardJob::Autopilot(profile) => match load_graph_card(
-                        &token,
+                        reads,
                         "autopilotProfile",
                         &profile.id,
                         SECTION_ENROLLMENT,
@@ -660,7 +668,7 @@ pub async fn generate_environment_report(
                         }
                     },
                     ReportCardJob::GroupPolicy(policy) => match load_graph_card(
-                        &token,
+                        reads,
                         "groupPolicyConfiguration",
                         &policy.id,
                         SECTION_POLICIES,
@@ -678,7 +686,7 @@ pub async fn generate_environment_report(
                         Err(error) => CardOutcome::Warn(format!("{}: {error}", policy.name)),
                     },
                     ReportCardJob::Enrollment(policy) => {
-                        match load_enrollment_card(&token, &policy).await {
+                        match load_enrollment_card(access_token, &policy).await {
                             Ok(card) => CardOutcome::Enrollment(card),
                             Err(error) => CardOutcome::Warn(format!("{}: {error}", policy.name)),
                         }
@@ -698,6 +706,8 @@ pub async fn generate_environment_report(
         })
         .collect()
         .await;
+    // Skip retaining unselected pack details while gathering apps and other services.
+    drop(snapshot);
 
     let mut cards = Vec::new();
     let mut enrollment_loaded = 0usize;
@@ -892,6 +902,7 @@ fn empty_app_inventory() -> AppInventory {
     AppInventory {
         total: 0,
         assigned: 0,
+        install_complete: false,
         failed_device_total: 0,
         installed_device_total: 0,
         by_mechanism: Vec::new(),
@@ -989,6 +1000,9 @@ fn list_or_warn<T>(
 ) -> Vec<T> {
     match result {
         Ok(list) => {
+            if let Some(warning) = &list.warning {
+                warnings.push(format!("{label}: {warning}"));
+            }
             if list.truncated {
                 warnings.push(format!(
                     "{label}: list truncated at {} items.",
@@ -1216,9 +1230,13 @@ fn platform_object_count(sections: &BTreeMap<&'static str, Vec<ReportCard>>) -> 
     sections.values().map(Vec::len).sum()
 }
 
-fn device_count_for_platform(glance: &TenantGlance, platform: &str) -> u32 {
+fn known_count(complete: bool, count: u32) -> String {
+    if complete { count.to_string() } else { "—".into() }
+}
+
+fn device_count_for_platform(glance: &TenantGlance, platform: &str) -> String {
     let want = platform.to_ascii_lowercase();
-    glance
+    let devices = glance
         .devices
         .by_os
         .iter()
@@ -1229,7 +1247,8 @@ fn device_count_for_platform(glance: &TenantGlance, platform: &str) -> u32 {
                 0
             }
         })
-        .sum()
+        .sum();
+    known_count(glance.devices.complete, devices)
 }
 
 fn script_kind_label(kind: &str) -> &'static str {
@@ -1243,7 +1262,7 @@ fn script_kind_label(kind: &str) -> &'static str {
 }
 
 async fn load_graph_card(
-    access_token: &str,
+    reads: &SnapshotReads<'_>,
     kind: &str,
     id: &str,
     section: &'static str,
@@ -1255,7 +1274,7 @@ async fn load_graph_card(
     docs: Option<&HashMap<String, CompliancePropertyDoc>>,
     script_names: Option<&HashMap<String, String>>,
 ) -> Result<ReportCard, GraphError> {
-    let detail = fetch_graph_object_detail(access_token, kind, id).await?;
+    let detail = reads.report_detail(kind, id).await?;
     let source_id = detail.id.clone();
     let mut card = card_from_detail(
         detail,
@@ -1270,7 +1289,7 @@ async fn load_graph_card(
         script_names,
     );
     if kind == "compliancePolicy" {
-        card.stats = fetch_compliance_assignment_stats(access_token, &source_id).await;
+        card.stats = fetch_compliance_assignment_stats(reads.token, &source_id).await;
     }
     Ok(card)
 }
@@ -1685,33 +1704,34 @@ async fn summarize_autopilot_devices(
     client: &GraphClient,
     access_token: &str,
 ) -> Result<Option<ReportCard>, GraphError> {
-    let devices = client
-        .fetch_all_pages::<Value>(
-            access_token,
-            "/deviceManagement/windowsAutopilotDeviceIdentities?$select=id,groupTag,enrollmentState,manufacturer,model,deploymentProfileAssignmentStatus",
-            "beta",
-            5000,
-        )
-        .await?;
-    if devices.is_empty() {
-        return Ok(None);
-    }
+    let mut total = 0usize;
     let mut by_state: BTreeMap<String, u32> = BTreeMap::new();
     let mut by_tag: BTreeMap<String, u32> = BTreeMap::new();
     let mut by_profile_status: BTreeMap<String, u32> = BTreeMap::new();
-    for device in &devices {
-        let state = json_str(device, "enrollmentState").unwrap_or("unknown");
-        *by_state.entry(humanize_setting_token(state, None)).or_insert(0) += 1;
-        let tag = json_str(device, "groupTag")
-            .filter(|value| !value.is_empty())
-            .unwrap_or("(none)");
-        *by_tag.entry(tag.to_string()).or_insert(0) += 1;
-        let status = json_str(device, "deploymentProfileAssignmentStatus").unwrap_or("unknown");
-        *by_profile_status
-            .entry(humanize_setting_token(status, None))
-            .or_insert(0) += 1;
+    client.for_each_page(
+        access_token,
+        "/deviceManagement/windowsAutopilotDeviceIdentities?$select=groupTag,enrollmentState,deploymentProfileAssignmentStatus",
+        "beta",
+        |page: Vec<Value>| {
+            total += page.len();
+            for device in &page {
+                let state = json_str(device, "enrollmentState").unwrap_or("unknown");
+                *by_state.entry(humanize_setting_token(state, None)).or_insert(0) += 1;
+                let tag = json_str(device, "groupTag")
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("(none)");
+                *by_tag.entry(tag.to_string()).or_insert(0) += 1;
+                let status = json_str(device, "deploymentProfileAssignmentStatus").unwrap_or("unknown");
+                *by_profile_status
+                    .entry(humanize_setting_token(status, None))
+                    .or_insert(0) += 1;
+            }
+        },
+    ).await?;
+    if total == 0 {
+        return Ok(None);
     }
-    let mut settings = vec![SettingRow::new("Registered devices", devices.len().to_string())];
+    let mut settings = vec![SettingRow::new("Registered devices", total.to_string())];
     let state_children = by_state
         .into_iter()
         .map(|(name, count)| SettingRow::new(name, count.to_string()))
@@ -1728,7 +1748,11 @@ async fn summarize_autopilot_devices(
     ));
     let mut tag_rows: Vec<_> = by_tag.into_iter().collect();
     tag_rows.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    let other_tags = tag_rows.iter().skip(25).map(|(_, count)| *count).sum::<u32>();
     tag_rows.truncate(25);
+    if other_tags > 0 {
+        tag_rows.push(("Other tags".into(), other_tags));
+    }
     let tag_children = tag_rows
         .into_iter()
         .map(|(name, count)| SettingRow::new(name, count.to_string()))
@@ -1758,11 +1782,11 @@ async fn summarize_autopilot_devices(
 }
 
 async fn load_script_card(
-    access_token: &str,
+    reads: &SnapshotReads<'_>,
     script: &TenantScriptSummary,
     kind: &str,
 ) -> Result<ReportCard, GraphError> {
-    let detail = fetch_graph_object_detail(access_token, kind, &script.id).await?;
+    let detail = reads.report_detail(kind, &script.id).await?;
     let run_as = script
         .run_as_account
         .as_deref()
@@ -3099,11 +3123,11 @@ async fn collect_app_inventory<F: Fn(EnvironmentReportProgress)>(
 ) -> (AppInventory, Vec<String>) {
     let concurrency = graph_fetch_concurrency();
     on_progress(progress("apps", 0, 0, "Loading app install status…"));
-    let install_rows = match fetch_app_install_health(access_token).await {
-        Ok(rows) => rows,
+    let (install_rows, install_complete) = match fetch_app_install_health(access_token).await {
+        Ok(rows) => (rows, true),
         Err(error) => {
             warnings.push(format!("App install status: {error}"));
-            Vec::new()
+            (Vec::new(), false)
         }
     };
     let install_index = Arc::new(index_app_install(&install_rows));
@@ -3200,6 +3224,7 @@ async fn collect_app_inventory<F: Fn(EnvironmentReportProgress)>(
                     .filter(|app| app.is_assigned == Some(true))
                     .count(),
             ),
+            install_complete: install_complete && summary_errors == 0,
             failed_device_total,
             installed_device_total,
             by_mechanism,
@@ -3470,7 +3495,10 @@ fn render_html(
         prepared_by,
         generated_at,
         axis_version,
-        selection,
+        &EnvironmentReportSelection {
+            devices: selection.devices && glance.devices.complete,
+            ..(*selection).clone()
+        },
         glance.devices.total as usize,
         apps.total,
         section_total(layout, SECTION_POLICIES),
@@ -3709,6 +3737,19 @@ fn toc_platform_item(platform: &PlatformSections) -> String {
     html
 }
 
+fn device_narrative(glance: &TenantGlance) -> String {
+    if !glance.devices.complete {
+        return "Managed device inventory and compliance are unavailable.".into();
+    }
+    let rate = glance.compliance.rate_percent
+        .map(|value| format!("{value}%")).unwrap_or_else(|| "—".into());
+    format!(
+        "{} managed devices. {} checked in within 7 days and {} are stale. {} are compliant, {} noncompliant, {} in grace and {} unknown ({} rate).",
+        glance.devices.total, glance.devices.active, glance.devices.stale, glance.compliance.compliant,
+        glance.compliance.noncompliant, glance.compliance.in_grace_period, glance.compliance.unknown, rate,
+    )
+}
+
 fn render_summary_section(
     glance: &TenantGlance,
     layout: &ReportLayout,
@@ -3725,35 +3766,28 @@ fn render_summary_section(
     } else {
         health_rows.iter().map(|row| row.conflict).sum::<u32>()
     };
-    let compliance_rate = glance
-        .compliance
-        .rate_percent
-        .map(|value| format!("{value}%"))
-        .unwrap_or_else(|| "—".into());
+    let conflicts_known = !health_rows.is_empty() || glance.conflicts.warning.is_none();
+    let conflict_policies = known_count(conflicts_known, conflict_policies);
+    let conflict_devices = known_count(conflicts_known, conflict_devices);
+    let failures = known_count(apps.install_complete, apps.failed_device_total);
+    let installed = known_count(apps.install_complete, apps.installed_device_total);
 
     let mut inner = format!(
-        r#"<p class="narrative">{} devices in inventory: {} checking in within 7 days, {} stale. Compliance mix is {} compliant, {} noncompliant, {} in grace, {} unknown ({} rate). {} configuration policies report conflicts ({} conflicted device records). App install failures: {} devices.</p>
+        r#"<p class="narrative">{} {} configuration policies report conflicts ({} conflicted device records). App install failures affected {} devices.</p>
 <div class="strip">
 {}{}{}{}{}{}{}
 </div>"#,
-        glance.devices.total,
-        glance.devices.active,
-        glance.devices.stale,
-        glance.compliance.compliant,
-        glance.compliance.noncompliant,
-        glance.compliance.in_grace_period,
-        glance.compliance.unknown,
-        escape_html(&compliance_rate),
+        device_narrative(glance),
         conflict_policies,
         conflict_devices,
-        apps.failed_device_total,
-        stat("Active devices", &glance.devices.active.to_string()),
-        stat("Stale devices", &glance.devices.stale.to_string()),
-        stat("Compliant", &glance.compliance.compliant.to_string()),
+        failures,
+        stat("Active devices", &known_count(glance.devices.complete, glance.devices.active)),
+        stat("Stale devices", &known_count(glance.devices.complete, glance.devices.stale)),
+        stat("Compliant", &known_count(glance.devices.complete, glance.compliance.compliant)),
         stat("Conflict policies", &conflict_policies.to_string()),
-        stat("App failures", &apps.failed_device_total.to_string()),
+        stat("App failures", &failures.clone()),
         stat("Apps assigned", &apps.assigned.to_string()),
-        stat("Apps installed", &apps.installed_device_total.to_string()),
+        stat("Apps installed", &installed.clone()),
     );
 
     let mut platform_rows = Vec::new();
@@ -4301,6 +4335,10 @@ fn render_platform_chapter(
 }
 
 fn render_devices_section(glance: &TenantGlance) -> String {
+    if !glance.devices.complete {
+        return render_fold("fold chapter", "devices", "Devices", None, true,
+            "<p>Managed device inventory is unavailable.</p>");
+    }
     let mut os_rows = glance
         .devices
         .by_os
@@ -4787,7 +4825,10 @@ fn render_markdown(
         prepared_by,
         generated_at,
         axis_version,
-        selection,
+        &EnvironmentReportSelection {
+            devices: selection.devices && glance.devices.complete,
+            ..(*selection).clone()
+        },
         glance.devices.total as usize,
         apps.total,
         section_total(layout, SECTION_POLICIES),
@@ -4986,38 +5027,31 @@ fn md_summary_section(
     } else {
         health_rows.iter().map(|row| row.conflict).sum::<u32>()
     };
-    let compliance_rate = glance
-        .compliance
-        .rate_percent
-        .map(|value| format!("{value}%"))
-        .unwrap_or_else(|| "—".into());
+    let conflicts_known = !health_rows.is_empty() || glance.conflicts.warning.is_none();
+    let conflict_policies = known_count(conflicts_known, conflict_policies);
+    let conflict_devices = known_count(conflicts_known, conflict_devices);
+    let failures = known_count(apps.install_complete, apps.failed_device_total);
+    let installed = known_count(apps.install_complete, apps.installed_device_total);
 
     let mut out = format!(
-        "## Summary\n\n{} devices in inventory: {} checking in within 7 days, {} stale. Compliance mix is {} compliant, {} noncompliant, {} in grace, {} unknown ({} rate). {} configuration policies report conflicts ({} conflicted device records). App install failures: {} devices.\n\n",
-        glance.devices.total,
-        glance.devices.active,
-        glance.devices.stale,
-        glance.compliance.compliant,
-        glance.compliance.noncompliant,
-        glance.compliance.in_grace_period,
-        glance.compliance.unknown,
-        escape_markdown(&compliance_rate),
+        "## Summary\n\n{} {} configuration policies report conflicts ({} conflicted device records). App install failures affected {} devices.\n\n",
+        device_narrative(glance),
         conflict_policies,
         conflict_devices,
-        apps.failed_device_total,
+        failures,
     );
     out.push_str(&md_simple_table(
         &["Metric", "Value"],
         &[
-            vec!["Active devices".into(), glance.devices.active.to_string()],
-            vec!["Stale devices".into(), glance.devices.stale.to_string()],
-            vec!["Compliant".into(), glance.compliance.compliant.to_string()],
+            vec!["Active devices".into(), known_count(glance.devices.complete, glance.devices.active)],
+            vec!["Stale devices".into(), known_count(glance.devices.complete, glance.devices.stale)],
+            vec!["Compliant".into(), known_count(glance.devices.complete, glance.compliance.compliant)],
             vec!["Conflict policies".into(), conflict_policies.to_string()],
-            vec!["App failures".into(), apps.failed_device_total.to_string()],
+            vec!["App failures".into(), failures.clone()],
             vec!["Apps assigned".into(), apps.assigned.to_string()],
             vec![
                 "Apps installed".into(),
-                apps.installed_device_total.to_string(),
+                installed.clone(),
             ],
         ],
     ));
@@ -5171,6 +5205,9 @@ fn md_platform_chapter(
 }
 
 fn md_devices_section(glance: &TenantGlance) -> String {
+    if !glance.devices.complete {
+        return "## Devices\n\nManaged device inventory is unavailable.\n\n".into();
+    }
     let mut os_rows = glance
         .devices
         .by_os

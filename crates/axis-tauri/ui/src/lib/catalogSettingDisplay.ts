@@ -316,6 +316,56 @@ function childInstance(child: unknown): Record<string, unknown> | null {
   return asRecord(record.settingInstance) ?? record;
 }
 
+export function catalogConflictValue(
+  settings: Record<string, unknown>[],
+  settingId: string,
+  instanceId: string,
+  settingName: string,
+): string | undefined {
+  const definitions = collectDefinitions(settings);
+  const instances = new Map<string, Record<string, unknown>[]>();
+  function visit(row: unknown) {
+    const instance = childInstance(row);
+    if (!instance) return;
+    const id = text(instance.settingDefinitionId)?.toLowerCase();
+    if (id) {
+      const entries = instances.get(id) ?? [];
+      entries.push(instance);
+      instances.set(id, entries);
+    }
+    for (const value of [
+      instance.choiceSettingValue,
+      instance.groupSettingValue,
+      ...collectionEntries(instance.choiceSettingCollectionValue),
+      ...collectionEntries(instance.groupSettingCollectionValue),
+    ]) {
+      collectionEntries(asRecord(value)?.children).forEach(visit);
+    }
+  }
+  settings.forEach(visit);
+  let matches = instances.get(settingId.toLowerCase()) ?? instances.get(instanceId.toLowerCase());
+  if (!matches && settingName) {
+    const named = [...definitions.values()].filter(
+      (def) => def.displayName?.toLowerCase() === settingName.toLowerCase() && instances.has(def.id.toLowerCase()),
+    );
+    if (named.length === 1) matches = instances.get(named[0]!.id.toLowerCase());
+  }
+  return matches?.map((instance) => {
+    const summary = summarizeInstance(instance, definitions);
+    if (instance.groupSettingCollectionValue != null && summary.children.length) {
+      return summary.children.map((row) =>
+        row.children?.map((child) => `${child.label}: ${child.value}`).join(", ") || row.value,
+      ).join(" · ");
+    }
+    if (summary.children.length && !instance.choiceSettingValue) {
+      return summary.children.map((child) =>
+        instance.groupSettingValue ? `${child.label}: ${child.value}` : child.value,
+      ).join(", ");
+    }
+    return summary.valueSummary;
+  }).join(" · ");
+}
+
 function summarizeChildren(
   children: unknown[],
   definitions: Map<string, CatalogDefinitionMeta>,
@@ -379,7 +429,7 @@ function summarizeInstance(
       definitionId,
       displayName,
       description,
-      valueSummary: formatPrimitive(simple.value),
+      valueSummary: /secret/i.test(String(simple["@odata.type"])) ? "Hidden" : formatPrimitive(simple.value),
       matchesGraphDefault: matchesGraphDefault(def, { kind: "simple", value: asSimpleConfigured(simple.value) }),
       instanceKind,
       unsupportedEditor: false,
@@ -413,7 +463,7 @@ function summarizeInstance(
   if (instance.simpleSettingCollectionValue != null) {
     const rawValues = collectionEntries(instance.simpleSettingCollectionValue).map((item) => {
       const record = asRecord(item);
-      return record?.value ?? item;
+      return /secret/i.test(String(record?.["@odata.type"])) ? "Hidden" : record?.value ?? item;
     });
     const values = rawValues.map((item) => formatPrimitive(item));
     const children = values.map((value, index) => ({

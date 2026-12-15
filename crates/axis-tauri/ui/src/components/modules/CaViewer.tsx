@@ -647,7 +647,8 @@ export function CaViewer({ signedIn }: { signedIn: boolean }) {
                     gate.key === "network"
                       ? ["includeLocations", "excludeLocations"]
                           .flatMap((key) => asList(asRecord(asRecord(row.conditions).locations)[key]))
-                          .flatMap((locationId) => locationById.get(locationId) ?? [])
+                          .map((locationId) => locationById.get(locationId))
+                          .filter((location) => location !== undefined)
                       : [];
                   return (
                     <span key={gate.key} className={`ca-gate ca-gate-${mark}`} title={used.length ? undefined : `${gate.label}: ${labels[gate.key]}`}>

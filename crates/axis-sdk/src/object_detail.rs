@@ -4,8 +4,6 @@ use serde_json::{json, Value};
 
 use crate::graph::{GraphClient, GraphError};
 
-const ASSIGNMENTS_MAX: usize = 200;
-const SETTINGS_MAX: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +24,58 @@ pub struct GraphObjectDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extras: Option<Value>,
     pub warnings: Vec<String>,
+}
+
+/// Bound to one client snapshot. A standalone export or report never retains object data.
+pub struct SnapshotReads<'a> {
+    pub(crate) token: &'a str,
+    details: Option<std::sync::Mutex<ReportDetails>>,
+}
+
+#[derive(Default)]
+struct ReportDetails {
+    bytes: usize,
+    rows: std::collections::HashMap<(String, String), Box<[u8]>>,
+}
+
+impl<'a> SnapshotReads<'a> {
+    pub fn new(token: &'a str) -> Self {
+        Self { token, details: Some(Default::default()) }
+    }
+
+    pub(crate) fn standalone(token: &'a str) -> Self {
+        Self { token, details: None }
+    }
+
+    pub(crate) fn keep_for_report(&self, detail: &GraphObjectDetail) {
+        // Bound the retained payload even when Graph expands large settings definitions.
+        const LIMIT: usize = 32 * 1024 * 1024;
+        let Some(details) = &self.details else { return };
+        if !detail.warnings.is_empty() || detail.id.is_empty() {
+            return;
+        }
+        if details.lock().map_or(true, |cache| cache.bytes >= LIMIT) {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(detail) else { return };
+        let Ok(mut cache) = details.lock() else { return };
+        if bytes.len() <= LIMIT - cache.bytes {
+            cache.bytes += bytes.len();
+            cache.rows.insert((detail.kind.clone(), detail.id.clone()), bytes.into_boxed_slice());
+        }
+    }
+
+    pub(crate) async fn report_detail(&self, kind: &str, id: &str) -> Result<GraphObjectDetail, GraphError> {
+        let saved = self.details.as_ref().and_then(|details| {
+            details.lock().ok()?.rows.remove(&(kind.to_owned(), id.to_owned()))
+        });
+        if let Some(bytes) = saved {
+            if let Ok(detail) = serde_json::from_slice(&bytes) {
+                return Ok(detail);
+            }
+        }
+        fetch_graph_object_detail(self.token, kind, id).await
+    }
 }
 
 struct KindSpec {
@@ -78,7 +128,7 @@ fn spec_for(kind: &str, id: &str) -> Result<KindSpec, GraphError> {
                 "/deviceManagement/groupPolicyConfigurations/{enc}/assignments"
             )),
             settings_path: Some(format!(
-                "/deviceManagement/groupPolicyConfigurations/{enc}/definitionValues?$expand=definition,presentationValues"
+                "/deviceManagement/groupPolicyConfigurations/{enc}/definitionValues?$expand=definition,presentationValues($expand=presentation)"
             )),
             extra_paths: vec![],
             decode_scripts: false,
@@ -531,7 +581,7 @@ pub async fn fetch_configuration_policy_template(
                 "/deviceManagement/configurationPolicyTemplates/{enc}/settingTemplates?$expand=settingDefinitions"
             ),
             "beta",
-            500,
+            usize::MAX,
         )
         .await
 }
@@ -550,12 +600,12 @@ pub async fn fetch_graph_object_detail(
     };
     let mut object: Value = match client.fetch_plain(access_token, &object_path, "beta").await {
         Ok(value) => value,
-        Err(_) if kind == "compliancePolicy" => {
+        Err(error) if kind == "compliancePolicy" && error.can_try_alternate_query() => {
             client
                 .fetch_plain(access_token, &spec.object_path, "beta")
                 .await?
         }
-        Err(_) if kind == "policySet" => {
+        Err(error) if kind == "policySet" && error.can_try_alternate_query() => {
             // Some tenants reject combined expand; try items then assignments separately.
             let enc = urlencoding::encode(id);
             let base = format!("/deviceAppManagement/policySets/{enc}");
@@ -564,10 +614,11 @@ pub async fn fetch_graph_object_detail(
                 .await
             {
                 Ok(value) => value,
-                Err(_) => client.fetch_plain(access_token, &base, "beta").await?,
+                Err(error) if error.can_try_alternate_query() => client.fetch_plain(access_token, &base, "beta").await?,
+                Err(error) => return Err(error),
             };
             if take_embedded_assignments(&value).is_empty() {
-                if let Ok(with_assignments) = client
+                if let Ok(mut with_assignments) = client
                     .fetch_plain::<Value>(
                         access_token,
                         &format!("{base}?$expand=assignments"),
@@ -575,6 +626,7 @@ pub async fn fetch_graph_object_detail(
                     )
                     .await
                 {
+                    client.complete_expansion(access_token, &mut with_assignments, "assignments").await?;
                     if let Some(assignments) = with_assignments.get("assignments").cloned() {
                         if let Some(map) = value.as_object_mut() {
                             map.insert("assignments".into(), assignments);
@@ -586,47 +638,96 @@ pub async fn fetch_graph_object_detail(
         }
         Err(error) => return Err(error),
     };
-    if kind == "mobileApp" {
-        let icon_path = format!("{}?$select=largeIcon", spec.object_path);
-        if let Ok(icon_doc) = client
-            .fetch_plain::<Value>(access_token, &icon_path, "beta")
-            .await
-        {
-            if let Some(icon) = icon_doc.get("largeIcon").cloned() {
-                if let Some(map) = object.as_object_mut() {
-                    map.insert("largeIcon".into(), icon);
-                }
+    client.complete_expansion(access_token, &mut object, "assignments").await?;
+    client.complete_expansion(access_token, &mut object, "items").await?;
+    if kind == "compliancePolicy" {
+        client.complete_expansion(access_token, &mut object, "scheduledActionsForRule").await?;
+        if let Some(actions) = object.get_mut("scheduledActionsForRule").and_then(Value::as_array_mut) {
+            for action in actions {
+                client.complete_expansion(access_token, action, "scheduledActionConfigurations").await?;
             }
         }
     }
     let mut warnings = Vec::new();
-
+    if kind == "policySet" && !object["assignments"].is_array() {
+        warnings.push("Assignments: Graph did not return the policy set's assignments.".into());
+    }
     let mut assignments = take_embedded_assignments(&object);
-    if assignments.is_empty() {
-        if let Some(path) = &spec.assignments_path {
-            // Prefer assignments embedded via $expand=… when present (enrollment configs,
-            // scripts, policy sets). Fall back to the /assignments collection if expand
-            // was empty/missing — skip when Graph documents a path that Intune rejects.
-            match client
-                .fetch_all_pages::<Value>(access_token, path, "beta", ASSIGNMENTS_MAX)
-                .await
-            {
-                Ok(rows) => assignments = rows,
-                Err(error) => warnings.push(format!("Assignments: {error}")),
+    let winget = object["@odata.type"].as_str().unwrap_or("").to_ascii_lowercase().contains("wingetapp");
+    // Read the parent first. It can supply assignments and determines which app reports apply.
+    let (assignment_rows, setting_rows, icon, extras_read, store_reports) = tokio::join!(
+        async {
+            let path = spec.assignments_path.as_deref().filter(|_| assignments.is_empty())?;
+            Some(client.fetch_all_pages::<Value>(access_token, path, "beta", usize::MAX).await)
+        },
+        async {
+            let path = spec.settings_path.as_deref()?;
+            let result = client.fetch_all_pages::<Value>(access_token, path, "beta", usize::MAX).await;
+            if kind == "groupPolicyConfiguration" && result.as_ref().is_err_and(GraphError::can_try_alternate_query) {
+                // Some tenants reject the nested presentation expansion.
+                let base = path.replace("presentationValues($expand=presentation)", "presentationValues");
+                return Some(client.fetch_all_pages::<Value>(access_token, &base, "beta", usize::MAX).await);
             }
-        }
-    }
+            Some(result)
+        },
+        async {
+            if kind != "mobileApp" || object["largeIcon"]["value"].as_str().is_some_and(|data| !data.is_empty()) {
+                return None;
+            }
+            let path = format!("{}?$select=largeIcon", spec.object_path);
+            let mut doc = client.fetch_plain::<Value>(access_token, &path, "beta").await.ok()?;
+            doc.as_object_mut()?.remove("largeIcon")
+        },
+        async {
+            let mut results = Vec::new();
+            for (name, path) in &spec.extra_paths {
+                if winget && *name == "installSummary" {
+                    continue;
+                }
+                results.push((*name, client.fetch_plain::<Value>(access_token, path, "beta").await));
+            }
+            results
+        },
+        async {
+            if !winget {
+                return None;
+            }
+            Some(tokio::join!(
+                fetch_store_install_report(
+                    &client, access_token, id,
+                    "/deviceManagement/reports/retrieveDeviceAppInstallationStatusReport", DEVICE_INSTALL_SELECT,
+                ),
+                fetch_store_install_report(
+                    &client, access_token, id,
+                    "/deviceManagement/reports/getUserInstallStatusReport", USER_INSTALL_SELECT,
+                ),
+            ))
+        },
+    );
 
-    let mut settings = None;
-    if let Some(path) = &spec.settings_path {
-        match client
-            .fetch_all_pages::<Value>(access_token, path, "beta", SETTINGS_MAX)
-            .await
-        {
-            Ok(rows) => settings = Some(rows),
-            Err(error) => warnings.push(format!("Settings: {error}")),
-        }
+    if let (Some(icon), Some(map)) = (icon, object.as_object_mut()) {
+        map.insert("largeIcon".into(), icon);
     }
+    match assignment_rows {
+        Some(Ok(rows)) => assignments = rows,
+        Some(Err(error)) => warnings.push(format!("Assignments: {error}")),
+        None => {}
+    }
+    let settings = match setting_rows {
+        Some(Ok(mut rows)) => {
+            if kind == "groupPolicyConfiguration" {
+                for row in &mut rows {
+                    client.complete_expansion(access_token, row, "presentationValues").await?;
+                }
+            }
+            Some(rows)
+        }
+        Some(Err(error)) => {
+            warnings.push(format!("Settings: {error}"));
+            None
+        }
+        None => None,
+    };
 
     let mut extras = serde_json::Map::new();
     if let Some(actions) = take_scheduled_actions(&mut object) {
@@ -635,62 +736,25 @@ pub async fn fetch_graph_object_detail(
     if let Some(items) = take_embedded_items(&mut object) {
         extras.insert("items".into(), items);
     }
-    let winget = object
-        .get("@odata.type")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .contains("wingetapp");
-    for (name, path) in spec.extra_paths {
-        if winget && name == "installSummary" {
-            continue;
-        }
-        match client
-            .fetch_plain::<Value>(access_token, &path, "beta")
-            .await
-        {
+    for (name, result) in extras_read {
+        match result {
             Ok(value) => {
                 extras.insert(name.to_string(), normalize_extra(value));
             }
-            Err(_) => match client
-                .fetch_all_pages::<Value>(access_token, &path, "beta", ASSIGNMENTS_MAX)
-                .await
-            {
-                Ok(rows) => {
-                    extras.insert(name.to_string(), Value::Array(rows));
-                }
-                Err(error) => warnings.push(format!("{name}: {error}")),
-            },
+            Err(error) => warnings.push(format!("{name}: {error}")),
         }
     }
-    if winget {
-        match fetch_store_install_report(
-            &client,
-            access_token,
-            id,
-            "/deviceManagement/reports/retrieveDeviceAppInstallationStatusReport",
-            DEVICE_INSTALL_SELECT,
-        )
-        .await
-        {
-            Ok(value) => {
-                extras.insert("deviceInstallStatus".into(), value);
+    if let Some((devices, users)) = store_reports {
+        for (name, label, result) in [
+            ("deviceInstallStatus", "Device install status", devices),
+            ("userInstallStatus", "User install status", users),
+        ] {
+            match result {
+                Ok(value) => {
+                    extras.insert(name.into(), value);
+                }
+                Err(error) => warnings.push(format!("{label}: {error}")),
             }
-            Err(error) => warnings.push(format!("Device install status: {error}")),
-        }
-        match fetch_store_install_report(
-            &client,
-            access_token,
-            id,
-            "/deviceManagement/reports/getUserInstallStatusReport",
-            USER_INSTALL_SELECT,
-        )
-        .await
-        {
-            Ok(value) => {
-                extras.insert("userInstallStatus".into(), value);
-            }
-            Err(error) => warnings.push(format!("User install status: {error}")),
         }
     }
 
@@ -703,6 +767,15 @@ pub async fn fetch_graph_object_detail(
                 .get("remediationScriptContent")
                 .and_then(Value::as_str),
         );
+        for (field, content) in [
+            ("scriptContent", &script_text),
+            ("detectionScriptContent", &detection_script_text),
+            ("remediationScriptContent", &remediation_script_text),
+        ] {
+            if !object[field].is_null() && object[field] != "" && content.is_none() {
+                warnings.push(format!("Script: Could not decode {field}."));
+            }
+        }
         if let Some(map) = object.as_object_mut() {
             map.remove("scriptContent");
             map.remove("detectionScriptContent");

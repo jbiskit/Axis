@@ -5,9 +5,7 @@ use crate::graph::{GraphClient, GraphError};
 use crate::object_detail::{
     create_tenant_script, fetch_graph_object_detail, CreateTenantScriptInput, GraphObjectDetail,
 };
-use crate::{
-    assign_object_assignments, assignment_capabilities, drafts_from_graph_assignments,
-};
+use crate::{assign_object_assignments, assignment_capabilities};
 
 const STRIP_KEYS: &[&str] = &[
     "id",
@@ -43,6 +41,14 @@ pub struct DuplicatedObject {
     pub id: String,
     pub kind: String,
     pub title: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DuplicateError {
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error("{source}")]
+    Definitions { object: DuplicatedObject, source: GraphError },
 }
 
 pub fn can_duplicate_kind(kind: &str) -> bool {
@@ -217,7 +223,15 @@ fn catalog_create_body(
     description: Option<&str>,
 ) -> Result<Value, GraphError> {
     let object = &detail.object;
-    let mut settings = detail.settings.clone().unwrap_or_default();
+    let mut settings = detail.settings.clone().ok_or_else(|| {
+        definition_error("Cannot duplicate a policy without all its settings.".into())
+    })?;
+    if settings.iter().any(|row| !row["settingInstance"].is_object())
+        || object["settingCount"].as_u64().is_some_and(|count| count != settings.len() as u64)
+    {
+        return Err(definition_error("Incomplete settings. Refresh before duplicating this policy.".into()));
+    }
+    crate::settings_catalog::validate_setting_collection(&settings)?;
     for row in &mut settings {
         strip_setting_definitions(row);
         if let Some(map) = row.as_object_mut() {
@@ -298,27 +312,37 @@ fn gpo_definition_value_body(row: &Value) -> Option<Value> {
         .get("definition")
         .and_then(|definition| definition.get("id"))
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())?;
+        .filter(|value| !value.trim().is_empty())?;
     let mut payload = json!({
         "@odata.type": "#microsoft.graph.groupPolicyDefinitionValue",
-        "enabled": row.get("enabled").cloned().unwrap_or(json!(true)),
+        "enabled": row.get("enabled")?.as_bool()?,
         "definition@odata.bind": definition_bind(definition_id),
     });
+    if row.get("configurationType").is_some_and(|v| !matches!(v.as_str(), Some("policy" | "preference"))) {
+        return None;
+    }
     if let Some(configuration_type) = string_field(row, "configurationType") {
         payload.as_object_mut()?.insert(
             "configurationType".into(),
             json!(configuration_type),
         );
     }
-    if let Some(presentations) = row.get("presentationValues").and_then(Value::as_array) {
+    let presentations = row.get("presentationValues")?.as_array()?;
+    if row.get("presentationValues@odata.nextLink").is_some()
+        || row.get("presentationValues@odata.count").is_some_and(|count| count.as_u64() != Some(presentations.len() as u64))
+    {
+        return None;
+    }
+    if !presentations.is_empty() {
         let copied: Vec<Value> = presentations
             .iter()
-            .filter_map(|item| {
+            .map(|item| {
+                item.as_object()?;
                 let presentation_id = item
                     .get("presentation")
                     .and_then(|presentation| presentation.get("id"))
                     .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty());
+                    .filter(|value| !value.trim().is_empty())?;
                 let mut next = strip_keys(
                     item,
                     &[
@@ -329,40 +353,102 @@ fn gpo_definition_value_body(row: &Value) -> Option<Value> {
                         "@odata.context",
                     ],
                 );
-                if let Some(presentation_id) = presentation_id {
-                    next.as_object_mut()?.insert(
-                        "presentation@odata.bind".into(),
-                        json!(presentation_bind(definition_id, presentation_id)),
-                    );
-                }
+                next.as_object_mut()?.insert(
+                    "presentation@odata.bind".into(),
+                    json!(presentation_bind(definition_id, presentation_id)),
+                );
                 Some(next)
             })
-            .collect();
-        if !copied.is_empty() {
-            payload
-                .as_object_mut()?
-                .insert("presentationValues".into(), Value::Array(copied));
-        }
+            .collect::<Option<_>>()?;
+        payload
+            .as_object_mut()?
+            .insert("presentationValues".into(), Value::Array(copied));
     }
     Some(payload)
+}
+
+fn definition_error(message: String) -> GraphError {
+    GraphError::Request { status: 502, code: None, message, permission_related: false }
+}
+
+pub(crate) fn definition_bodies(settings: &[Value]) -> Result<Vec<Value>, GraphError> {
+    let mut seen = std::collections::HashSet::new();
+    settings.iter().enumerate().map(|(index, row)| {
+        let body = gpo_definition_value_body(row).ok_or_else(|| {
+            definition_error(format!("Group Policy definition {} is incomplete.", index + 1))
+        })?;
+        if !seen.insert(body["definition@odata.bind"].as_str().unwrap_or_default().to_string()) {
+            return Err(definition_error(format!("Group Policy definition {} is duplicated.", index + 1)));
+        }
+        Ok(body)
+    }).collect()
 }
 
 pub(crate) async fn copy_gpo_definition_values(
     access_token: &str,
     configuration_id: &str,
     settings: &[Value],
-) {
+) -> Result<(), GraphError> {
+    write_definitions(access_token, configuration_id, definition_bodies(settings)?, &[]).await
+}
+
+/// A POST can succeed even if the response is lost. Verify every committed value
+/// against the snapshot before resuming, then send just the missing definitions.
+pub(crate) async fn resume_gpo_definition_values(
+    access_token: &str,
+    configuration_id: &str,
+    settings: &[Value],
+    expected_name: &str,
+) -> Result<(), GraphError> {
+    let detail = fetch_graph_object_detail(access_token, "groupPolicyConfiguration", configuration_id).await?;
+    if detail.id != configuration_id || detail.title.trim() != expected_name.trim() {
+        return Err(definition_error("The Group Policy copy changed. Compare again before retrying.".into()));
+    }
+    let current = detail.settings.as_deref().ok_or_else(|| {
+        definition_error(format!("Could not verify definitions for Group Policy {configuration_id}."))
+    })?;
+    let existing = definition_bodies(current)?;
+    let requested = definition_bodies(settings)?;
+    let wanted: std::collections::HashMap<_, _> = requested.iter().map(|body| {
+        (body["definition@odata.bind"].as_str().expect("validated definition"), body)
+    }).collect();
+    if existing.iter().any(|body| {
+        wanted.get(body["definition@odata.bind"].as_str().unwrap_or_default()).copied() != Some(body)
+    }) {
+        return Err(definition_error(format!(
+            "Group Policy {configuration_id} has changed. Compare again before retrying."
+        )));
+    }
+    write_definitions(access_token, configuration_id, requested, &existing).await
+}
+
+async fn write_definitions(
+    access_token: &str,
+    configuration_id: &str,
+    bodies: Vec<Value>,
+    existing: &[Value],
+) -> Result<(), GraphError> {
     let client = GraphClient::new();
     let path = format!(
         "/deviceManagement/groupPolicyConfigurations/{}/definitionValues",
         urlencoding::encode(configuration_id)
     );
-    for row in settings {
-        let Some(body) = gpo_definition_value_body(row) else {
+    let committed: std::collections::HashSet<_> = existing.iter()
+        .filter_map(|body| body["definition@odata.bind"].as_str()).collect();
+    let mut written = committed.len();
+    for (index, body) in bodies.iter().enumerate() {
+        if committed.contains(body["definition@odata.bind"].as_str().unwrap_or_default()) {
             continue;
-        };
-        let _ = client.post::<Value>(access_token, &path, "beta", &body).await;
+        }
+        client.post::<Value>(access_token, &path, "beta", body).await.map_err(|error| {
+            definition_error(format!(
+                "Group Policy {configuration_id} was created. Confirmed {written} of {} settings. Definition {} failed. {error}. Assignments were not applied.",
+                bodies.len(), index + 1
+            ))
+        })?;
+        written += 1;
     }
+    Ok(())
 }
 
 fn created_title(created: &Value, fallback: &str) -> String {
@@ -432,12 +518,15 @@ async fn copy_object_assignments(
     if detail.assignments.is_empty() || !assignment_capabilities(kind).writable {
         return Ok(());
     }
-    let drafts = drafts_from_graph_assignments(&detail.assignments, false);
     let odata_type = detail
         .object
         .get("@odata.type")
         .and_then(Value::as_str);
+    let drafts = crate::assignments::checked_assignment_drafts(kind, odata_type, &detail.assignments)?;
     assign_object_assignments(access_token, kind, created_id, &drafts, odata_type).await
+        .map_err(|error| definition_error(format!(
+            "Created {created_id}, but assignments failed. Retry assignments on the copy. {error}"
+        )))
 }
 
 pub async fn duplicate_graph_object(
@@ -448,6 +537,25 @@ pub async fn duplicate_graph_object(
     description: Option<&str>,
     copy_assignments: bool,
 ) -> Result<DuplicatedObject, GraphError> {
+    duplicate_graph_object_step(access_token, kind, id, display_name, description, copy_assignments, None)
+        .await.map_err(|error| match error {
+            DuplicateError::Graph(source) | DuplicateError::Definitions { source, .. } => source,
+        })
+}
+
+/// A definition retry must never issue another create, even if reading the copy fails.
+pub async fn duplicate_graph_object_step(
+    access_token: &str,
+    kind: &str,
+    id: &str,
+    display_name: Option<&str>,
+    description: Option<&str>,
+    copy_assignments: bool,
+    resume_id: Option<&str>,
+) -> Result<DuplicatedObject, DuplicateError> {
+    if resume_id.is_some_and(|copy| kind != "groupPolicyConfiguration" || copy.trim().is_empty() || copy == id) {
+        return Err(definition_error("Cannot verify the Group Policy copy.".into()).into());
+    }
     if matches!(kind, "mobileApp" | "autopilotDevice") {
         return Err(GraphError::Request {
             status: 400,
@@ -458,7 +566,7 @@ pub async fn duplicate_graph_object(
                 "Autopilot devices cannot be duplicated.".into()
             },
             permission_related: false,
-        });
+        }.into());
     }
     if !can_duplicate_kind(kind) {
         return Err(GraphError::Request {
@@ -466,9 +574,23 @@ pub async fn duplicate_graph_object(
             code: None,
             message: format!("Duplicate is not available for {kind}."),
             permission_related: false,
-        });
+        }.into());
     }
     let detail = fetch_graph_object_detail(access_token, kind, id).await?;
+    if let Some(warning) = detail.warnings.iter().find(|warning| {
+        warning.starts_with("Settings:") || warning.starts_with("Script:")
+            || (copy_assignments && warning.starts_with("Assignments:"))
+    }) {
+        return Err(GraphError::Request {
+            status: 502,
+            code: None,
+            message: format!("Cannot duplicate an incomplete object. {warning}"),
+            permission_related: false,
+        }.into());
+    }
+    if copy_assignments && assignment_capabilities(kind).writable {
+        crate::assignments::checked_assignment_drafts(kind, detail.object["@odata.type"].as_str(), &detail.assignments)?;
+    }
     let name = display_name
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -484,9 +606,24 @@ pub async fn duplicate_graph_object(
             description,
             copy_assignments,
         )
-        .await;
+        .await.map_err(DuplicateError::from);
     }
 
+    if kind == "groupPolicyConfiguration" {
+        let settings = detail.settings.as_deref().ok_or_else(|| {
+            definition_error("Cannot duplicate Group Policy without its definitions.".into())
+        })?;
+        definition_bodies(settings)?;
+        if let Some(created_id) = resume_id {
+            let object = DuplicatedObject { id: created_id.into(), kind: kind.into(), title: name };
+            resume_gpo_definition_values(access_token, created_id, settings, &object.title).await
+                .map_err(|source| DuplicateError::Definitions { object: object.clone(), source })?;
+            if copy_assignments {
+                copy_object_assignments(access_token, kind, created_id, &detail).await?;
+            }
+            return Ok(object);
+        }
+    }
     let path = create_collection(kind)?;
     let body = if kind == "configurationPolicy" {
         catalog_create_body(&detail, &name, description)?
@@ -514,19 +651,20 @@ pub async fn duplicate_graph_object(
         .post(access_token, path, "beta", &body)
         .await?;
     let id = created_id(&created)?;
+    let object = DuplicatedObject {
+        title: created_title(&created, &name),
+        kind: kind.to_string(),
+        id,
+    };
     if kind == "groupPolicyConfiguration" {
-        if let Some(settings) = detail.settings.as_deref() {
-            copy_gpo_definition_values(access_token, &id, settings).await;
-        }
+        let settings = detail.settings.as_deref().expect("validated definitions");
+        copy_gpo_definition_values(access_token, &object.id, settings).await
+            .map_err(|source| DuplicateError::Definitions { object: object.clone(), source })?;
     }
     if copy_assignments {
-        copy_object_assignments(access_token, kind, &id, &detail).await?;
+        copy_object_assignments(access_token, kind, &object.id, &detail).await?;
     }
-    Ok(DuplicatedObject {
-        id,
-        kind: kind.to_string(),
-        title: created_title(&created, &name),
-    })
+    Ok(object)
 }
 
 #[cfg(test)]

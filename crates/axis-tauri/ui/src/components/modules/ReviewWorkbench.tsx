@@ -3,7 +3,7 @@ import { useInventory } from "../../hooks/useInventory";
 import { compareText, sortRows } from "../../lib/listSelection";
 import { canDeleteGraphKind } from "../../lib/duplicateObject";
 import { hrefWithParam, navigate } from "../../lib/route";
-import { fetchReviewObjects, saveTextFile, type ReviewKind } from "../../lib/tauri";
+import { fetchGraphObjectDetail, fetchReviewObjects, saveTextFile, type ReviewKind } from "../../lib/tauri";
 import type { InventoryResponse } from "../../types/inventory";
 import { PageHeader } from "../ui/PageChrome";
 import { InspectorWithDocumentTabs } from "../workbench/DocumentTabs";
@@ -349,6 +349,38 @@ export function ReviewWorkbench({
     };
   }, []);
 
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  async function exportSelected() {
+    setExporting(true);
+    setExportError("");
+    try {
+      const documents = [];
+      for (const row of checked) {
+        if (kind !== "policySet") {
+          documents.push(row);
+          continue;
+        }
+        const { detail, error } = await fetchGraphObjectDetail(kind, String(row.id));
+        if (error || !detail || !Array.isArray(detail.extras?.items)) {
+          throw new Error(error || `Could not export all members of ${row.id}. Refresh and retry.`);
+        }
+        const object = { ...detail.object };
+        delete object.assignments;
+        documents.push({ ...object, "@odata.type": "#microsoft.graph.policySet", items: detail.extras.items });
+      }
+      await saveTextFile({
+        contents: JSON.stringify(documents, null, 2),
+        suggestedName: `${kind}-review.json`,
+        title: `Export ${title.toLowerCase()}`,
+      });
+    } catch (err) {
+      setExportError(String(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const bulkBar = (
     <BulkAssignBar
       count={checked.length}
@@ -358,15 +390,10 @@ export function ReviewWorkbench({
           <button
             type="button"
             className="axis-btn"
-            onClick={() =>
-              void saveTextFile({
-                contents: JSON.stringify(checked, null, 2),
-                suggestedName: `${kind}-review.json`,
-                title: `Export ${title.toLowerCase()}`,
-              })
-            }
+            disabled={exporting}
+            onClick={() => void exportSelected()}
           >
-            Export JSON
+            {exporting ? "Exporting…" : "Export JSON"}
           </button>
           {bulkActions?.(checked, helpers)}
           <BulkRenameAction targets={checked.map(targetOf)} />
@@ -399,6 +426,7 @@ export function ReviewWorkbench({
           </>
         }
       />
+      {exportError && <div className="axis-alert axis-alert-danger" role="alert">{exportError}</div>}
       {note ? <div className="axis-alert">{note}</div> : null}
       {headline && rows.length > 0 ? headline(rows) : null}
       {inventory.error ? <div className="axis-alert axis-alert-danger">{inventory.error}</div> : null}

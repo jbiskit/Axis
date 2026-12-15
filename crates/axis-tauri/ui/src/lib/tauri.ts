@@ -1,4 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { invalidateInventories } from "../hooks/useInventory";
+import { currentSessionGeneration } from "../hooks/useSessionRequest";
+import { clearInspectorCache } from "./inspectorCache";
 import type {
   BrowserSignIn,
   StoredSignIn,
@@ -407,6 +410,10 @@ export type DirectoryGroupMember = {
   deviceId?: string | null;
 };
 
+export async function searchDirectoryDevices(query: string): Promise<DirectoryGroupMember[]> {
+  return invoke("search_directory_devices_cmd", { query });
+}
+
 export async function listDirectoryGroupMembers(groupId: string): Promise<{
   members: DirectoryGroupMember[];
   error: string | null;
@@ -631,6 +638,10 @@ export async function fetchReviewObjects(kind: ReviewKind): Promise<InventoryRes
   return invoke("fetch_review_objects_cmd", { kind });
 }
 
+export function configurationPolicyImpact(): Promise<Record<string, number>> {
+  return invoke("configuration_policy_impact_cmd");
+}
+
 /** Report rows (`DeviceName`, `UPN`, `ReportStatus_loc`, `PspdpuLastModifiedTimeUtc`, …) for a classic device configuration. */
 export async function fetchDeviceConfigurationDevices(policyId: string): Promise<Array<Record<string, unknown>>> {
   return invoke("fetch_device_configuration_devices_cmd", { policyId });
@@ -801,6 +812,9 @@ export type CatalogDependencyNode = {
   requiredByPath: string;
   depth: number;
   hasIntuneWin: boolean;
+  intuneWinFile?: string | null;
+  intuneWinSelection?: string | null;
+  intuneWinIssue?: string | null;
   inIntune: boolean;
   missing: boolean;
   intuneAppId?: string | null;
@@ -885,6 +899,8 @@ export type CatalogAppDocument = {
   configPath: string;
   config: Record<string, unknown>;
   intuneWinFile?: string;
+  intuneWinSelection?: string | null;
+  intuneWinIssue?: string | null;
   iconPreview?: { type: string; value: string };
 };
 
@@ -898,6 +914,7 @@ export type CatalogAppIcon = {
 export type CatalogIntuneWinFile = {
   fileName: string;
   path: string;
+  selectionId: string;
 };
 
 export type Win32UploadProgress = {
@@ -986,12 +1003,14 @@ export async function findCatalogUploadMatches(input: {
 
 export async function uploadCatalogIntuneWin(input: {
   appPath: string;
+  expectedSelection: string;
   sourceRoot?: string | null;
   existingAppId?: string | null;
   contentOnly?: boolean;
 }): Promise<Win32UploadResult> {
   return invoke("upload_catalog_intunewin_cmd", {
     appPath: input.appPath,
+    expectedSelection: input.expectedSelection,
     sourceRoot: input.sourceRoot?.trim() || null,
     existingAppId: input.existingAppId?.trim() || null,
     contentOnly: input.contentOnly === true,
@@ -1079,18 +1098,37 @@ export type PackApplyChangesResult = {
   warnings: string[];
 };
 
+// A single restore can write across several inventories, including on partial failure.
+async function invokePackWrite<T extends PackApplyChangesResult>(command: string, args: Record<string, unknown>): Promise<T> {
+  const session = currentSessionGeneration();
+  let result: T | undefined;
+  try {
+    result = await invoke<T>(command, args);
+    return result;
+  } finally {
+    if (session === currentSessionGeneration() && (!result || result.added || result.updated || result.failed)) {
+      invalidateInventories();
+      clearInspectorCache();
+    }
+  }
+}
+
 /** Create missing items (`addKeys`) and update differing ones in place (`updateKeys`). */
 export async function applyPackChanges(input: {
   packRoot: string;
   kitRelPath?: string | null;
   addKeys: string[];
   updateKeys: string[];
+  expectedLiveIds?: Record<string, string>;
+  retryStep?: import("../types/clientContainer").RestorePlanItem["retryStep"];
 }): Promise<PackApplyChangesResult> {
-  return invoke("apply_pack_changes_cmd", {
+  return invokePackWrite("apply_pack_changes_cmd", {
     packRoot: input.packRoot,
     kitRelPath: input.kitRelPath ?? null,
     addKeys: input.addKeys,
     updateKeys: input.updateKeys,
+    expectedLiveIds: input.expectedLiveIds ?? {},
+    retryStep: input.retryStep ?? null,
   });
 }
 
@@ -1099,12 +1137,16 @@ export async function applyPackKit(input: {
   kitRelPath: string;
   mode: import("../types/packs").KitApplyMode;
   keys: string[];
+  expectedLiveIds?: Record<string, string>;
+  retryStep?: import("../types/clientContainer").RestorePlanItem["retryStep"];
 }): Promise<import("../types/packs").KitApplyResult> {
-  return invoke("apply_pack_kit_cmd", {
+  return invokePackWrite("apply_pack_kit_cmd", {
     packRoot: input.packRoot,
     kitRelPath: input.kitRelPath,
     mode: input.mode,
     keys: input.keys,
+    expectedLiveIds: input.expectedLiveIds ?? {},
+    retryStep: input.retryStep ?? null,
   });
 }
 
@@ -1192,12 +1234,16 @@ export async function clientContainerRestoreApply(input: {
   mode: import("../types/clientContainer").RestoreMode;
   keys: string[];
   restoreAssignments?: boolean;
+  expectedLiveIds?: Record<string, string>;
+  retryStep?: import("../types/clientContainer").RestorePlanItem["retryStep"];
 }): Promise<import("../types/clientContainer").RestoreApplyResult> {
-  return invoke("client_container_restore_apply_cmd", {
+  return invokePackWrite("client_container_restore_apply_cmd", {
     snapshotId: input.snapshotId,
     mode: input.mode,
     keys: input.keys,
     restoreAssignments: input.restoreAssignments === true,
+    expectedLiveIds: input.expectedLiveIds ?? {},
+    retryStep: input.retryStep ?? null,
   });
 }
 
@@ -1445,6 +1491,19 @@ export async function fetchGraphObjectDetail(
   return invoke("fetch_graph_object_detail_cmd", { kind, id });
 }
 
+export async function readAssignmentsForEdit(kind: string, id: string) {
+  const { detail, error } = await fetchGraphObjectDetail(kind, id);
+  const problem = error || detail?.warnings.find((warning) => warning.startsWith("Assignments:"));
+  if (problem || !detail || !Array.isArray(detail.assignments)) {
+    throw new Error(problem || "Could not read the full assignment list.");
+  }
+  const type = detail.object["@odata.type"];
+  return {
+    assignments: detail.assignments,
+    appType: kind === "mobileApp" && typeof type === "string" && type.trim() ? type.trim() : undefined,
+  };
+}
+
 export async function fetchConfigurationPolicyTemplate(
   templateId: string,
 ): Promise<{ templates: Record<string, unknown>[]; error: string | null }> {
@@ -1656,6 +1715,8 @@ export type StoreCatalogHit = {
 };
 
 export type StoreCatalogManifest = {
+  win32Installer: boolean;
+  fixedInstallScope: boolean;
   packageIdentifier: string;
   packageName: string;
   publisher: string;
@@ -1776,6 +1837,7 @@ export type PolicySetItemInput = {
 };
 
 export type PolicySetInput = {
+  expectedLastModifiedDateTime?: string;
   /** Omit to create. */
   id?: string;
   displayName: string;
@@ -1799,6 +1861,10 @@ export async function savePolicySet(input: PolicySetInput): Promise<string> {
 }
 
 /** Apps, policies and profiles in this tenant a policy set can hold. */
+export function previewPolicySetImport(document: Record<string, unknown>): Promise<number> {
+  return invoke("preview_policy_set_import_cmd", { document });
+}
+
 export async function fetchPolicySetCandidates(): Promise<PolicySetCandidates> {
   return invoke<PolicySetCandidates>("policy_set_candidates_cmd");
 }
@@ -1844,6 +1910,7 @@ export async function duplicateGraphObject(
     displayName?: string;
     description?: string;
     copyAssignments?: boolean;
+    resumeId?: string;
   },
 ): Promise<DuplicateGraphObjectResponse> {
   return invoke<DuplicateGraphObjectResponse>("duplicate_graph_object_cmd", {
@@ -1852,6 +1919,7 @@ export async function duplicateGraphObject(
     displayName: options?.displayName ?? null,
     description: options?.description ?? null,
     copyAssignments: options?.copyAssignments ?? false,
+    resumeId: options?.resumeId ?? null,
   });
 }
 
@@ -2024,10 +2092,12 @@ export async function loadAssignmentWorkspace(
   kind: string,
   assignments: Record<string, unknown>[],
   objectOdataType?: string | null,
+  forReplacement = false,
 ): Promise<AssignmentWorkspaceResponse> {
   return invoke("load_assignment_workspace_cmd", {
     kind,
     assignments,
+    forReplacement,
     objectOdataType: objectOdataType ?? null,
   });
 }
@@ -2048,8 +2118,10 @@ export async function openPopoutWindow(kind: string, id: string, title?: string)
 export async function addSettingsToPolicy(
   policyId: string,
   settings: Record<string, unknown>[],
+  removeDefinitionIds: string[] = [],
+  groupRows: Array<{ definitionId: string; originalCount: number; sources: (number | null)[] }> = [],
 ): Promise<CreateCatalogPolicyResponse> {
-  return invoke("add_settings_to_policy_cmd", { policyId, settings });
+  return invoke("add_settings_to_policy_cmd", { policyId, settings, removeDefinitionIds, groupRows });
 }
 
 export async function removeSettingsFromPolicy(

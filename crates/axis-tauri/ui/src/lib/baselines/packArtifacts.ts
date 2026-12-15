@@ -50,6 +50,7 @@ function contentLabel(content: string): string {
   switch (content) {
     case "assignment-filters":
       return "Assignment filters";
+    case "policySet":
     case "policy-sets":
       return "Intune policy sets";
     case "script-platform":
@@ -158,6 +159,7 @@ export function isScriptPackArtifact(kind: string | undefined): boolean {
 export function packImportNavigateHref(kind: string, id: string): string {
   const enc = encodeURIComponent(id);
   const label = kind.trim();
+  if (label === "policySet" || label === "policy-sets") return `/intune/policy-sets?object=${enc}`;
   if (label === "catalogPolicy" || label.endsWith("/catalogPolicy")) {
     return `/intune/policies/settings-catalog?policy=${enc}`;
   }

@@ -30,7 +30,12 @@ import {
 } from "../lib/loginPrefs";
 import { clearShellBannerDismissals } from "../lib/readOnly";
 import { clearInventoryCache } from "./useInventory";
-import { isPopoutRoute } from "../lib/popout";
+import { clearSettingUsage } from "./useSettingUsage";
+import { currentSessionGeneration, invalidateSessionReads } from "./useSessionRequest";
+import { clearInspectorCache } from "../lib/inspectorCache";
+import { cancelPendingLeave, discardUnsavedInspectorChanges } from "../lib/inspectorDrafts";
+import { clearClientCompareCache } from "../lib/clientCompareCache";
+import { closeThisWindow, isPopoutRoute } from "../lib/popout";
 import { parseHash } from "../lib/route";
 
 function currentIsPopout() {
@@ -66,11 +71,43 @@ export function useSession() {
   const [glanceLoading, setGlanceLoading] = useState(false);
   const [glanceError, setGlanceError] = useState<string | null>(null);
   const loginGeneration = useRef(0);
+  const glanceRequest = useRef(0);
+  const [sessionGeneration, setSessionGeneration] = useState(currentSessionGeneration);
+  const [switching, setSwitching] = useState(false);
+  const channel = useRef<BroadcastChannel | null>(null);
 
-  const applyGlanceResponse = useCallback((response: GlanceResponse) => {
-    setGlance(response.glance);
-    setGlanceError(response.error);
+  const resetSessionReads = useCallback(() => {
+    setSessionGeneration(invalidateSessionReads());
+    glanceRequest.current++;
+    clearInventoryCache();
+    clearInspectorCache();
+    clearClientCompareCache();
+    clearSettingUsage();
+    discardUnsavedInspectorChanges();
+    cancelPendingLeave();
+    setGlance(null);
+    setGlanceError(null);
+    setGlanceLoading(false);
   }, []);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const events = new BroadcastChannel("axis-session");
+    channel.current = events;
+    if (currentIsPopout()) {
+      events.onmessage = () => {
+        loginGeneration.current++;
+        resetSessionReads();
+        setRestoring(false);
+        setSignedIn(false);
+        void closeThisWindow().catch(() => undefined);
+      };
+    }
+    return () => {
+      events.close();
+      channel.current = null;
+    };
+  }, [resetSessionReads]);
 
   const reloadStoredSignIns = useCallback(async () => {
     try {
@@ -80,30 +117,45 @@ export function useSession() {
     }
   }, []);
 
-  const loadGlance = useCallback(async () => {
+  const loadGlance = useCallback(async (refresh = false): Promise<GlanceResponse | null> => {
+    const request = ++glanceRequest.current;
     setGlanceLoading(true);
     try {
-      const response = await fetchGlance();
-      applyGlanceResponse(response);
+      const response = await (refresh ? refreshGlance() : fetchGlance());
+      if (request !== glanceRequest.current) return null;
+      setGlance(response.glance);
+      setGlanceError(response.error);
       return response;
     } catch (error) {
-      setGlanceError(error instanceof Error ? error.message : "Failed to load tenant data");
+      if (request === glanceRequest.current) {
+        setGlanceError(error instanceof Error ? error.message : "Failed to load tenant data");
+      }
       return null;
     } finally {
-      setGlanceLoading(false);
+      if (request === glanceRequest.current) setGlanceLoading(false);
     }
-  }, [applyGlanceResponse]);
+  }, []);
 
   const finishSignIn = useCallback(
     async (accountName: string | null, signedInMode?: SessionMode) => {
+      const generation = loginGeneration.current;
+      resetSessionReads();
+      channel.current?.postMessage("changed");
+      setBrowserSignIn(null);
+      setContextSwapTarget(null);
+      setSwitching(false);
       setSignedIn(true);
       setAccountName(accountName);
+      setReadOnlyScopeExceedsRequest(false);
+      setExceededWriteScopes([]);
+      setClientId(null);
       if (signedInMode) {
         setMode(signedInMode);
       }
       let tenantId: string | null = null;
       try {
         const status = await deviceSessionStatus();
+        if (generation !== loginGeneration.current) return;
         setMode(status.mode);
         setReadOnlyScopeExceedsRequest(Boolean(status.readOnlyScopeExceedsRequest));
         setExceededWriteScopes(status.exceededWriteScopes ?? []);
@@ -115,30 +167,28 @@ export function useSession() {
       } catch {
         /* browser-only preview */
       }
+      if (generation !== loginGeneration.current) return;
       const response = await loadGlance();
       const tenantName = response?.glance.organizationName?.trim();
-      if (tenantId && tenantName) {
+      if (generation === loginGeneration.current && tenantId && tenantName) {
         await rememberTenantName(tenantId, tenantName).catch(() => undefined);
       }
     },
-    [loadGlance],
+    [loadGlance, resetSessionReads],
   );
 
   const reloadGlance = useCallback(async () => {
-    setGlanceLoading(true);
-    try {
-      applyGlanceResponse(await refreshGlance());
-    } catch (error) {
-      setGlanceError(error instanceof Error ? error.message : "Failed to refresh tenant data");
-    } finally {
-      setGlanceLoading(false);
+    if (sessionGeneration === currentSessionGeneration() && signedIn && !switching) {
+      await loadGlance(true);
     }
-  }, [applyGlanceResponse]);
+  }, [loadGlance, sessionGeneration, signedIn, switching]);
 
   useEffect(() => {
+    const generation = ++loginGeneration.current;
     void (async () => {
       try {
         const status = await deviceSessionStatus();
+        if (generation !== loginGeneration.current) return;
         setSignedIn(status.signedIn);
         setAccountName(status.accountName);
         if (status.mode) {
@@ -148,9 +198,12 @@ export function useSession() {
         setExceededWriteScopes(status.exceededWriteScopes ?? []);
         setClientId(status.clientId ?? null);
         if (status.signedIn && !currentIsPopout()) {
+          // Full-fleet aggregation can take several pages. Let the workspace
+          // open once the session is known and show its normal loading state.
+          setRestoring(false);
           const response = await loadGlance();
           const tenantName = response?.glance.organizationName?.trim();
-          if (status.tenantId && tenantName) {
+          if (generation === loginGeneration.current && status.tenantId && tenantName) {
             await rememberTenantName(status.tenantId, tenantName).catch(() => undefined);
           }
         } else if (!status.signedIn) {
@@ -159,20 +212,25 @@ export function useSession() {
       } catch {
         /* browser-only preview */
       } finally {
-        setRestoring(false);
+        if (generation === loginGeneration.current) setRestoring(false);
       }
     })();
+    return () => { loginGeneration.current++; glanceRequest.current++; };
   }, [loadGlance, reloadStoredSignIns]);
 
   const cancelLogin = useCallback(async () => {
-    loginGeneration.current += 1;
+    const generation = ++loginGeneration.current;
     const flowId = browserSignIn?.flowId;
     setBrowserSignIn(null);
     setContextSwapTarget(null);
     if (flowId) {
       await browserLoginCancel(flowId).catch(() => undefined);
     }
-  }, [browserSignIn]);
+    if (generation === loginGeneration.current && signedIn) {
+      setSwitching(false);
+      void loadGlance();
+    }
+  }, [browserSignIn, signedIn, loadGlance]);
 
   const login = useCallback(
     async (
@@ -203,14 +261,20 @@ export function useSession() {
       if (extraScopes !== undefined) {
         saveLastExtraScopes(extraScopes);
       }
-      const start = await browserLoginStart(targetMode, extras, requestedClientId);
-      if (generation !== loginGeneration.current) {
-        await browserLoginCancel(start.flowId).catch(() => undefined);
-        return;
+      if (options?.deferModeUntilSignedIn) {
+        resetSessionReads();
+        setSwitching(true);
       }
-      setBrowserSignIn(start);
+      let start: BrowserSignIn | undefined;
       try {
+        start = await browserLoginStart(targetMode, extras, requestedClientId);
+        if (generation !== loginGeneration.current) {
+          await browserLoginCancel(start.flowId).catch(() => undefined);
+          return;
+        }
+        setBrowserSignIn(start);
         await openExternalUrl(start.authorizeUrl);
+        if (generation !== loginGeneration.current) return;
         const result = await browserLoginWait(start.flowId);
         if (generation !== loginGeneration.current) return;
         if (result.status === "signedIn") {
@@ -221,20 +285,28 @@ export function useSession() {
           throw new Error(result.error);
         }
         throw new Error("Sign-in did not finish. Try again.");
+      } catch (err) {
+        if (generation === loginGeneration.current && options?.deferModeUntilSignedIn) {
+          void loadGlance();
+        }
+        throw err;
       } finally {
         if (generation === loginGeneration.current) {
+          setSwitching(false);
           setBrowserSignIn(null);
           setContextSwapTarget(null);
-          await browserLoginCancel(start.flowId).catch(() => undefined);
+          if (start) await browserLoginCancel(start.flowId).catch(() => undefined);
         }
       }
     },
-    [finishSignIn],
+    [finishSignIn, loadGlance, resetSessionReads],
   );
 
   const useStored = useCallback(
     async (client: StoredSignIn) => {
+      const generation = ++loginGeneration.current;
       const outcome = await useStoredSignIn(client.clientId);
+      if (generation !== loginGeneration.current) return;
       if (outcome.status === "signedIn") {
         await finishSignIn(outcome.accountName ?? null, outcome.mode);
         return;
@@ -255,21 +327,29 @@ export function useSession() {
   );
 
   const logout = useCallback(async () => {
-    loginGeneration.current += 1;
+    const generation = ++loginGeneration.current;
+    resetSessionReads();
+    channel.current?.postMessage("signed-out");
+    setRestoring(true);
+    setSwitching(false);
     setBrowserSignIn(null);
-    clearInventoryCache();
-    await signOut();
+    setContextSwapTarget(null);
+    setMissingContextTarget(null);
     setSignedIn(false);
     setAccountName(null);
-    setGlance(null);
-    setGlanceError(null);
     setReadOnlyScopeExceedsRequest(false);
     setExceededWriteScopes([]);
     setClientId(null);
-    await reloadStoredSignIns();
-  }, [reloadStoredSignIns]);
+    try {
+      await signOut();
+      if (generation === loginGeneration.current) await reloadStoredSignIns();
+    } finally {
+      if (generation === loginGeneration.current) setRestoring(false);
+    }
+  }, [reloadStoredSignIns, resetSessionReads]);
 
   const swapContext = useCallback(async () => {
+    const generation = ++loginGeneration.current;
     const targetMode: SessionMode = mode === "read" ? "admin" : "read";
     let currentClient = clientId;
     let tenantId: string | null = null;
@@ -280,6 +360,7 @@ export function useSession() {
     } catch {
       /* use the client id already on the session */
     }
+    if (generation !== loginGeneration.current) return;
     if (isGraphSignIn(currentClient)) {
       await login(targetMode, undefined, {
         deferModeUntilSignedIn: true,
@@ -294,8 +375,10 @@ export function useSession() {
     let saved: StoredSignIn[] = [];
     try {
       saved = await listStoredSignIns();
+      if (generation !== loginGeneration.current) return;
       setStoredSignIns(saved);
     } catch {
+      if (generation !== loginGeneration.current) return;
       setMissingContextTarget(targetMode);
       return;
     }
@@ -310,16 +393,27 @@ export function useSession() {
       setMissingContextTarget(targetMode);
       return;
     }
-    const outcome = await useStoredSignIn(match.clientId);
-    if (outcome.status === "signedIn") {
-      await finishSignIn(outcome.accountName ?? null, outcome.mode);
-      return;
+    resetSessionReads();
+    setSwitching(true);
+    try {
+      const outcome = await useStoredSignIn(match.clientId);
+      if (generation !== loginGeneration.current) return;
+      if (outcome.status === "signedIn") {
+        await finishSignIn(outcome.accountName ?? null, outcome.mode);
+        return;
+      }
+      await login(outcome.mode, outcome.extraScopes.join(" "), {
+        deferModeUntilSignedIn: true,
+        clientId: outcome.clientId,
+      });
+    } catch (err) {
+      if (generation === loginGeneration.current) {
+        setSwitching(false);
+        void loadGlance();
+      }
+      throw err;
     }
-    await login(outcome.mode, outcome.extraScopes.join(" "), {
-      deferModeUntilSignedIn: true,
-      clientId: outcome.clientId,
-    });
-  }, [clientId, finishSignIn, login, mode]);
+  }, [clientId, finishSignIn, login, mode, resetSessionReads, loadGlance]);
 
   const dismissMissingContext = useCallback(() => {
     setMissingContextTarget(null);
@@ -348,6 +442,8 @@ export function useSession() {
 
   return useMemo(
     () => ({
+      sessionGeneration,
+      switching,
       signedIn,
       restoring,
       accountName,
@@ -396,6 +492,8 @@ export function useSession() {
       readOnlyScopeExceedsRequest,
       reloadGlance,
       restoring,
+      sessionGeneration,
+      switching,
       signedIn,
       signInMissingContextWithGraph,
       signOutToCreateRegistration,

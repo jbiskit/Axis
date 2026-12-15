@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { packArtifactKindLabel, packImportNavigateHref } from "../../lib/baselines/packArtifacts";
 import { useWriteGate, WriteActionButton } from "../../lib/readOnly";
 import { navigate } from "../../lib/route";
-import { importPackJsonDocument, pickJsonFiles } from "../../lib/tauri";
+import { importPackJsonDocument, pickJsonFiles, previewPolicySetImport } from "../../lib/tauri";
 import type { PickedJsonFile } from "../../types/inventory";
 import { CloseButton } from "../ui/CloseButton";
 
@@ -22,6 +22,10 @@ type DraftRow = {
   description: string;
   document: Record<string, unknown> | null;
   detectedKind: string | null;
+  checking?: boolean;
+  matched?: number;
+  issue?: string;
+  imported?: boolean;
   error: string | null;
 };
 
@@ -58,6 +62,7 @@ function kindFromDocument(document: Record<string, unknown>): string | null {
     const kind = (axis as { kind?: unknown }).kind;
     if (typeof kind === "string" && kind.trim()) return kind.trim();
   }
+  if (document["@odata.type"] === "#microsoft.graph.policySet" || Array.isArray(document.roleScopeTags)) return "policySet";
   if (Array.isArray(document.settings) || document.settingInstance) {
     if (typeof document["@odata.type"] !== "string") {
       return "catalogPolicy";
@@ -137,7 +142,7 @@ function rowFromDocument(
 }
 
 function rowsFromFiles(files: PickedJsonFile[], acceptKinds?: string[]): DraftRow[] {
-  return files.map((file, index) => {
+  return files.flatMap<DraftRow>((file, index) => {
     const key = `${file.path}:${index}`;
     if (file.error || file.document == null) {
       return {
@@ -151,28 +156,23 @@ function rowsFromFiles(files: PickedJsonFile[], acceptKinds?: string[]): DraftRo
         error: file.error ?? "The file was empty.",
       };
     }
+    const list = Array.isArray(file.document) ? file.document : file.document.value;
+    if (acceptKinds?.includes("policySet") && Array.isArray(list) && list.length) {
+      return list.map((doc, i) => rowFromDocument(`${key}:${i}`, file.fileName, doc, acceptKinds));
+    }
     return rowFromDocument(key, file.fileName, file.document, acceptKinds);
   });
 }
 
-function parsePaste(text: string, acceptKinds?: string[]): DraftRow | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
+function parsePaste(text: string, acceptKinds?: string[]): DraftRow[] {
+  if (!text.trim()) return [];
+  const file: PickedJsonFile = { path: "paste", fileName: "Pasted JSON", document: null, error: null };
   try {
-    const document = JSON.parse(trimmed) as unknown;
-    return rowFromDocument("paste", "Pasted JSON", document, acceptKinds);
+    file.document = JSON.parse(text);
   } catch (error) {
-    return {
-      key: "paste",
-      label: "Pasted JSON",
-      include: false,
-      name: "Pasted JSON",
-      description: "",
-      document: null,
-      detectedKind: null,
-      error: error instanceof Error ? error.message : "Invalid JSON.",
-    };
+    file.error = error instanceof Error ? error.message : "Invalid JSON.";
   }
+  return rowsFromFiles([file], acceptKinds);
 }
 
 export function NativeJsonImportDialog({
@@ -217,15 +217,37 @@ export function NativeJsonImportDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [closeDialog, saving]);
 
+  const policySets = Boolean(acceptKinds?.includes("policySet"));
+  const [queue, setQueue] = useState<DraftRow[]>([]);
   useEffect(() => {
-    if (source === "file") {
-      setRows(rowsFromFiles(files, acceptKinds));
-      return;
-    }
-    const row = parsePaste(pasteText, acceptKinds);
-    setRows(row ? [row] : []);
-  }, [acceptKinds, files, pasteText, source]);
+    const parsed = source === "file" ? rowsFromFiles(files, acceptKinds) : parsePaste(pasteText, acceptKinds);
+    const next = parsed.map((row) => ({ ...row, checking: policySets && !row.error }));
+    setRows(next);
+    setQueue(next);
+    setError(null);
+  }, [acceptKinds, files, pasteText, source, policySets]);
 
+  useEffect(() => {
+    if (!policySets) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      for (const row of queue) {
+        if (!row.checking || !row.document || cancelled) continue;
+        try {
+          const matched = await previewPolicySetImport(row.document);
+          if (!cancelled) patchRow(row.key, { checking: false, matched, detectedKind: "policySet" });
+        } catch (err) {
+          if (!cancelled) patchRow(row.key, { checking: false, issue: String(err) });
+        }
+      }
+    }, source === "paste" ? 350 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [policySets, source, queue]);
+
+  const blocked = policySets && rows.some((row) => row.include && (row.matched == null || !row.name.trim()));
   const ready = useMemo(
     () =>
       rows.filter(
@@ -247,7 +269,7 @@ export function NativeJsonImportDialog({
   }
 
   async function runImport() {
-    if (ready.length === 0) return;
+    if (blocked || ready.length === 0) return;
     setSaving(true);
     setError(null);
     const created: NativeJsonImportCreated[] = [];
@@ -261,9 +283,11 @@ export function NativeJsonImportDialog({
           description: row.description,
         });
         if (response.error || !response.result) {
+          if (policySets) patchRow(row.key, { issue: response.error || "Import failed.", matched: undefined });
           failures.push(`${row.name}: ${response.error ?? "Import failed."}`);
           continue;
         }
+        if (policySets) patchRow(row.key, { imported: true, include: false });
         created.push({
           id: response.result.id,
           kind: response.result.kind,
@@ -286,7 +310,7 @@ export function NativeJsonImportDialog({
       }
       closeDialog();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Import failed.");
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
       setProgress(null);
@@ -336,7 +360,7 @@ export function NativeJsonImportDialog({
           </button>
         </div>
 
-        {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+        {error ? <div role="alert" className="axis-alert axis-alert-danger" style={{ whiteSpace: "pre-wrap" }}>{error}</div> : null}
         {progress ? <p className="muted">{progress}</p> : null}
 
         {source === "file" ? (
@@ -382,7 +406,7 @@ export function NativeJsonImportDialog({
                       <input
                         type="checkbox"
                         checked={row.include && !row.error}
-                        disabled={saving || Boolean(row.error) || row.document == null}
+                        disabled={saving || row.imported || Boolean(row.error) || row.document == null}
                         onChange={(event) => patchRow(row.key, { include: event.target.checked })}
                         aria-label={`Import ${row.label}`}
                       />
@@ -407,7 +431,9 @@ export function NativeJsonImportDialog({
                       <p className="muted" style={{ margin: "0.2rem 0 0", fontSize: "0.7rem" }}>
                         {row.label}
                         {row.error ? ` — ${row.error}` : null}
+                        {row.imported ? " · Imported" : row.checking ? " · Checking tenant…" : row.matched != null ? ` · ${row.matched} items matched` : null}
                       </p>
+                      {row.issue && <div role="alert" className="axis-alert axis-alert-danger" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.issue}</div>}
                     </td>
                     <td className="muted">
                       {row.detectedKind ? packArtifactKindLabel(row.detectedKind) : "—"}
@@ -421,18 +447,23 @@ export function NativeJsonImportDialog({
 
         <div className="object-action-footer">
           <p className="muted">
-            {ready.length === 0
+            {blocked ? "Check selected sets or deselect them to continue." : ready.length === 0
               ? "Add a valid JSON export to continue."
               : `${ready.length} object${ready.length === 1 ? "" : "s"}, created unassigned.`}
           </p>
           <div className="device-actions">
+            {policySets && rows.length > 0 && <button type="button" className="axis-btn" disabled={saving || rows.some((row) => row.checking)} onClick={() => {
+              const next = rows.map((row) => row.imported || row.error ? row : { ...row, checking: true, matched: undefined, issue: undefined });
+              setRows(next);
+              setQueue(next);
+            }}>Check again</button>}
             <button type="button" className="axis-btn" disabled={saving} onClick={closeDialog}>
               Cancel
             </button>
             <WriteActionButton
               type="button"
               className="axis-btn axis-btn-primary"
-              disabled={writeDisabled || saving || ready.length === 0}
+              disabled={writeDisabled || saving || blocked || ready.length === 0}
               title={writeDisabled ? writeHint : undefined}
               onClick={() => void runImport()}
             >

@@ -3,7 +3,7 @@ use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 
 use crate::graph::{format_graph_error, GraphClient, GraphCollection, GraphError};
-use crate::policy_health::fetch_configuration_policy_health;
+use crate::policy_health::{fetch_configuration_policy_health, PolicyHealth};
 use crate::types::*;
 
 #[derive(Debug, serde::Deserialize)]
@@ -133,45 +133,28 @@ pub async fn fetch_tenant_glance(
     access_token: &str,
     token_scopes: &[String],
 ) -> Result<TenantGlance, GraphError> {
+    Ok(fetch_glance_and_policy_health(access_token, token_scopes).await.0)
+}
+
+/// The environment report uses the same policy rows that drive the conflict
+/// card. Return them with the summary so a report only pages that endpoint once.
+pub(crate) async fn fetch_glance_and_policy_health(
+    access_token: &str,
+    token_scopes: &[String],
+) -> (TenantGlance, Result<Vec<PolicyHealth>, GraphError>) {
     let client = GraphClient::new();
+    let (org_result, devices_result, inventory, (conflict_result, health), app_failure_result, activity_result) =
+        tokio::join!(
+            fetch_organization(&client, access_token),
+            fetch_managed_devices(&client, access_token),
+            fetch_inventory(&client, access_token),
+            fetch_conflicts(&client, access_token),
+            fetch_app_failures(&client, access_token),
+            fetch_recent_audits(access_token),
+        );
 
-    let org_result = fetch_organization(&client, access_token).await;
-    let devices_result = fetch_managed_devices(&client, access_token).await;
-    let inventory = fetch_inventory(&client, access_token).await;
-    let conflict_result = fetch_conflicts(&client, access_token).await;
-    let app_failure_result = fetch_app_failures(&client, access_token).await;
-    let activity_result = fetch_recent_audits(access_token).await;
-
-    let device_list = devices_result.devices;
-    let by_os = tally(
-        device_list
-            .iter()
-            .filter_map(|device| device.operating_system.as_deref()),
-    );
-    let by_compliance = tally(
-        device_list
-            .iter()
-            .filter_map(|device| device.compliance_state.as_deref()),
-    );
-    let freshness = summarize_check_in_freshness(&device_list);
-    let compliance = summarize_compliance(&by_compliance, device_list.len() as u32);
-
-    let devices = DeviceSummary {
-        total: device_list.len() as u32,
-        by_os,
-        by_compliance: by_compliance.clone(),
-        active: freshness.active,
-        stale: freshness.stale,
-        windows_releases: windows_releases(&device_list),
-        encrypted: device_list.iter().filter(|device| device.is_encrypted == Some(true)).count() as u32,
-        encryption_reported: device_list.iter().filter(|device| device.is_encrypted.is_some()).count() as u32,
-        by_ownership: tally(
-            device_list
-                .iter()
-                .filter_map(|device| device.managed_device_owner_type.as_deref()),
-        ),
-        enrolled_last_30_days: enrolled_per_day(&device_list, 30),
-    };
+    let devices = devices_result.devices;
+    let compliance = summarize_compliance(&devices.by_compliance, devices.total);
 
     let policies = PolicyCounts {
         compliance_policies: pick_count(&inventory, "CompliancePolicies")
@@ -182,13 +165,14 @@ pub async fn fetch_tenant_glance(
         endpoint_security: pick_count(&inventory, "EndpointSecurity"),
     };
 
-    let conflict_items: Vec<GlanceConflictItem> = conflict_result
-        .summaries
-        .iter()
-        .filter(|item| {
-            item.conflicting_device_configurations.len() >= 2
-                || !item.contributing_settings.is_empty()
-        })
+    let conflicts_to_show = conflict_result.summaries.iter().filter(|item| {
+        item.device_checkins_impacted.unwrap_or(0) > 0
+            || item.conflicting_device_configurations.len() >= 2
+            || !item.contributing_settings.is_empty()
+    });
+    // The detail list is a preview. Count all reported conflicts for the KPI.
+    let conflict_count = conflicts_to_show.clone().count() as u32;
+    let conflict_items: Vec<GlanceConflictItem> = conflicts_to_show
         .take(8)
         .enumerate()
         .map(|(index, item)| {
@@ -216,7 +200,7 @@ pub async fn fetch_tenant_glance(
                 } else {
                     names.into_iter().take(2).collect::<Vec<_>>().join(" ↔ ")
                 },
-                setting_count: item.device_checkins_impacted.unwrap_or(0),
+                setting_count: item.contributing_settings.len() as u32,
                 policy_count: item.conflicting_device_configurations.len().max(1) as u32,
                 device_checkins_impacted: item.device_checkins_impacted,
             }
@@ -232,13 +216,13 @@ pub async fn fetch_tenant_glance(
 
     let conflict_warning = conflict_result.warning.clone();
     let conflicts = GlanceConflicts {
-        summary_count: conflict_items.len() as u32,
+        summary_count: conflict_count,
         devices_impacted,
         items: conflict_items,
         warning: conflict_warning.clone(),
     };
 
-    let config_error_devices = pick_compliance_bucket(&by_compliance, &["error", "failed"]);
+    let config_error_devices = pick_compliance_bucket(&devices.by_compliance, &["error", "failed"]);
     let failures = GlanceFailures {
         app_failed_device_count: app_failure_result.failed_device_count,
         app_failure_sample_size: app_failure_result.sample_size,
@@ -294,7 +278,7 @@ pub async fn fetch_tenant_glance(
         .cloned()
         .collect::<Vec<_>>();
 
-    Ok(TenantGlance {
+    let glance = TenantGlance {
         organization_name: org_result.organization_name,
         devices,
         policies,
@@ -315,7 +299,8 @@ pub async fn fetch_tenant_glance(
         other_warnings,
         token_scopes: token_scopes.to_vec(),
         fetched_at: Utc::now().to_rfc3339(),
-    })
+    };
+    (glance, health)
 }
 
 struct OrganizationResult {
@@ -324,7 +309,7 @@ struct OrganizationResult {
 }
 
 struct DevicesResult {
-    devices: Vec<ManagedDevice>,
+    devices: DeviceSummary,
     warning: Option<QueryWarning>,
 }
 
@@ -356,41 +341,59 @@ async fn fetch_organization(client: &GraphClient, access_token: &str) -> Organiz
 
 async fn fetch_managed_devices(client: &GraphClient, access_token: &str) -> DevicesResult {
     let path = "/deviceManagement/managedDevices?$select=operatingSystem,osVersion,complianceState,lastSyncDateTime,isEncrypted,managedDeviceOwnerType,enrolledDateTime&$top=999";
-    match client
-        .fetch_all_pages::<ManagedDevice>(access_token, path, "beta", 5000)
-        .await
-    {
-        Ok(devices) => DevicesResult {
-            devices,
-            warning: None,
-        },
-        Err(error) => {
-            let (message, permission_related) = format_graph_error("Devices", &error);
-            DevicesResult {
-                devices: vec![],
-                warning: Some(QueryWarning {
-                    message,
-                    permission_related,
-                }),
+    let mut devices = DeviceSummary {
+        enrolled_last_30_days: vec![0; 30],
+        ..Default::default()
+    };
+    let mut releases = HashMap::new();
+    let now = Utc::now();
+    let threshold = now - Duration::days(STALE_DEVICE_DAYS);
+    let today = now.date_naive();
+    let result = client.for_each_page(access_token, path, "beta", |page: Vec<ManagedDevice>| {
+        for device in page {
+            devices.total += 1;
+            if device.operating_system.as_deref().is_some_and(|os| os.eq_ignore_ascii_case("windows")) {
+                *releases.entry(windows_release(device.os_version.as_deref())).or_insert(0u32) += 1;
+            }
+            increment(&mut devices.by_os, device.operating_system);
+            increment(&mut devices.by_compliance, device.compliance_state);
+            increment(&mut devices.by_ownership, device.managed_device_owner_type);
+            if let Some(encrypted) = device.is_encrypted {
+                devices.encryption_reported += 1;
+                if encrypted { devices.encrypted += 1; }
+            }
+            let active = device.last_sync_date_time.as_deref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .is_some_and(|time| time.with_timezone(&Utc) >= threshold);
+            if active { devices.active += 1; } else { devices.stale += 1; }
+            if let Some(enrolled) = device.enrolled_date_time.as_deref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            {
+                let age = (today - enrolled.with_timezone(&Utc).date_naive()).num_days();
+                if (0..30).contains(&age) {
+                    devices.enrolled_last_30_days[(29 - age) as usize] += 1;
+                }
             }
         }
+    }).await;
+    if let Err(error) = result {
+        let (message, permission_related) = format_graph_error("Devices", &error);
+        return DevicesResult {
+            devices: DeviceSummary::default(),
+            warning: Some(QueryWarning { message, permission_related }),
+        };
     }
+    devices.complete = true;
+    devices.windows_releases = releases.into_iter().map(|(label, count)| NamedCount { label, count }).collect();
+    devices.windows_releases.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
+    DevicesResult { devices, warning: None }
 }
 
-/// Count every inventory family, six at a time. Results keep the list order.
-///
-/// Each batch's futures are built into a Vec before awaiting. A stream with a
-/// borrowing `map` closure here made every command above this one non-`Send`.
 async fn fetch_inventory(client: &GraphClient, access_token: &str) -> Vec<InventoryCount> {
-    let mut results = Vec::with_capacity(GLANCE_OBJECT_TYPES.len());
-    for batch in GLANCE_OBJECT_TYPES.chunks(6) {
-        let counts: Vec<_> = batch
-            .iter()
-            .map(|object_type| count_family(client, access_token, object_type))
-            .collect();
-        results.extend(futures::future::join_all(counts).await);
-    }
-    results
+    let reads = GLANCE_OBJECT_TYPES.iter()
+        .map(|object_type| count_family(client, access_token, object_type))
+        .collect();
+    crate::graph::read_in_order(reads).await
 }
 
 async fn count_family(
@@ -443,18 +446,22 @@ async fn count_family(
     }
 }
 
-async fn fetch_conflicts(client: &GraphClient, access_token: &str) -> ConflictResult {
-    match fetch_configuration_policy_health(access_token).await {
+async fn fetch_conflicts(
+    client: &GraphClient,
+    access_token: &str,
+) -> (ConflictResult, Result<Vec<PolicyHealth>, GraphError>) {
+    let health = fetch_configuration_policy_health(access_token).await;
+    let conflicts = match &health {
         Ok(rows) => {
             let summaries = rows
-                .into_iter()
+                .iter()
                 .filter(|row| row.has_conflict())
                 .map(|row| ConflictSummary {
-                    id: Some(row.policy_id),
+                    id: Some(row.policy_id.clone()),
                     contributing_settings: vec![],
                     conflicting_device_configurations: vec![ConflictingPolicy {
                         id: None,
-                        display_name: Some(row.policy_name),
+                        display_name: Some(row.policy_name.clone()),
                     }],
                     device_checkins_impacted: Some(row.conflict),
                 })
@@ -466,15 +473,15 @@ async fn fetch_conflicts(client: &GraphClient, access_token: &str) -> ConflictRe
         }
         Err(error) => {
             match client
-                .fetch::<GraphCollection<ConflictSummary>>(
+                .fetch_all_pages::<ConflictSummary>(
                     access_token,
                     "/deviceManagement/deviceConfigurationConflictSummary?$top=20",
-                    "beta",
+                    "beta", usize::MAX,
                 )
                 .await
             {
                 Ok(response) => ConflictResult {
-                    summaries: response.value,
+                    summaries: response,
                     warning: Some(format!(
                         "Settings Catalog conflict report unavailable ({error}); fell back to classic conflict summary."
                     )),
@@ -488,18 +495,19 @@ async fn fetch_conflicts(client: &GraphClient, access_token: &str) -> ConflictRe
                 }
             }
         }
-    }
+    };
+    (conflicts, health)
 }
 
 async fn fetch_app_failures(client: &GraphClient, access_token: &str) -> AppFailureResult {
     let path =
         "/deviceAppManagement/mobileApps?$filter=isAssigned eq true&$select=id,displayName&$top=12";
     match client
-        .fetch::<GraphCollection<serde_json::Value>>(access_token, path, "beta")
+        .fetch_all_pages::<serde_json::Value>(access_token, path, "beta", 12)
         .await
     {
         Ok(apps) => {
-            let sample_size = apps.value.len() as u32;
+            let sample_size = apps.len() as u32;
             if sample_size == 0 {
                 return AppFailureResult {
                     failed_device_count: Some(0),
@@ -577,7 +585,8 @@ pub async fn list_intune_audit_events(
                 events.truncate(max_items);
                 return Ok(events);
             }
-            Err(error) => last_error = Some(error),
+            Err(error) if error.can_try_alternate_query() => last_error = Some(error),
+            Err(error) => return Err(error),
         }
     }
     Err(last_error.expect("audit query attempted"))
@@ -726,95 +735,21 @@ const WINDOWS_RELEASES: &[(u32, &str)] = &[
     (19043, "Windows 10 21H1"),
 ];
 
-fn windows_releases(devices: &[ManagedDevice]) -> Vec<NamedCount> {
-    let labels = devices
-        .iter()
-        .filter(|device| {
-            device
-                .operating_system
-                .as_deref()
-                .is_some_and(|os| os.eq_ignore_ascii_case("windows"))
-        })
-        .map(|device| {
-            let build = device
-                .os_version
-                .as_deref()
-                .and_then(|version| version.split('.').nth(2))
-                .and_then(|build| build.parse::<u32>().ok());
-            match build {
-                Some(build) => WINDOWS_RELEASES
-                    .iter()
-                    .find(|(known, _)| *known == build)
-                    .map(|(_, label)| (*label).to_string())
-                    .unwrap_or_else(|| format!("Windows build {build}")),
-                None => "Unknown build".to_string(),
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut counts: Vec<NamedCount> = tally(labels.iter().map(String::as_str))
-        .into_iter()
-        .map(|(label, count)| NamedCount { label, count })
-        .collect();
-    counts.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
-    counts
-}
-
-/// Enrollments per day for the last `days` days (UTC), oldest first.
-fn enrolled_per_day(devices: &[ManagedDevice], days: i64) -> Vec<u32> {
-    let today = Utc::now().date_naive();
-    let mut buckets = vec![0u32; days as usize];
-    for device in devices {
-        let Some(enrolled) = device
-            .enrolled_date_time
-            .as_deref()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        else {
-            continue;
-        };
-        let age = (today - enrolled.with_timezone(&Utc).date_naive()).num_days();
-        if (0..days).contains(&age) {
-            buckets[(days - 1 - age) as usize] += 1;
-        }
+fn windows_release(version: Option<&str>) -> String {
+    let build = version.and_then(|version| version.split('.').nth(2))
+        .and_then(|build| build.parse::<u32>().ok());
+    match build {
+        Some(build) => WINDOWS_RELEASES.iter()
+            .find(|(known, _)| *known == build)
+            .map(|(_, label)| (*label).to_string())
+            .unwrap_or_else(|| format!("Windows build {build}")),
+        None => "Unknown build".into(),
     }
-    buckets
 }
 
-fn tally<'a>(values: impl Iterator<Item = &'a str>) -> HashMap<String, u32> {
-    let mut counts = HashMap::new();
-    for value in values {
-        let key = if value.trim().is_empty() {
-            "Unknown".to_string()
-        } else {
-            value.trim().to_string()
-        };
-        *counts.entry(key).or_insert(0) += 1;
-    }
-    counts
-}
-
-struct FreshnessSummary {
-    active: u32,
-    stale: u32,
-}
-
-fn summarize_check_in_freshness(devices: &[ManagedDevice]) -> FreshnessSummary {
-    let threshold = Utc::now() - Duration::days(STALE_DEVICE_DAYS);
-    let mut active = 0;
-    let mut stale = 0;
-    for device in devices {
-        let Some(raw) = device.last_sync_date_time.as_ref() else {
-            stale += 1;
-            continue;
-        };
-        let parsed = DateTime::parse_from_rfc3339(raw)
-            .map(|value| value.with_timezone(&Utc))
-            .ok();
-        match parsed {
-            Some(value) if value >= threshold => active += 1,
-            _ => stale += 1,
-        }
-    }
-    FreshnessSummary { active, stale }
+fn increment(counts: &mut HashMap<String, u32>, value: Option<String>) {
+    let label = value.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("Unknown");
+    *counts.entry(label.to_owned()).or_default() += 1;
 }
 
 fn summarize_compliance(by_compliance: &HashMap<String, u32>, total: u32) -> GlanceCompliance {

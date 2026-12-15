@@ -59,6 +59,8 @@ export function CatalogAppBuilder({
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [packageFile, setPackageFile] = useState<string | null>(null);
+  const [packageSelection, setPackageSelection] = useState<string | null>(null);
+  const [packageIssue, setPackageIssue] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [iconUrlInput, setIconUrlInput] = useState("");
   const [matches, setMatches] = useState<Win32AppMatch[] | null>(null);
@@ -71,6 +73,7 @@ export function CatalogAppBuilder({
     appPath: app.localPath,
     label: app.name,
     relativePath: app.relativePath,
+    selection: null,
   });
   const planRef = useRef<DependencyUploadPlan | null>(null);
   const [iconBusy, setIconBusy] = useState(false);
@@ -81,6 +84,12 @@ export function CatalogAppBuilder({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setPackageFile(null);
+    setPackageSelection(null);
+    setPackageIssue(null);
+    setMatches(null);
+    setDependencyChain(null);
+    planRef.current = null;
     setMessage(null);
     setProgress(null);
     void readCatalogAppConfig(app.localPath, sourceRoot)
@@ -96,6 +105,8 @@ export function CatalogAppBuilder({
         setDraft(next);
         setIconUrlInput(next.iconUrl);
         setPackageFile(document.intuneWinFile ?? null);
+        setPackageSelection(document.intuneWinSelection ?? null);
+        setPackageIssue(document.intuneWinIssue ?? null);
         setProgress(null);
       })
       .catch((err) => {
@@ -189,6 +200,11 @@ export function CatalogAppBuilder({
         filePath: picked,
       });
       setPackageFile(attached.fileName);
+      setPackageSelection(attached.selectionId);
+      setPackageIssue(null);
+      setMatches(null);
+      setDependencyChain(null);
+      planRef.current = null;
       setMessage(`Attached ${attached.fileName}.`);
       onSaved();
     } catch (err) {
@@ -271,6 +287,7 @@ export function CatalogAppBuilder({
       appPath: app.localPath,
       label: draft?.displayName || app.name,
       relativePath: app.relativePath,
+      selection: packageSelection,
     };
   }
 
@@ -389,8 +406,10 @@ export function CatalogAppBuilder({
     setProgress(`Starting upload of ${target.label}…`);
     let result: Win32UploadResult | null = null;
     try {
+      if (!target.selection) throw new Error("Review the attached .intunewin before uploading.");
       result = await uploadCatalogIntuneWin({
         appPath: target.appPath,
+        expectedSelection: target.selection,
         sourceRoot,
         existingAppId,
         contentOnly,
@@ -435,6 +454,7 @@ export function CatalogAppBuilder({
         appPath: node.localPath,
         label: node.version ? `${node.name} ${node.version}` : node.name || node.relativePath,
         relativePath: node.relativePath,
+        selection: node.intuneWinSelection ?? null,
       }));
     const links = dependencyChain.nodes
       .filter((node) => choices[node.relativePath]?.mode === "mark" && !node.missing && node.hasIntuneWin)
@@ -465,7 +485,7 @@ export function CatalogAppBuilder({
   }
 
   async function uploadPackage() {
-    if (!draft || !original || !packageFile) return;
+    if (!draft || !original || !packageFile || !packageSelection) return;
     setBusy(true);
     setUploading(false);
     setError(null);
@@ -536,7 +556,7 @@ export function CatalogAppBuilder({
 
   const disabled = busy;
   const missingName = draft.displayName.trim() === "";
-  const missingFile = !packageFile;
+  const missingFile = !packageFile || !packageSelection;
   const missingDescription = draft.description.trim() === "";
   const missingPublisher = draft.publisher.trim() === "";
   const missingInstall = draft.installCommandLine.trim() === "";
@@ -924,7 +944,7 @@ export function CatalogAppBuilder({
           <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M14 3H6v18h12V7zM14 3v4h4" />
           </svg>
-          <b>{packageFile ? packageFile.split(/[\\/]/).pop() : "No .intunewin attached"}</b>
+          <b>{packageFile ? packageFile.split(/[\\/]/).pop() : packageIssue ?? "No .intunewin attached"}</b>
         </span>
         <button type="button" className="axis-btn" disabled={busy} onClick={() => void attachPackage()}>
           {packageFile ? "Replace .intunewin" : "Attach .intunewin"}
@@ -937,8 +957,8 @@ export function CatalogAppBuilder({
           <button
             type="button"
             className="axis-btn axis-btn-primary"
-            disabled={busy || !packageFile}
-            title={packageFile ? "Upload this version to Intune" : "Attach a .intunewin first"}
+            disabled={busy || missingFile}
+            title={!missingFile ? "Upload this version to Intune" : "Attach a .intunewin first"}
             onClick={() => void uploadPackage()}
           >
             {uploading ? "Uploading…" : "Upload to Intune"}
@@ -1232,7 +1252,7 @@ function DependencyChainDialog({
               const status = node.missing
                 ? "Missing from the catalog"
                 : !node.hasIntuneWin
-                  ? "No .intunewin attached"
+                  ? node.intuneWinIssue ?? "No .intunewin attached"
                   : node.inIntune
                     ? "Uploaded"
                     : "Not uploaded";
@@ -1247,6 +1267,7 @@ function DependencyChainDialog({
                         : `Required because ${node.requiredBy} depends on it`}
                       {" · "}
                       {status}
+                      {node.intuneWinFile ? ` · ${node.intuneWinFile}` : ""}
                     </span>
                   </div>
                   <select
@@ -1301,6 +1322,7 @@ type UploadTarget = {
   appPath: string;
   label: string;
   relativePath: string;
+  selection: string | null;
 };
 
 type DependencyUploadPlan = {

@@ -1,9 +1,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  fetchAppliedPolicySettings,
   fetchManagedDeviceDetail,
   fetchPolicySettingIssues,
   fetchSettingConflictDetails,
 } from "../lib/tauri";
+import { catalogConflictValue } from "../lib/catalogSettingDisplay";
 import type {
   DetectedApp,
   DevicePolicyState,
@@ -15,6 +17,7 @@ import type {
 import { CloseButton } from "./ui/CloseButton";
 import { DeviceActionsBar } from "./devices/DeviceActionsBar";
 import { DeviceBaselineCompare } from "./devices/DeviceBaselineCompare";
+import { ConflictResolutionPanel } from "./devices/ConflictResolutionPanel";
 import { DeviceHardwareDetailsPanel } from "./devices/DeviceHardwareDetailsPanel";
 import { DeviceRecoveryPanel } from "./devices/DeviceRecoveryPanel";
 import { closeThisWindow, popOutObject } from "../lib/popout";
@@ -33,6 +36,11 @@ export type DeviceDetailCacheEntry = {
   device: ManagedDeviceDetail | null;
   error: string | null;
 };
+
+function hasConfiguredValue(source: PolicySettingIssue["sources"][number]) {
+  const value = source.configuredValue?.trim();
+  return value && !/\bnested settings?\b/i.test(value) && !/^Group ·/i.test(value);
+}
 
 type DeviceTabId =
   | "details"
@@ -115,12 +123,14 @@ export function DeviceDetailView({
   const [settingDetailsKey, setSettingDetailsKey] = useState<string | null>(null);
   const [settingDetailsLoading, setSettingDetailsLoading] = useState(false);
   const [settingDetailsError, setSettingDetailsError] = useState<string | null>(null);
+  const [resolution, setResolution] = useState<{ anchor: DevicePolicyState; initialKey?: string } | null>(null);
 
   const cachedEntryRef = useRef(cachedEntry);
   cachedEntryRef.current = cachedEntry;
 
   const [prevDeviceId, setPrevDeviceId] = useState(deviceId);
   if (deviceId !== prevDeviceId) {
+    setResolution(null);
     setPrevDeviceId(deviceId);
     if (cachedEntry?.device) {
       setDevice(cachedEntry.device);
@@ -276,15 +286,8 @@ export function DeviceDetailView({
         );
         return;
       }
-      if (
-        issue.sources.length > 0 &&
-        issue.sources.every(
-          (source) =>
-            source.configuredValue &&
-            !/\bnested settings?\b/i.test(source.configuredValue) &&
-            !/^Group ·/i.test(source.configuredValue),
-        )
-      ) {
+      const conflict = isConflictPolicyState(issue.state);
+      if (issue.sources.length >= (conflict ? 2 : 1) && issue.sources.every(hasConfiguredValue)) {
         return;
       }
       setSettingDetailsLoading(true);
@@ -298,6 +301,62 @@ export function DeviceDetailView({
         });
         if (response.error) setSettingDetailsError(response.error);
         const details = response.details;
+        const catalogIds = new Map<string, string>();
+        // Different ADMX versions can share a setting instance but have separate report and catalog IDs.
+        if (conflict && details.length < 2 && !response.error) {
+          for (const peer of device?.configurationStates ?? []) {
+            if (!isConflictPolicyState(peer.state) || details.some((d) => d.id === peer.id)) continue;
+            let issues = peer.issues ?? [];
+            if (!issues.some((row) => row.settingInstanceId)) {
+              try {
+                const result = await fetchPolicySettingIssues({
+                  deviceId,
+                  policyId: peer.id,
+                  reportUserId: policy.reportUserId,
+                  deviceUserId: device?.userId,
+                });
+                if (result.error) {
+                  setSettingDetailsError(result.error);
+                  continue;
+                }
+                issues = result.issues;
+              } catch (err) {
+                setSettingDetailsError(String(err));
+                continue;
+              }
+            }
+            const match = issues.find((row) =>
+              isConflictPolicyState(row.state) && row.settingInstanceId === issue.settingInstanceId,
+            );
+            if (!match) continue;
+            if (match.itemId) catalogIds.set(peer.id, match.itemId);
+            details.push({ id: peer.id, displayName: peer.displayName, sourceType: peer.source, state: match.state });
+          }
+        }
+        const missing = details.filter((detail) => !hasConfiguredValue(detail));
+        if (missing.length) {
+          try {
+            const { load, error } = await fetchAppliedPolicySettings(missing.map((detail) => detail.id));
+            if (error) setSettingDetailsError(error);
+            for (const detail of missing) {
+              const id = detail.id.replace(/[{}]/g, "").toLowerCase();
+              const policy = load?.policies.find((item) => item.policyId.toLowerCase() === id);
+              if (!policy || policy.skipped) continue;
+              if (policy.error) {
+                setSettingDetailsError(policy.error);
+                continue;
+              }
+              detail.configuredValue = catalogConflictValue(
+                policy.settings,
+                catalogIds.get(detail.id) ?? issue.itemId ?? issue.setting,
+                issue.settingInstanceId,
+                issue.settingName,
+              ) ?? detail.configuredValue;
+            }
+          } catch (err) {
+            setSettingDetailsError(err instanceof Error ? err.message : String(err));
+          }
+        }
         mergeDevice((current) => {
           const attach = (items: DevicePolicyState[]) =>
             items.map((item) => {
@@ -336,7 +395,7 @@ export function DeviceDetailView({
         setSettingDetailsLoading(false);
       }
     },
-    [device?.userId, deviceId, mergeDevice, settingDetailsKey],
+    [device?.configurationStates, device?.userId, deviceId, mergeDevice, settingDetailsKey],
   );
 
   const filteredManagedApps = useMemo(() => {
@@ -404,6 +463,17 @@ export function DeviceDetailView({
 
   return (
     <div className="stack device-inspector">
+      {resolution && (
+        <ConflictResolutionPanel {...resolution} device={device} onClose={(changed) => {
+          setResolution(null);
+          if (changed) {
+            setExpandedPolicyKey(null);
+            setSettingDetailsKey(null);
+            setActionMessage("Policy updated. Conflict verification is pending the next Intune report.");
+            void loadDevice({ force: true });
+          }
+        }} />
+      )}
       <div className="inspector-chrome">
       <div className="device-inspector-head">
         <div style={{ minWidth: 0 }}>
@@ -757,6 +827,10 @@ export function DeviceDetailView({
                                     {settingIssues.length} setting{settingIssues.length === 1 ? "" : "s"}
                                     {problemSettings.length > 0 ? ` · ${problemSettings.length} problem` : ""}
                                     {conflictSettings.length > 0 ? ` · ${conflictSettings.length} conflict` : ""}
+                                    {conflictSettings.length > 1 && item.source === "configurationPolicy" && (
+                                      <button type="button" className="axis-btn" style={{ marginLeft: "0.75rem" }}
+                                        onClick={() => setResolution({ anchor: item })}>Resolve conflicts</button>
+                                    )}
                                   </p>
                                   <ul className="recovery-list">
                                     {settingIssues.map((issue, issueIndex) => {
@@ -798,18 +872,24 @@ export function DeviceDetailView({
                                                 : "Show contributing policies"}
                                             </button>
                                           ) : null}
+                                          {item.source === "configurationPolicy" && isConflictPolicyState(issue.state) && issue.settingInstanceId && (
+                                            <button type="button" className="axis-btn" style={{ marginLeft: "0.75rem" }}
+                                              onClick={() => setResolution({ anchor: item, initialKey: issue.settingInstanceId ?? undefined })}>
+                                              Resolve conflict
+                                            </button>
+                                          )}
                                           {detailsOpen && settingDetailsLoading ? (
                                             <p className="muted">Loading contributing policies and configured values…</p>
                                           ) : null}
                                           {detailsOpen && settingDetailsError ? (
                                             <p className="axis-alert axis-alert-warning">{settingDetailsError}</p>
                                           ) : null}
-                                          {issue.sources.length > 0 ? (
+                                          {detailsOpen && issue.sources.length > 0 ? (
                                             <ul className="recovery-list" style={{ marginTop: "0.5rem" }}>
                                               {issue.sources.map((source) => (
                                                 <li key={`${source.id}-${source.displayName}`}>
                                                   <p className="muted" style={{ margin: 0 }}>
-                                                    {source.displayName}
+                                                    {source.displayName}{source.id === item.id ? " (this policy)" : ""}
                                                   </p>
                                                   {source.configuredValue ? (
                                                     <p style={{ margin: "0.2rem 0 0", fontWeight: 500 }}>
@@ -817,12 +897,16 @@ export function DeviceDetailView({
                                                     </p>
                                                   ) : (
                                                     <p className="muted" style={{ margin: "0.2rem 0 0" }}>
-                                                      Configured value not found in policy
+                                                      Configured value unavailable
                                                     </p>
                                                   )}
                                                 </li>
                                               ))}
                                             </ul>
+                                          ) : null}
+                                          {detailsOpen && !settingDetailsLoading && issue.sources.length === 1 &&
+                                          isConflictPolicyState(issue.state) ? (
+                                            <p className="muted">No second policy could be confirmed for this setting.</p>
                                           ) : null}
                                         </li>
                                       );

@@ -822,8 +822,8 @@ pub(crate) async fn pack_rows(
             let (token, tenant) = (token.clone(), tenant.clone());
             async move {
                 let entry = kinds[index];
-                let rows = fetch_exchange_review_objects(&token, &tenant, entry.0).await.map(|list| {
-                    list.items.into_iter().filter(|row| mdo_read_only_reason(entry.0, row).is_none()).collect::<Vec<_>>()
+                let rows = crate::exchange_admin::fetch_exchange_rows(&token, &tenant, entry.0).await.map(|rows| {
+                    rows.into_iter().filter(|row| mdo_read_only_reason(entry.0, row).is_none()).collect::<Vec<_>>()
                 });
                 (entry, rows)
             }

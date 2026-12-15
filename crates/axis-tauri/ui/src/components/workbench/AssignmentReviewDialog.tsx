@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { assignmentFingerprint, summarizeAssignmentDraft } from "../../lib/assignmentSummary";
-import { fetchGraphObjectDetail, loadAssignmentWorkspace } from "../../lib/tauri";
-import type { AssignmentDraft } from "../../types/inventory";
+import { readAssignmentsForEdit, loadAssignmentWorkspace } from "../../lib/tauri";
+import type { AssignmentDraft, DirectoryGroup } from "../../types/inventory";
 import { CloseButton } from "../ui/CloseButton";
 
-/** Saving assignments replaces the whole list, so review what each object loses. */
+/** Graph accepts the full list for each object. */
 export type AssignmentDiff = {
   added: AssignmentDraft[];
   removed: AssignmentDraft[];
@@ -13,7 +13,58 @@ export type AssignmentDiff = {
 };
 
 function identity(draft: AssignmentDraft): string {
-  return `${draft.intent ?? ""}:${draft.targetKind}:${draft.groupId ?? ""}`;
+  return `${draft.intent ?? ""}:${draft.targetKind}:${draft.groupId?.toLowerCase() ?? ""}`;
+}
+
+export const assignmentMethods = {
+  add: "Add missing assignments",
+  update: "Update existing assignments",
+  swap: "Replace a group",
+  replace: "Replace all assignments",
+};
+
+export type AssignmentMethod = keyof typeof assignmentMethods;
+export type GroupReplacement = { from: DirectoryGroup; to: DirectoryGroup };
+
+function bulkAssignments(
+  current: AssignmentDraft[], requested: AssignmentDraft[], method: AssignmentMethod, swap?: GroupReplacement,
+) {
+  if (method === "replace") return requested;
+  if (method === "swap") {
+    if (!swap || swap.from.id.toLowerCase() === swap.to.id.toLowerCase()) {
+      throw new Error("Select two different groups.");
+    }
+    const { from, to } = swap;
+    const matches = (row: AssignmentDraft) => row.groupId?.toLowerCase() === from.id.toLowerCase();
+    if (!current.some(matches)) return current;
+    if (current.some((row) => row.groupId?.toLowerCase() === to.id.toLowerCase())) {
+      throw new Error(`${to.displayName} is already assigned. Review this object separately.`);
+    }
+    return current.map((row) => matches(row)
+      ? { ...row, groupId: to.id, groupName: to.displayName, groupMembership: to.membership }
+      : row);
+  }
+  const merged = [...current];
+  for (const draft of requested) {
+    if (method === "update") {
+      const matches = current.filter((row) => draft.groupId
+        ? row.groupId?.toLowerCase() === draft.groupId.toLowerCase()
+        : row.targetKind === draft.targetKind);
+      if (matches.length > 1) throw new Error("Multiple assignments match this target. Edit this object separately.");
+      if (matches.length) merged[current.indexOf(matches[0])] = draft;
+      continue;
+    }
+    if (merged.some((item) => identity(item) === identity(draft))) continue;
+    if (draft.groupId && merged.some((item) => item.groupId?.toLowerCase() === draft.groupId?.toLowerCase())) {
+      throw new Error(`${draft.groupName || draft.groupId} already has a different assignment. Review its inclusion, exclusion or intent separately.`);
+    }
+    merged.push(draft);
+  }
+  return merged;
+}
+
+export function assignmentVersion(assignments: Record<string, unknown>[]) {
+  return JSON.stringify(assignments.map((row) => JSON.stringify(row)).sort());
 }
 
 export function diffAssignments(before: AssignmentDraft[], after: AssignmentDraft[]): AssignmentDiff {
@@ -39,9 +90,18 @@ export function assignmentChangeNeedsReview(diff: AssignmentDiff): boolean {
   return diff.removed.length > 0 || diff.changed.length > 0 || diff.added.some(isBroad);
 }
 
+export type ReviewedTarget = {
+  id: string;
+  title: string;
+  odataType?: string | null;
+  drafts: AssignmentDraft[];
+  version?: string;
+};
+
 type TargetReview = {
   id: string;
   title: string;
+  plan?: ReviewedTarget;
   diff: AssignmentDiff | null;
   error: string | null;
 };
@@ -52,6 +112,8 @@ export function AssignmentReviewDialog({
   targets,
   drafts,
   baseline,
+  method,
+  swap,
   supportsIntent,
   supportsSchedule,
   busy,
@@ -60,24 +122,27 @@ export function AssignmentReviewDialog({
 }: {
   kind: string;
   objectOdataType?: string | null;
-  targets: Array<{ id: string; title: string }>;
+  targets: Array<{ id: string; title: string; odataType?: string | null }>;
   drafts: AssignmentDraft[];
   /** Current assignments when there is one target; bulk saves read each object's own. */
   baseline: AssignmentDraft[] | null;
+  method: AssignmentMethod;
+  swap?: GroupReplacement;
   supportsIntent: boolean;
   supportsSchedule: boolean;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (targets: ReviewedTarget[]) => void;
 }) {
   const [reviews, setReviews] = useState<TargetReview[] | null>(
     baseline
-      ? targets.map((target) => ({ ...target, diff: diffAssignments(baseline, drafts), error: null }))
+      ? targets.map((target) => ({ ...target, plan: { ...target, drafts }, diff: diffAssignments(baseline, drafts), error: null }))
       : null,
   );
 
   useEffect(() => {
     if (baseline) return;
+    setReviews(null);
     let cancelled = false;
     void (async () => {
       const results: TargetReview[] = [];
@@ -88,21 +153,23 @@ export function AssignmentReviewDialog({
           ...(await Promise.all(
             chunk.map(async (target): Promise<TargetReview> => {
               try {
-                const detail = await fetchGraphObjectDetail(kind, target.id);
-                if (!detail.detail) {
-                  return { ...target, diff: null, error: detail.error ?? "Could not read current assignments." };
+                const { assignments, appType } = await readAssignmentsForEdit(kind, target.id);
+                const odataType = appType ?? target.odataType ?? objectOdataType;
+                const workspace = await loadAssignmentWorkspace(kind, assignments, odataType, true);
+                if (workspace.error || !workspace.capabilities.writable) {
+                  return { ...target, diff: null, error: workspace.error || "Assignments are read-only." };
                 }
-                const workspace = await loadAssignmentWorkspace(
-                  kind,
-                  detail.detail.assignments ?? [],
-                  objectOdataType,
-                );
-                return { ...target, diff: diffAssignments(workspace.drafts, drafts), error: null };
+                const next = bulkAssignments(workspace.drafts, drafts, method, swap);
+                const diff = diffAssignments(workspace.drafts, next);
+                const plan = diff.added.length || diff.removed.length || diff.changed.length
+                  ? { ...target, odataType, drafts: next, version: assignmentVersion(assignments) }
+                  : undefined;
+                return { ...target, plan, diff, error: null };
               } catch (error) {
                 return {
                   ...target,
                   diff: null,
-                  error: error instanceof Error ? error.message : "Could not read current assignments.",
+                  error: error instanceof Error ? error.message : String(error),
                 };
               }
             }),
@@ -115,9 +182,9 @@ export function AssignmentReviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [baseline, drafts, kind, objectOdataType, targets]);
+  }, [method, swap, baseline, drafts, kind, objectOdataType, targets]);
 
-  const summary = (draft: AssignmentDraft) => summarizeAssignmentDraft(draft, { supportsIntent, supportsSchedule });
+  const summary = (draft: AssignmentDraft) => summarizeAssignmentDraft(draft, { supportsIntent, supportsSchedule, objectOdataType });
   const totals = (reviews ?? []).reduce(
     (sum, review) => ({
       removed: sum.removed + (review.diff?.removed.length ?? 0),
@@ -128,7 +195,8 @@ export function AssignmentReviewDialog({
     { removed: 0, added: 0, changed: 0, unknown: 0 },
   );
   const broad = drafts.filter(isBroad);
-  const clearing = drafts.length === 0;
+  const clearing = method === "replace" && drafts.length === 0;
+  const plans = reviews?.flatMap((review) => review.plan ? [review.plan] : []) ?? [];
 
   return (
     <div
@@ -142,15 +210,20 @@ export function AssignmentReviewDialog({
           <div>
             <p className="axis-kicker">Review assignments</p>
             <h2>
-              {clearing ? "Clear all assignments" : "Replace assignments"} on {targets.length}{" "}
+              {clearing ? "Clear all assignments" : assignmentMethods[method]} on {targets.length}{" "}
               {targets.length === 1 ? "object" : "objects"}?
             </h2>
           </div>
           <CloseButton onClick={onCancel} disabled={busy} />
         </div>
         <p style={{ margin: 0 }}>
-          Saving replaces each object’s assignment list with the {drafts.length} target
-          {drafts.length === 1 ? "" : "s"} below. Anything an object has that is not in the list is removed.
+          {method === "swap" && swap
+            ? `Replace ${swap.from.displayName} (${swap.from.id}) with ${swap.to.displayName} (${swap.to.id}). Each assignment keeps its settings.`
+            : method === "update"
+            ? "Only existing matches receive the drafted settings. Other targets are unchanged."
+            : method === "add"
+            ? "Only missing targets will be added. Existing targets keep their filters, schedules and settings."
+            : "Saving replaces each assignment list. Any target omitted from the draft will be removed."}
         </p>
         {broad.length > 0 ? (
           <div className="axis-alert axis-alert-warning">
@@ -164,7 +237,7 @@ export function AssignmentReviewDialog({
           <>
             <p className="muted" style={{ margin: 0, fontSize: "0.8125rem" }}>
               {totals.removed} removed · {totals.added} added · {totals.changed} changed
-              {totals.unknown ? ` · ${totals.unknown} could not be read` : ""}
+              {totals.unknown ? ` · ${totals.unknown} need attention` : ""}
             </p>
             <div style={{ maxHeight: "50vh", overflow: "auto" }} className="stack">
               {reviews.map((review) => (
@@ -172,7 +245,7 @@ export function AssignmentReviewDialog({
                   <h3 style={{ margin: "0 0 0.3rem", fontSize: "0.85rem" }}>{review.title}</h3>
                   {review.error ? (
                     <p className="setting-field-error" style={{ margin: 0 }}>
-                      {review.error} Its current assignments will still be replaced.
+                      {review.error} Retry or remove this object from the selection before saving.
                     </p>
                   ) : review.diff &&
                     review.diff.removed.length + review.diff.added.length + review.diff.changed.length === 0 ? (
@@ -213,10 +286,10 @@ export function AssignmentReviewDialog({
             <button
               type="button"
               className={totals.removed > 0 || clearing ? "axis-btn axis-btn-danger" : "axis-btn axis-btn-primary"}
-              disabled={busy || reviews === null}
-              onClick={onConfirm}
+              disabled={busy || !plans.length || totals.unknown > 0}
+              onClick={() => onConfirm(plans)}
             >
-              {busy ? "Saving…" : clearing ? "Clear assignments" : "Save assignments"}
+              {busy ? "Saving…" : clearing ? "Clear assignments" : assignmentMethods[method]}
             </button>
           </div>
         </div>

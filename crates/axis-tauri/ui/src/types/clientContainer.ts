@@ -66,16 +66,7 @@ export type ClientSnapshotExportResult = {
     catalogBaselinePath: string;
     platforms: string[];
   };
-  report?: {
-    html: string;
-    markdown: string;
-    organizationName?: string | null;
-    suggestedName: string;
-    suggestedMarkdownName: string;
-    objectCount: number;
-    generatedAt: string;
-    warnings: string[];
-  } | null;
+  reportWarnings: string[];
   status: ClientContainerStatus;
 };
 
@@ -141,6 +132,8 @@ export type RestorePlanItem = {
   displayName: string;
   status: RestoreItemStatus;
   liveId?: string | null;
+  retryStep?: "definitions" | "assignments";
+  retryWithAssignments?: boolean;
   message?: string | null;
 };
 

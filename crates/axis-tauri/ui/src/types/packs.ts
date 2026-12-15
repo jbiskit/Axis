@@ -55,24 +55,7 @@ export type CreateLocalPackInput = {
 
 export type KitApplyMode = "add" | "update";
 
-export type KitApplyPlanItem = {
-  key: string;
-  kind: string;
-  displayName: string;
-  status:
-    | "willAdd"
-    | "willUpdate"
-    | "skipExists"
-    | "skipMissing"
-    | "identical"
-    | "settingsDiffer"
-    | "unsupported"
-    | "applied"
-    | "failed"
-    | "skipped";
-  liveId?: string | null;
-  message?: string | null;
-};
+export type KitApplyPlanItem = import("./clientContainer").RestorePlanItem;
 
 export type KitApplyPlan = {
   mode: KitApplyMode;

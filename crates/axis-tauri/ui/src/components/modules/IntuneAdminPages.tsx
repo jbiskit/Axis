@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useState, type ComponentProps } from "react";
 import { WriteActionButton } from "../../lib/readOnly";
 import { resolveReviewNames } from "../../lib/tauri";
@@ -224,12 +225,14 @@ export const AssignmentFiltersView = page({
 
 // Policy sets
 
+const POLICY_SET_KINDS = ["policySet"];
+
 function PolicySetPageActions({ helpers }: { helpers: ReviewHelpers }) {
   const [creating, setCreating] = useState(false);
   const importJson = useNativeJsonImport({
     title: "Policy set",
-    description: "Import an exported policy set (Axis pack JSON or Graph JSON). Items are matched to this tenant's apps, policies and profiles by name.",
-    acceptKinds: ["policySet"],
+    description: "Choose Axis or Graph JSON. Members must match by ID or unique name within the same type. Sets are created unassigned.",
+    acceptKinds: POLICY_SET_KINDS,
     onImported: (created) => {
       helpers.reload();
       helpers.select(created.id);
@@ -241,10 +244,10 @@ function PolicySetPageActions({ helpers }: { helpers: ReviewHelpers }) {
         Import JSON
       </WriteActionButton>
       <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setCreating(true)}>
-        New
+        Create policy set
       </WriteActionButton>
-      {creating ? <PolicySetCreateDialog helpers={helpers} onClose={() => setCreating(false)} /> : null}
-      {importJson.dialog}
+      {creating && createPortal(<PolicySetCreateDialog helpers={helpers} onClose={() => setCreating(false)} />, document.body)}
+      {importJson.dialog && createPortal(importJson.dialog, document.body)}
     </>
   );
 }

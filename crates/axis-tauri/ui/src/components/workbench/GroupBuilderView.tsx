@@ -6,6 +6,7 @@ import {
   listDirectoryGroupMembers,
   listDirectoryGroups,
   removeDirectoryGroupMember,
+  searchDirectoryDevices,
   searchDirectoryGroups,
   searchReadinessUsers,
   updateDirectoryGroup,
@@ -61,6 +62,7 @@ export function GroupBuilderView() {
   const [addQuery, setAddQuery] = useState("");
   const [addHits, setAddHits] = useState<{ id: string; label: string; meta: string }[]>([]);
   const [addSearching, setAddSearching] = useState(false);
+  const [deviceSearchError, setDeviceSearchError] = useState<string | null>(null);
 
   // Enumerate every group once; the search box filters this list locally.
   const loadAll = useCallback(async () => {
@@ -131,6 +133,7 @@ export function GroupBuilderView() {
   }, [filter, listed, query]);
 
   const selected = filtered.find((group) => group.id === selectedId) ?? null;
+  const canAddDevices = selected?.canAddDevices === true;
 
   // Load members whenever the selection changes.
   useEffect(() => {
@@ -170,19 +173,23 @@ export function GroupBuilderView() {
     );
   }, [memberQuery, members]);
 
-  // Search users and devices to add as members.
   useEffect(() => {
     const trimmed = addQuery.trim();
+    setAddHits([]);
+    setDeviceSearchError(null);
     if (trimmed.length < 2) {
-      setAddHits([]);
       setAddSearching(false);
       return;
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setAddSearching(true);
-      void Promise.allSettled([searchReadinessUsers(trimmed), searchDirectoryGroups(trimmed)])
-        .then(([users, groups]) => {
+      void Promise.allSettled([
+        searchReadinessUsers(trimmed),
+        searchDirectoryGroups(trimmed),
+        canAddDevices ? searchDirectoryDevices(trimmed) : [],
+      ])
+        .then(([users, groups, devices]) => {
           if (cancelled) return;
           const hits: { id: string; label: string; meta: string }[] = [];
           if (users.status === "fulfilled") {
@@ -199,6 +206,17 @@ export function GroupBuilderView() {
               hits.push({ id: group.id, label: group.displayName, meta: "group" });
             }
           }
+          if (devices.status === "fulfilled") {
+            for (const device of devices.value) {
+              hits.push({
+                id: device.id,
+                label: device.displayName,
+                meta: ["device", device.operatingSystem, device.deviceId ?? device.id].filter(Boolean).join(" · "),
+              });
+            }
+          } else {
+            setDeviceSearchError(String(devices.reason));
+          }
           setAddHits(hits);
         })
         .finally(() => {
@@ -209,7 +227,7 @@ export function GroupBuilderView() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [addQuery]);
+  }, [addQuery, canAddDevices]);
 
   async function addMember(group: DirectoryGroup, memberId: string) {
     setBusy(true);
@@ -526,12 +544,13 @@ export function GroupBuilderView() {
                       <input
                         className="axis-input"
                         value={addQuery}
-                        placeholder="Search users or groups…"
+                        placeholder={canAddDevices ? "Search users, groups or devices…" : "Search users or groups…"}
                         disabled={writeDisabled || busy}
                         onChange={(event) => setAddQuery(event.target.value)}
                       />
                     </label>
                     {addSearching ? <p className="muted">Searching…</p> : null}
+                    {deviceSearchError ? <p role="alert">Device search failed. {deviceSearchError}</p> : null}
                     {addHits.length > 0 ? (
                       <ul className="assignment-hits">
                         {addHits.map((hit) => (

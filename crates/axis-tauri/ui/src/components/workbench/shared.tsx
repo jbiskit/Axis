@@ -220,7 +220,7 @@ export function WorkspaceSplit({
       {showInspector ? (
         <aside
           className="workspace-inspector"
-          style={sized ? { flex: `0 0 ${width}px`, maxWidth: "none" } : undefined}
+          style={sized ? { flex: `0 0 ${width}px`, maxWidth: `${INSPECTOR_MAX_SHARE * 100}%` } : undefined}
         >
           {inspector}
         </aside>

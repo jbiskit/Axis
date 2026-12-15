@@ -18,6 +18,7 @@ import type {
   AutopilotProfile,
 } from "../types/inventory";
 import { useInventory } from "../hooks/useInventory";
+import { useDevices } from "../hooks/useDevices";
 import { useDocumentTabs } from "../hooks/useDocumentTabs";
 import { matchesIntunePlatform, platformFromSearchParam, INTUNE_PLATFORM_LABELS } from "../lib/platforms";
 import { appKindFromSearchParam, APP_KIND_LABELS } from "../lib/appKinds";
@@ -43,7 +44,6 @@ import {
   type CatalogPolicySortKey,
 } from "../lib/listSelection";
 import { hrefWithParam, navigate, type AppRoute } from "../lib/route";
-import type { SearchSource } from "../lib/globalSearch";
 import { useWriteGate, WriteActionButton } from "../lib/readOnly";
 import {
   homogeneousBulkAssignKind,
@@ -51,6 +51,7 @@ import {
   matchesScriptFilters,
   matchesScriptWorkbenchScope,
   scriptKindFilterOptions,
+  scriptWorkbenchPath,
   scriptWorkbenchScopeFromPath,
   tenantScriptKindLabel,
   type ScriptKindFilter,
@@ -248,16 +249,9 @@ export function IntuneWorkspace({
   glanceError,
   accountName,
   signedIn,
-  devices,
-  devicesLoading,
-  devicesError,
-  devicesTruncated,
-  devicesFetchedAt,
   onRefreshGlance,
-  onRefreshDevices,
   clientContainer = null,
   onRefreshClientContainer,
-  onSearchSourcesChange,
 }: {
   route: AppRoute;
   glance: TenantGlance | null;
@@ -265,17 +259,9 @@ export function IntuneWorkspace({
   glanceError: string | null;
   accountName: string | null;
   signedIn: boolean;
-  devices: ManagedDeviceSummary[];
-  devicesLoading: boolean;
-  devicesError: string | null;
-  devicesTruncated: boolean;
-  devicesFetchedAt: string | null;
   onRefreshGlance: () => void;
-  onRefreshDevices: () => void;
   clientContainer?: import("../types/clientContainer").ClientContainerStatus | null;
   onRefreshClientContainer?: () => void;
-  /** Reports the tenant objects the titlebar search can match. */
-  onSearchSourcesChange?: (sources: SearchSource[]) => void;
 }) {
   const { pathname, search } = route;
   const platform = platformFromSearchParam(search.get("platform"));
@@ -290,161 +276,43 @@ export function IntuneWorkspace({
       }),
     [appKind, platform],
   );
-  const loadStore = useCallback(() => fetchStoreApps(), []);
-  const loadCatalog = useCallback(() => fetchConfigurationPolicies(), []);
-  const loadCompliance = useCallback(() => fetchCompliancePolicies(), []);
-  const loadAdmx = useCallback(() => fetchGroupPolicyConfigurations(), []);
-  const loadDeviceConfig = useCallback(() => fetchDeviceConfigurations(), []);
-  const loadScripts = useCallback(() => fetchTenantScripts(), []);
-  const loadAutopilotDevices = useCallback(() => fetchAutopilotDevices(), []);
-  const loadAutopilotProfiles = useCallback(() => fetchAutopilotProfiles(), []);
-  const loadWu = useCallback(() => fetchWindowsUpdatePolicies(), []);
-  const loadMam = useCallback(() => fetchAppProtectionPolicies(), []);
-  const loadEnrollment = useCallback(() => {
-    const kind = enrollmentQueryKindFromPath(pathname);
-    return fetchEnrollmentConfigurations(kind);
-  }, [pathname]);
+  const enrollmentKind = enrollmentQueryKindFromPath(pathname);
+  const loadEnrollment = useCallback(() => fetchEnrollmentConfigurations(enrollmentKind), [enrollmentKind]);
   const [createEnrollmentOpen, setCreateEnrollmentOpen] = useState(false);
   const [createEnrollmentLimitOpen, setCreateEnrollmentLimitOpen] = useState(false);
-  const enrollmentListActive = Boolean(enrollmentQueryKindFromPath(pathname));
-  const enrollment = useInventory(loadEnrollment, signedIn && enrollmentListActive, signedIn);
+  const enrollmentListActive = Boolean(enrollmentKind);
+  const enrollment = useInventory(
+    loadEnrollment, signedIn && enrollmentListActive, signedIn, `enrollment:${enrollmentKind ?? "all"}`,
+  );
 
   const appsInventory =
     pathname === "/intune/apps" ||
     pathname === "/intune/apps/tenant" ||
     pathname === "/intune/apps/lob";
-  const mobile = useInventory(loadMobile, signedIn && appsInventory, signedIn);
-  const store = useInventory(loadStore, signedIn && pathname === "/intune/apps/store", signedIn);
-  // Searchable inventories load once the session starts (not per route) so the
-  // titlebar search can match them anywhere. useInventory caches them for an
-  // hour, so this costs one fetch per session rather than one per visit.
-  const catalog = useInventory(loadCatalog, signedIn, signedIn);
-  const compliance = useInventory(loadCompliance, signedIn, signedIn);
-  const admx = useInventory(loadAdmx, signedIn && pathname.includes("admx"), signedIn);
+  const mobile = useInventory(
+    loadMobile, signedIn && appsInventory, signedIn, `mobile:${platform ?? "all"}:${appKind ?? "all"}`,
+  );
+  const store = useInventory(fetchStoreApps, pathname === "/intune/apps/store", signedIn, "mobile:store");
+  const scriptList = pathname === "/intune/devices/scripts" || pathname === "/intune/devices/compliance" ||
+    pathname === "/intune/devices/remediations";
+  const deviceList = pathname.startsWith("/intune/devices") && !scriptList;
+  const catalogList = pathname === "/intune/policies" || pathname === "/intune/policies/settings-catalog" ||
+    pathname === "/intune/policies/browse" || pathname.startsWith("/intune/endpoint-security");
+  const updateList = pathname.startsWith("/intune/windows-update") && !pathname.endsWith("deployment-status");
+  const devices = useDevices(deviceList, signedIn);
+  const catalog = useInventory(fetchConfigurationPolicies, catalogList, signedIn);
+  const compliance = useInventory(fetchCompliancePolicies, pathname === "/intune/policies/compliance", signedIn);
+  const admx = useInventory(fetchGroupPolicyConfigurations, signedIn && pathname.includes("admx"), signedIn);
   const deviceConfig = useInventory(
-    loadDeviceConfig,
+    fetchDeviceConfigurations,
     signedIn && pathname.includes("device-configuration"),
     signedIn,
   );
-  const scripts = useInventory(loadScripts, signedIn, signedIn);
-  const autopilotDevices = useInventory(loadAutopilotDevices, signedIn, signedIn);
-  const autopilotProfiles = useInventory(loadAutopilotProfiles, signedIn, signedIn);
-  const windowsUpdate = useInventory(loadWu, signedIn, signedIn);
-  const mam = useInventory(loadMam, signedIn, signedIn);
-
-  const searchSources = useMemo<SearchSource[]>(() => {
-    const sources: SearchSource[] = [
-      {
-        group: "Devices",
-        tokens: ["type:device"],
-        href: (id) => hrefWithParam("/intune/devices/all", new URLSearchParams(), "device", id),
-        rows: devices.map((device) => ({
-          id: device.id,
-          title: device.deviceName || "Untitled device",
-          meta: [device.operatingSystem, device.complianceState].filter(Boolean).join(" · ") || null,
-        })),
-      },
-      {
-        group: "Policies",
-        tokens: ["type:policy", "type:settings", "type:catalog"],
-        href: (id) =>
-          hrefWithParam("/intune/policies/settings-catalog", new URLSearchParams(), "policy", id),
-        rows: catalog.items.map((policy) => ({
-          id: policy.id,
-          title: policy.name,
-          meta: policy.platforms ?? null,
-        })),
-      },
-      {
-        group: "Compliance",
-        tokens: ["type:compliance", "type:policy"],
-        href: (id) =>
-          hrefWithParam("/intune/policies/compliance", new URLSearchParams(), "policy", id),
-        rows: compliance.items.map((policy) => ({
-          id: policy.id,
-          title: policy.name,
-          meta: policy.platforms ?? null,
-        })),
-      },
-      {
-        group: "Apps",
-        tokens: ["type:app", "type:application"],
-        href: (id) => hrefWithParam("/intune/apps/tenant", new URLSearchParams(), "app", id),
-        rows: mobile.items.map((app) => ({
-          id: app.id,
-          title: app.displayName,
-          meta: [app.appTypeLabel ?? app.kind, app.platform].filter(Boolean).join(" · ") || null,
-        })),
-      },
-      {
-        group: "Scripts",
-        tokens: ["type:script", "type:remediation"],
-        href: (id) => hrefWithParam("/intune/devices/scripts", new URLSearchParams(), "script", id),
-        rows: scripts.items.map((script) => ({
-          id: script.id,
-          title: script.displayName,
-          meta: script.kind ?? null,
-        })),
-      },
-      {
-        group: "Autopilot devices",
-        tokens: ["type:autopilot", "type:device"],
-        href: (id) =>
-          hrefWithParam(ENROLLMENT_AUTOPILOT_DEVICES_PATH, new URLSearchParams(), "device", id),
-        rows: autopilotDevices.items.map((device) => ({
-          id: device.id,
-          title: device.serialNumber || device.id,
-          meta: device.model ?? null,
-        })),
-      },
-      {
-        group: "Autopilot profiles",
-        tokens: ["type:autopilot", "type:profile"],
-        href: (id) =>
-          hrefWithParam(ENROLLMENT_AUTOPILOT_PROFILES_PATH, new URLSearchParams(), "profile", id),
-        rows: autopilotProfiles.items.map((profile) => ({
-          id: profile.id,
-          title: profile.displayName,
-          meta: profile.deviceJoinType ?? null,
-        })),
-      },
-      {
-        group: "Windows Update",
-        tokens: ["type:update", "type:policy"],
-        href: (id) => hrefWithParam("/intune/windows-update/update-rings", new URLSearchParams(), "policy", id),
-        rows: windowsUpdate.items.map((policy) => ({
-          id: policy.id,
-          title: policy.name,
-          meta: policy.family ?? null,
-        })),
-      },
-      {
-        group: "App protection",
-        tokens: ["type:protection", "type:policy"],
-        href: (id) => hrefWithParam("/intune/apps/protection", new URLSearchParams(), "policy", id),
-        rows: mam.items.map((policy) => ({
-          id: policy.id,
-          title: policy.displayName,
-          meta: policy.odataType ?? null,
-        })),
-      },
-    ];
-    return sources.filter((source) => source.rows.length > 0);
-  }, [
-    autopilotDevices.items,
-    autopilotProfiles.items,
-    catalog.items,
-    compliance.items,
-    devices,
-    mam.items,
-    mobile.items,
-    scripts.items,
-    windowsUpdate.items,
-  ]);
-
-  useEffect(() => {
-    onSearchSourcesChange?.(searchSources);
-  }, [onSearchSourcesChange, searchSources]);
+  const scripts = useInventory(fetchTenantScripts, scriptList, signedIn);
+  const autopilotDevices = useInventory(fetchAutopilotDevices, pathname === ENROLLMENT_AUTOPILOT_DEVICES_PATH, signedIn);
+  const autopilotProfiles = useInventory(fetchAutopilotProfiles, pathname === ENROLLMENT_AUTOPILOT_PROFILES_PATH, signedIn);
+  const windowsUpdate = useInventory(fetchWindowsUpdatePolicies, updateList, signedIn);
+  const mam = useInventory(fetchAppProtectionPolicies, pathname === "/intune/apps/protection", signedIn);
 
   if (pathname === "/intune" || pathname === "/intune/") {
     return (
@@ -539,6 +407,7 @@ export function IntuneWorkspace({
   if (pathname === "/intune/client" || pathname === "/intune/client/restore") {
     return (
       <ClientContainerDiffView
+        key={clientContainer?.root ?? ""}
         container={clientContainer}
         onRefreshContainer={onRefreshClientContainer}
       />
@@ -555,27 +424,27 @@ export function IntuneWorkspace({
     );
   }
 
-  if (pathname.startsWith("/intune/devices") && !pathname.includes("script") && !pathname.includes("remediation") && pathname !== "/intune/devices/compliance") {
+  if (deviceList) {
     const devicesPath = pathname === "/intune/devices" ? "/intune/devices/all" : pathname;
     const filteredDevices = platform
-      ? devices.filter((device) => matchesIntunePlatform(device.operatingSystem, platform))
-      : devices;
+      ? devices.items.filter((device) => matchesIntunePlatform(device.operatingSystem, platform))
+      : devices.items;
     return (
       <DevicesWorkspace
         devicesPath={devicesPath}
         search={search}
         filteredDevices={filteredDevices}
         selectedDevice={selectedDevice}
-        devicesLoading={devicesLoading}
-        devicesError={devicesError}
-        devicesTruncated={devicesTruncated}
-        devicesFetchedAt={devicesFetchedAt}
-        onRefreshDevices={onRefreshDevices}
+        devicesLoading={devices.loading}
+        devicesError={devices.error}
+        devicesTruncated={devices.truncated}
+        devicesFetchedAt={devices.fetchedAt}
+        onRefreshDevices={() => void devices.reload()}
       />
     );
   }
 
-  if (pathname === "/intune/devices/scripts" || pathname === "/intune/devices/compliance" || pathname === "/intune/devices/remediations") {
+  if (scriptList) {
     return (
       <ScriptsWorkbench
         key={pathname}
@@ -586,13 +455,7 @@ export function IntuneWorkspace({
         selectedId={search.get("script")}
         onSelect={(id) => {
           const kind = scripts.items.find((item) => item.id === id)?.kind;
-          const scriptPath =
-            kind === "remediation"
-              ? "/intune/devices/remediations"
-              : kind === "compliance"
-                ? "/intune/devices/compliance"
-                : "/intune/devices/scripts";
-          navigate(hrefWithParam(scriptPath, search, "script", id));
+          navigate(hrefWithParam(scriptWorkbenchPath(kind), search, "script", id));
         }}
         onClose={() => navigate(hrefWithParam(pathname, search, "script", null))}
         onRefresh={() => void scripts.reload()}

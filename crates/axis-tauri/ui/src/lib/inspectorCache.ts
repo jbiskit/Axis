@@ -14,6 +14,13 @@ const assignmentDrafts = new Map<string, AssignmentDraft[]>();
 const runStatus = new Map<string, RemediationDeviceStatusReport>();
 const complianceStatus = new Map<string, CompliancePolicyStatusReport>();
 
+export function clearInspectorCache(): void {
+  details.clear();
+  assignmentDrafts.clear();
+  runStatus.clear();
+  complianceStatus.clear();
+}
+
 export function readCachedObjectDetail(
   kind: string,
   id: string,

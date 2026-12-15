@@ -7264,6 +7264,62 @@ details.axis-panel > summary {
   width: min(36rem, calc(100vw - 2rem));
 }
 
+.object-action-pane:has(.policy-set-fields) {
+  width: min(56rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+
+.object-action-pane:has(.policy-set-fields) .object-action-footer {
+  position: sticky;
+  bottom: -1.1rem;
+  background: var(--axis-surface-1);
+  padding-block: 0.75rem;
+  border-top: 1px solid var(--axis-border);
+}
+
+.policy-set-tools,
+.policy-set-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.policy-set-tools .axis-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.policy-set-members {
+  max-height: 48dvh;
+  overflow: auto;
+  border-block: 1px solid var(--axis-border);
+}
+
+.policy-set-row {
+  padding: 0.6rem 0.4rem;
+  font-size: var(--axis-text-sm);
+}
+
+.policy-set-row + .policy-set-row {
+  border-top: 1px solid var(--axis-border);
+}
+
+.policy-set-name {
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
+}
+
+.policy-set-name .muted {
+  font-size: var(--axis-text-xs);
+  margin-top: 0.2rem;
+}
+
+.policy-set-row select {
+  width: auto;
+}
+
 .app-delete-impact p {
   margin: 0;
 }

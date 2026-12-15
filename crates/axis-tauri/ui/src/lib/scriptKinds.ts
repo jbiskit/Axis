@@ -94,6 +94,12 @@ export function matchesScriptWorkbenchScope(scriptKind: string, scope: ScriptWor
   return scriptKind.startsWith("platform");
 }
 
+export function scriptWorkbenchPath(kind?: string): string {
+  if (kind === "remediation") return "/intune/devices/remediations";
+  if (kind === "compliance") return "/intune/devices/compliance";
+  return "/intune/devices/scripts";
+}
+
 export function scriptWorkbenchScopeFromPath(pathname: string): ScriptWorkbenchScope {
   if (pathname.endsWith("remediations")) return "remediation";
   if (pathname.endsWith("compliance")) return "compliance";

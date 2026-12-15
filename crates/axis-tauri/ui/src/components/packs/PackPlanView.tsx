@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { applyPackChanges, type PackApplyChangesResult } from "../../lib/tauri";
 import { WriteActionButton } from "../../lib/readOnly";
+import { mergeRetry, reviewedIds } from "../../lib/restore";
 import { BooleanToggle } from "../workbench/BooleanToggle";
 import type { RestorePlanItem } from "../../types/clientContainer";
 import { driftStatus, type DriftStatus } from "./packCompare";
@@ -101,7 +102,7 @@ export function PackPlanView({
     setError(null);
     setProgress(null);
     try {
-      setResult(await applyPackChanges({ packRoot, kitRelPath, addKeys, updateKeys }));
+      setResult(await applyPackChanges({ packRoot, kitRelPath, addKeys, updateKeys, expectedLiveIds: reviewedIds(items) }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -146,7 +147,7 @@ export function PackPlanView({
             ))}
           </div>
 
-          {result ? <ApplyResult result={result} /> : null}
+          {result ? <ApplyResult result={result} packRoot={packRoot} kitRelPath={kitRelPath} onChange={setResult} /> : null}
 
           {!result
             ? GROUPS.map((group) => {
@@ -251,19 +252,49 @@ export function PackPlanView({
   );
 }
 
-export function ApplyResult({ result }: { result: PackApplyChangesResult }) {
-  const failed = result.items.filter((item) => item.status === "failed");
+export function ApplyResult({ result, packRoot, kitRelPath, onChange }: {
+  result: PackApplyChangesResult;
+  packRoot: string;
+  kitRelPath: string | null;
+  onChange: (result: PackApplyChangesResult) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const issues = result.items.filter((item) => item.status !== "applied");
+
+  async function retry(item: RestorePlanItem) {
+    if (!item.liveId || !item.retryStep || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await applyPackChanges({
+        packRoot, kitRelPath, addKeys: [item.key], updateKeys: [],
+        expectedLiveIds: reviewedIds([item]), retryStep: item.retryStep,
+      });
+      onChange(mergeRetry(result, next));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <section className={`axis-panel axis-panel-padded packs-plan-result${result.failed ? " has-failures" : ""}`}>
       <h2>{result.failed ? "Applied with errors" : "Applied"}</h2>
       <p>
         {result.added} created · {result.updated} updated · {result.skipped} skipped · {result.failed} failed
       </p>
-      {failed.length ? (
+      {error ? <p role="alert">{error}</p> : null}
+      {issues.length ? (
         <ul>
-          {failed.map((item) => (
+          {issues.map((item) => (
             <li key={item.key}>
               <b>{item.displayName}</b> <span className="muted">{item.message ?? ""}</span>
+              {item.retryStep && item.liveId ? (
+                <WriteActionButton type="button" className="axis-btn" disabled={busy} onClick={() => void retry(item)}>
+                  Retry {item.retryStep}
+                </WriteActionButton>
+              ) : null}
             </li>
           ))}
         </ul>

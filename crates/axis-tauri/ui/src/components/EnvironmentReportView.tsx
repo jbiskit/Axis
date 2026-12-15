@@ -349,13 +349,9 @@ export function EnvironmentReportView({
   const compliance = useInventory(fetchCompliancePolicies, loadPolicies, signedIn);
   const endpointSecurity = useInventory(fetchEndpointSecurityIntents, loadPolicies, signedIn);
   const groupPolicy = useInventory(fetchGroupPolicyConfigurations, loadPolicies, signedIn);
-  const apps = useInventory(
-    useCallback(() => fetchMobileApps(), []),
-    loadApps,
-    signedIn,
-  );
+  const apps = useInventory(fetchMobileApps, loadApps, signedIn, "mobile:all:all");
   const scripts = useInventory(fetchTenantScripts, loadScripts, signedIn);
-  const enrollmentConfigs = useInventory(fetchEnrollmentConfigurations, loadEnrollment, signedIn);
+  const enrollmentConfigs = useInventory(fetchEnrollmentConfigurations, loadEnrollment, signedIn, "enrollment:all");
   const autopilotProfiles = useInventory(fetchAutopilotProfiles, loadEnrollment, signedIn);
 
   const policyRows = useMemo((): PickerRow[] => {

@@ -33,6 +33,8 @@ pub struct StoreCatalogManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub privacy_information_url: Option<String>,
     pub run_as_account: String,
+    pub win32_installer: bool,
+    pub fixed_install_scope: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,9 +135,19 @@ pub async fn fetch_store_catalog_manifest(
         .unwrap_or_default();
     let version = versions.last();
     let locale = version.and_then(|item| item.get("DefaultLocale"));
-    let installers = version
-        .and_then(|item| item.get("Installers"))
-        .and_then(Value::as_array);
+    // Store versions can split the same app's installers by architecture.
+    let mut win32_installer = false;
+    let mut user = false;
+    let mut system = false;
+    for installer in versions.iter().filter_map(|v| v["Installers"].as_array()).flatten() {
+        let kind = text_field(installer, "InstallerType").unwrap_or_default().to_ascii_lowercase();
+        win32_installer |= matches!(kind.as_str(), "exe" | "msi" | "burn" | "inno" | "nullsoft" | "wix");
+        match text_field(installer, "Scope").unwrap_or_default().to_ascii_lowercase().as_str() {
+            "machine" | "system" => system = true,
+            "user" => user = true,
+            _ => {}
+        }
+    }
     Ok(StoreCatalogManifest {
         package_name: locale
             .and_then(|item| text_field(item, "PackageName"))
@@ -150,7 +162,9 @@ pub async fn fetch_store_catalog_manifest(
             text_field(item, "PublisherSupportUrl").or_else(|| text_field(item, "PublisherUrl"))
         }),
         privacy_information_url: locale.and_then(|item| text_field(item, "PrivacyUrl")),
-        run_as_account: pick_run_as(installers).into(),
+        run_as_account: if user && !system { "user" } else { "system" }.into(),
+        win32_installer,
+        fixed_install_scope: win32_installer && user != system,
         package_identifier,
     })
 }
@@ -224,7 +238,7 @@ pub async fn create_winget_app(
             .and_then(Value::as_str)
             .map(str::to_string),
         is_assigned: Some(false),
-        odata_type: Some("#microsoft.graph.winGetApp".into()),
+        odata_type: Some(text_field(&created, "@odata.type").unwrap_or_else(|| "#microsoft.graph.winGetApp".into())),
         package_identifier: Some(package_identifier.to_string()),
         last_modified_date_time: created
             .get("lastModifiedDateTime")
@@ -302,29 +316,6 @@ fn insert_text(body: &mut serde_json::Map<String, Value>, key: &str, value: Opti
         return;
     };
     body.insert(key.to_string(), json!(value));
-}
-
-fn pick_run_as(installers: Option<&Vec<Value>>) -> &'static str {
-    let mut saw_user = false;
-    for installer in installers.into_iter().flatten() {
-        let scope = installer
-            .get("Scope")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if scope == "machine" || scope == "system" {
-            return "system";
-        }
-        if scope == "user" {
-            saw_user = true;
-        }
-    }
-    if saw_user {
-        "user"
-    } else {
-        "system"
-    }
 }
 
 fn looks_like_store_package_id(query: &str) -> bool {

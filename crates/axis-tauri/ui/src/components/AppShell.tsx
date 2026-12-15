@@ -10,7 +10,6 @@ import { useDensity, useTheme } from "../lib/theme";
 import { AppSettingsView } from "./AppSettingsView";
 import { ThrottleIndicator } from "./ThrottleIndicator";
 import { GlobalSearch } from "./GlobalSearch";
-import type { SearchSource } from "../lib/globalSearch";
 import { TaskTracker } from "./TaskTracker";
 import { ChatPanel } from "./ChatPanel";
 import { useTenantChat } from "../lib/tenantChat";
@@ -432,9 +431,10 @@ export function AppShell({
   onCreateClientContainer,
   onCloseClientContainer,
   onExportClientSnapshot,
+  snapshotIssues = [],
+  onDismissSnapshotIssues,
   onSnoozeClientStale,
   onCompareClientSnapshots,
-  searchSources = [],
 }: {
   children: ReactNode;
   route: AppRoute;
@@ -459,10 +459,11 @@ export function AppShell({
   onCreateClientContainer?: () => void;
   onCloseClientContainer?: () => void;
   onExportClientSnapshot?: () => void;
+  snapshotIssues?: string[];
+  onDismissSnapshotIssues?: () => void;
   onSnoozeClientStale?: (days: number) => void;
   onCompareClientSnapshots?: () => void;
   /** Tenant objects the titlebar search can match. */
-  searchSources?: SearchSource[];
 }) {
   const { pathname, search } = route;
   const onAppSettings = pathname === APP_SETTINGS_PATH;
@@ -564,7 +565,7 @@ export function AppShell({
             })}
           </nav>
         </div>
-        <GlobalSearch sources={searchSources} />
+        <GlobalSearch />
         <div className="shell-titlebar-actions">
           <div className="shell-client" ref={clientMenuRef}>
             <button
@@ -844,6 +845,19 @@ export function AppShell({
             <strong>Read-only mode.</strong> Creating, modifying, deleting, and device management
             actions are disabled for this session.
           </ScopeBanner>
+        ) : null}
+        {snapshotIssues.length > 0 ? (
+          <div className="shell-scope-banner is-warning" role="alert">
+            <details className="shell-scope-banner-text">
+              <summary>Snapshot export reported {snapshotIssues.length} issue(s). Review before restoring.</summary>
+              <ul style={{ maxHeight: "12rem", overflow: "auto" }}>
+                {snapshotIssues.map((message, index) => <li key={index}>{message}</li>)}
+              </ul>
+            </details>
+            <button type="button" className="axis-btn axis-btn-ghost" onClick={onDismissSnapshotIssues}>
+              Dismiss
+            </button>
+          </div>
         ) : null}
         {clientContainer?.tenantMismatch ? (
           <div className="shell-scope-banner is-warning" role="alert">

@@ -82,18 +82,13 @@ pub async fn fetch_applied_policy_settings(
     policy_ids: &[String],
 ) -> AppliedPolicySettingsLoad {
     let client = GraphClient::new();
-    let mut policies = Vec::new();
     let mut seen = std::collections::HashSet::new();
-
-    for raw_id in policy_ids {
-        let Some(id) = normalize_policy_id(raw_id) else {
-            continue;
-        };
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        policies.push(fetch_one(&client, access_token, &id).await);
-    }
+    let ids: Vec<_> = policy_ids.iter()
+        .filter_map(|id| normalize_policy_id(id))
+        .filter(|id| seen.insert(id.to_ascii_lowercase()))
+        .collect();
+    let reads = ids.iter().map(|id| fetch_one(&client, access_token, id)).collect();
+    let policies = crate::graph::read_in_order(reads).await;
 
     let loaded = policies
         .iter()

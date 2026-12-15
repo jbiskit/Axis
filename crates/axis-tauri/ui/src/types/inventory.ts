@@ -241,6 +241,7 @@ export type PolicySettingSource = {
 
 export type PolicySettingIssue = {
   settingName: string;
+  itemId?: string | null;
   setting?: string | null;
   settingInstanceId?: string | null;
   state: string;
@@ -361,6 +362,7 @@ export type CreateGroupMembership = "assigned" | "dynamicUser" | "dynamicDevice"
 
 export type DirectoryGroup = {
   id: string;
+  canAddDevices?: boolean;
   displayName: string;
   membership: GroupMembershipKind;
   membershipRule?: string | null;
@@ -385,6 +387,22 @@ export type RemediationScheduleDraft = {
   date?: string | null;
 };
 
+export type AppAssignmentSettings = {
+  "@odata.type"?: string;
+  notifications?: string;
+  notificationType?: string;
+  installTimeSettings?: {
+    useLocalTime?: boolean;
+    startDateTime?: string | null;
+    deadlineDateTime?: string | null;
+  } | null;
+  restartSettings?: {
+    gracePeriodInMinutes: number;
+    countdownDisplayBeforeRestartInMinutes: number;
+    restartNotificationSnoozeDurationInMinutes?: number | null;
+  } | null;
+};
+
 export type AssignmentDraft = {
   targetKind: AssignmentTargetKind;
   groupId?: string | null;
@@ -394,6 +412,7 @@ export type AssignmentDraft = {
   filterName?: string | null;
   filterMode?: AssignmentFilterMode | null;
   intent?: AssignmentIntent | null;
+  appSettings?: AppAssignmentSettings;
   runRemediationScript?: boolean | null;
   runSchedule?: RemediationScheduleDraft | null;
 };

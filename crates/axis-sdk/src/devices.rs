@@ -11,17 +11,18 @@ pub async fn fetch_managed_device_list(
     access_token: &str,
 ) -> Result<ManagedDeviceList, GraphError> {
     let client = GraphClient::new();
-    let path = format!(
-        "/deviceManagement/managedDevices?$select={DEVICE_SELECT}&$top={MANAGED_DEVICE_LIST_PAGE_SIZE}"
-    );
-    let mut devices = client
-        .fetch_all_pages::<ManagedDeviceSummary>(
-            access_token,
-            &path,
-            "beta",
-            MANAGED_DEVICE_LIST_MAX + 1,
-        )
-        .await?;
+    let path = |size: u32| format!("/deviceManagement/managedDevices?$select={DEVICE_SELECT}&$top={size}");
+    let limit = MANAGED_DEVICE_LIST_MAX + 1;
+    let mut devices = match client
+        .fetch_all_pages::<ManagedDeviceSummary>(access_token, &path(MANAGED_DEVICE_LIST_PAGE_SIZE), "beta", limit)
+        .await
+    {
+        // A tenant that rejects the larger page can still use the previous page size.
+        Err(error) if error.status() == Some(400) => {
+            client.fetch_all_pages(access_token, &path(100), "beta", limit).await?
+        }
+        result => result?,
+    };
 
     devices.retain(|device| !device.id.is_empty());
     for device in &mut devices {
@@ -35,11 +36,7 @@ pub async fn fetch_managed_device_list(
         devices.truncate(MANAGED_DEVICE_LIST_MAX);
     }
 
-    devices.sort_by(|a, b| {
-        a.device_name
-            .to_lowercase()
-            .cmp(&b.device_name.to_lowercase())
-    });
+    devices.sort_by_cached_key(|device| device.device_name.to_lowercase());
 
     Ok(ManagedDeviceList {
         devices,

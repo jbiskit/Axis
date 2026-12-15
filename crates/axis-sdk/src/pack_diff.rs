@@ -1,5 +1,6 @@
 //! Diff two Axis tenant pack roots (snapshot folders or a live export).
 
+use crate::pack_restore::{canonical_kind, identity_key, named_graph_export_kinds, script_identity, split_axis_pack_script, ScriptRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -110,8 +111,10 @@ pub fn diff_pack_roots(
     }
 
     let mut warnings = Vec::new();
-    let left = index_pack(left_root, &mut warnings)?;
-    let right = index_pack(right_root, &mut warnings)?;
+    let left = index_pack(left_root)?;
+    let right = index_pack(right_root)?;
+    let left_incomplete = incomplete_families(left_root, left_label, &mut warnings)?;
+    let right_incomplete = incomplete_families(right_root, right_label, &mut warnings)?;
 
     let mut keys = BTreeSet::new();
     keys.extend(left.keys().cloned());
@@ -123,8 +126,17 @@ pub fn diff_pack_roots(
     let mut changed = 0u32;
     let mut unchanged = 0u32;
 
+    let mut hidden = BTreeSet::new();
     for key in keys {
         match (left.get(&key), right.get(&key)) {
+            (None, Some(r)) if left_incomplete.contains("*") || left_incomplete.contains(canonical_kind(&r.kind)) => {
+                hidden.insert(r.kind.clone());
+                continue;
+            }
+            (Some(l), None) if right_incomplete.contains("*") || right_incomplete.contains(canonical_kind(&l.kind)) => {
+                hidden.insert(l.kind.clone());
+                continue;
+            }
             (None, Some(r)) => {
                 added += 1;
                 objects.push(PackObjectDiff {
@@ -198,6 +210,12 @@ pub fn diff_pack_roots(
         }
     }
 
+    if !hidden.is_empty() {
+        warnings.push(format!(
+            "One or both sides have incomplete inventory. Unconfirmed additions and removals are hidden for {}.",
+            hidden.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
     objects.sort_by(|a, b| {
         change_rank(a.change)
             .cmp(&change_rank(b.change))
@@ -227,27 +245,64 @@ fn change_rank(kind: PackDiffChangeKind) -> u8 {
     }
 }
 
+fn incomplete_families(
+    root: &Path,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeSet<String>, PackDiffError> {
+    let path = root.join("axis-pack.json");
+    if !path.is_file() { return Ok(BTreeSet::new()) }
+    let text = fs::read_to_string(path)?;
+    let manifest: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
+    let mut incomplete = BTreeSet::new();
+    if let Some(kinds) = manifest["incompleteKinds"].as_array() {
+        for kind in kinds {
+            let name = kind.as_str().filter(|name| !name.trim().is_empty()).ok_or_else(|| {
+                PackDiffError::Message(format!("Invalid inventory completeness data in {label}."))
+            })?;
+            incomplete.insert(canonical_kind(name).to_string());
+        }
+    } else if manifest["sourceLabel"] == "Axis tenant export" {
+        incomplete.insert("*".into());
+        warnings.push(format!("{label}: older export. Missing objects cannot be verified."));
+    }
+    for key in ["warnings", "skipped"] {
+        if let Some(rows) = manifest[key].as_array() {
+            warnings.extend(rows.iter().filter_map(Value::as_str).map(|row| format!("{label}: {row}")));
+        }
+    }
+    Ok(incomplete)
+}
+
 fn index_pack(
     root: &Path,
-    warnings: &mut Vec<String>,
 ) -> Result<BTreeMap<String, IndexedArtifact>, PackDiffError> {
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<String, IndexedArtifact> = BTreeMap::new();
     let mut files = Vec::new();
     collect_files(root, root, &mut files)?;
+    files.sort();
     for path in files {
         match index_file(root, &path) {
             Ok(Some(artifact)) => {
-                if out.contains_key(&artifact.key) {
-                    warnings.push(format!(
-                        "Duplicate identity {} (keeping first; also at {})",
-                        artifact.key, artifact.rel_path
-                    ));
-                    continue;
+                if let Some(first) = out.get_mut(&artifact.key) {
+                    if first.kind == "script:remediation" && artifact.kind == first.kind {
+                        if let (Some(pair), Some(part)) = (first.comparable.as_object_mut(), artifact.comparable.as_object()) {
+                            if part.keys().all(|role| !pair.contains_key(role)) {
+                                pair.extend(part.clone());
+                                first.fingerprint = fingerprint_value(&first.comparable);
+                                continue;
+                            }
+                        }
+                    }
+                    return Err(PackDiffError::Message(format!(
+                        "Duplicate identity {} in {} and {}. Resolve it before comparing.",
+                        artifact.key, first.rel_path, artifact.rel_path
+                    )));
                 }
                 out.insert(artifact.key.clone(), artifact);
             }
             Ok(None) => {}
-            Err(error) => warnings.push(format!("{}: {error}", rel_path(root, &path))),
+            Err(error) => return Err(PackDiffError::Message(format!("{}: {error}", rel_path(root, &path)))),
         }
     }
     Ok(out)
@@ -265,7 +320,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
             continue;
         }
         if path.is_dir() {
-            if name == "baselines" || name == "third-party" || name == ".git" {
+            if name == "baselines" || name == "kits" || name == "third-party" || name == ".git" {
                 continue;
             }
             collect_files(root, &path, out)?;
@@ -295,7 +350,7 @@ fn index_file(root: &Path, path: &Path) -> Result<Option<IndexedArtifact>, PackD
         .to_ascii_lowercase();
 
     if matches!(ext.as_str(), "ps1" | "sh") {
-        return index_script(root, path, &rel);
+        return index_script(path, &rel);
     }
     if ext != "json" {
         return Ok(None);
@@ -305,7 +360,7 @@ fn index_file(root: &Path, path: &Path) -> Result<Option<IndexedArtifact>, PackD
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
     let (kind, source_id, display_name, comparable) = extract_json_artifact(&value, &rel);
     let fingerprint = fingerprint_value(&comparable);
-    let key = identity_key(&kind, source_id.as_deref(), &display_name, &rel);
+    let key = identity_key(&kind, source_id.as_deref(), &display_name);
     Ok(Some(IndexedArtifact {
         key,
         kind,
@@ -318,44 +373,28 @@ fn index_file(root: &Path, path: &Path) -> Result<Option<IndexedArtifact>, PackD
 }
 
 fn index_script(
-    root: &Path,
     path: &Path,
     rel: &str,
 ) -> Result<Option<IndexedArtifact>, PackDiffError> {
-    let _ = root;
     let text = fs::read_to_string(path)?;
-    let (meta, body) = split_axis_pack_script(&text);
-    let kind = meta
-        .as_ref()
-        .and_then(|m| m.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or("script")
-        .to_string();
-    let source_id = meta
-        .as_ref()
-        .and_then(|m| m.get("sourceId"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let display_name = meta
-        .as_ref()
-        .and_then(|m| m.get("displayName"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            path.file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| rel.to_string())
-        });
+    let (meta, body) = split_axis_pack_script(&text).map_err(PackDiffError::Message)?;
+    let (kind, source_id, display_name, role) = script_identity(meta.as_ref(), path, rel);
 
     let mut comparable = meta.clone().unwrap_or_else(|| Value::Object(Default::default()));
     if let Some(obj) = comparable.as_object_mut() {
         obj.remove("exportedAt");
         obj.remove("schema");
+        obj.remove("completeCollections");
+        obj.remove("hasRemediation");
         obj.insert("body".into(), Value::String(normalize_script_body(body)));
     }
-    ignore_empty_assignments(&mut comparable);
+    if kind == "script:remediation" {
+        let role = if matches!(role, ScriptRole::Remediate) { "remediation" } else { "detection" };
+        comparable = serde_json::json!({ (role): comparable });
+    }
+    let key = identity_key(kind, source_id.as_deref(), &display_name);
+    let kind = kind.to_string();
     let fingerprint = fingerprint_value(&comparable);
-    let key = identity_key(&kind, source_id.as_deref(), &display_name, rel);
     Ok(Some(IndexedArtifact {
         key,
         kind,
@@ -367,27 +406,6 @@ fn index_script(
     }))
 }
 
-fn split_axis_pack_script(text: &str) -> (Option<Value>, &str) {
-    let trimmed = text.trim_start_matches('\u{FEFF}');
-    for line in trimmed.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        const PREFIX: &str = "# @axis-pack ";
-        if let Some(rest) = line.strip_prefix(PREFIX) {
-            let meta = serde_json::from_str(rest).ok();
-            let body = if let Some(pos) = trimmed.find('\n') {
-                &trimmed[pos + 1..]
-            } else {
-                ""
-            };
-            return (meta, body);
-        }
-        break;
-    }
-    (None, trimmed)
-}
 
 fn normalize_script_body(body: &str) -> String {
     body.replace("\r\n", "\n").trim().to_string()
@@ -398,16 +416,19 @@ fn extract_json_artifact(value: &Value, rel: &str) -> (String, Option<String>, S
     let kind = axis
         .and_then(|a| a.get("kind"))
         .and_then(Value::as_str)
+        .or_else(|| named_graph_export_kinds(value).map(|(kind, _)| kind))
         .or_else(|| infer_kind_from_path(rel))
         .unwrap_or("unknown")
         .to_string();
     let source_id = axis
         .and_then(|a| a.get("sourceId"))
         .and_then(Value::as_str)
+        .or_else(|| if axis.is_none() { value.get("id").and_then(Value::as_str) } else { None })
         .map(str::to_string);
     let display_name = value
         .get("name")
         .and_then(Value::as_str)
+        .or_else(|| value.get("displayName").and_then(Value::as_str))
         .or_else(|| value.pointer("/object/displayName").and_then(Value::as_str))
         .or_else(|| value.pointer("/object/name").and_then(Value::as_str))
         .or_else(|| value.pointer("/object/Name").and_then(Value::as_str))
@@ -419,9 +440,22 @@ fn extract_json_artifact(value: &Value, rel: &str) -> (String, Option<String>, S
                 .unwrap_or_else(|| rel.to_string())
         });
 
+    let display_name = if (kind.starts_with("mdo:") || kind.starts_with("purview:")) && value["object"].is_object() {
+        crate::exchange_write::pack_name(&kind, &value["object"])
+    } else {
+        display_name
+    };
     let mut comparable = value.clone();
+    if kind == "windowsUpdate:rings" {
+        if axis.is_some() {
+            if let Some(object) = comparable.get_mut("object") {
+                crate::pack_restore::remove_ring_actions(object);
+            }
+        } else {
+            crate::pack_restore::remove_ring_actions(&mut comparable);
+        }
+    }
     strip_volatile(&mut comparable);
-    ignore_empty_assignments(&mut comparable);
     (kind, source_id, display_name, comparable)
 }
 
@@ -430,9 +464,9 @@ fn infer_kind_from_path(rel: &str) -> Option<&'static str> {
     if lower.contains("/policies/") {
         Some("catalogPolicy")
     } else if lower.contains("/compliance/") {
-        Some("compliance")
+        Some("compliancePolicy")
     } else if lower.contains("/endpoint-security/") {
-        Some("endpointSecurity")
+        Some("endpointSecurityIntent")
     } else if lower.contains("/windows-update/") {
         Some("windowsUpdate")
     } else if lower.contains("/group-policy/") {
@@ -444,30 +478,7 @@ fn infer_kind_from_path(rel: &str) -> Option<&'static str> {
     }
 }
 
-fn identity_key(kind: &str, source_id: Option<&str>, display_name: &str, rel: &str) -> String {
-    if let Some(id) = source_id.map(str::trim).filter(|v| !v.is_empty()) {
-        return format!("{kind}::{id}");
-    }
-    let name = display_name.trim().to_ascii_lowercase();
-    if !name.is_empty() {
-        return format!("{kind}::name:{name}");
-    }
-    format!("{kind}::path:{rel}")
-}
 
-/// Older snapshots omit `assignments`. An empty list is the same fact (nothing assigned),
-/// so it should not mark the object as changed.
-fn ignore_empty_assignments(value: &mut Value) {
-    let Some(map) = value.as_object_mut() else {
-        return;
-    };
-    if map
-        .get("assignments")
-        .is_some_and(|rows| rows.as_array().is_some_and(|rows| rows.is_empty()))
-    {
-        map.remove("assignments");
-    }
-}
 
 fn strip_volatile(value: &mut Value) {
     match value {
@@ -475,6 +486,7 @@ fn strip_volatile(value: &mut Value) {
             map.remove("exportedAt");
             if let Some(axis) = map.get_mut("axisExport").and_then(Value::as_object_mut) {
                 axis.remove("exportedAt");
+                axis.remove("completeCollections");
             }
             // Walk children.
             let keys: Vec<String> = map.keys().cloned().collect();
@@ -520,11 +532,11 @@ fn diff_values(left: &Value, right: &Value, path: &str) -> Vec<PackFieldChange> 
                     let before = l
                         .get(&key)
                         .map(summarize_assignment_value)
-                        .unwrap_or_else(|| "Unassigned".into());
+                        .unwrap_or_else(|| "Not captured".into());
                     let after = r
                         .get(&key)
                         .map(summarize_assignment_value)
-                        .unwrap_or_else(|| "Unassigned".into());
+                        .unwrap_or_else(|| "Not captured".into());
                     if before != after {
                         out.push(PackFieldChange {
                             path: "Assignments".into(),
@@ -947,8 +959,7 @@ fn text_field(value: &Value, key: &str) -> Option<String> {
 fn summarize_assignment_value(value: &Value) -> String {
     match value {
         Value::Array(items) => summarize_assignment_list(items),
-        Value::Null => "Unassigned".into(),
-        other => summarize_assignment_list(std::slice::from_ref(other)),
+        _ => "Invalid or incomplete assignment record".into(),
     }
 }
 

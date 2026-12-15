@@ -59,7 +59,7 @@ function matches(needle: string, ...fields: Array<string | null | undefined>): b
   return fields.some((field) => field?.toLowerCase().includes(needle));
 }
 
-function tokenMatches(token: SearchToken, sourceTokens: string[]): boolean {
+export function tokenMatches(token: SearchToken, sourceTokens: string[]): boolean {
   return sourceTokens.some((candidate) => {
     const separator = candidate.indexOf(":");
     if (separator <= 0) return false;

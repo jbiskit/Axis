@@ -381,6 +381,19 @@ fn undo_plan(entry: &WriteLogEntry) -> Result<UndoPlan, String> {
     if !entry.state_tracked {
         return Err("Undo was turned off in Settings when this write was made, so its prior state was not kept.".into());
     }
+    if [entry.before.as_ref(), entry.after.as_ref()].into_iter().flatten().any(|state| {
+        state.get("@odata.nextLink").is_some()
+            || state.get("settings@odata.nextLink").is_some()
+            || state.get("@odata.count").is_some_and(|count| {
+                state["value"].as_array().is_none_or(|rows| count.as_u64() != Some(rows.len() as u64))
+            })
+            || state["settings"].as_array().is_some_and(|rows| {
+                [state.get("settingCount"), state.get("settings@odata.count")].into_iter().flatten()
+                    .any(|count| count.as_u64() != Some(rows.len() as u64))
+            })
+    }) {
+        return Err("This entry saved only part of a collection. Undo would discard the remaining rows.".into());
+    }
     let method = Method::from_bytes(entry.method.as_bytes()).map_err(|_| "Unknown method.".to_string())?;
     let bare = bare_path(&entry.path).to_string();
 
@@ -455,6 +468,10 @@ fn revert_object_body(method: &Method, sent: &Map<String, Value>, before: &Value
                 .get("settings")
                 .and_then(Value::as_array)
                 .ok_or("The saved prior state has no settings to put back.")?;
+            if settings.iter().any(|row| !row["settingInstance"].is_object()) {
+                return Err("The saved settings contain an incomplete row. Undo would lose settings.".into());
+            }
+            crate::settings_catalog::validate_setting_collection(settings).map_err(|error| error.to_string())?;
             Value::Array(
                 settings
                     .iter()
@@ -462,7 +479,7 @@ fn revert_object_body(method: &Method, sent: &Map<String, Value>, before: &Value
                         json!({
                             "@odata.type": setting.get("@odata.type").cloned()
                                 .unwrap_or(json!("#microsoft.graph.deviceManagementConfigurationSetting")),
-                            "settingInstance": setting.get("settingInstance").cloned().unwrap_or(Value::Null),
+                            "settingInstance": setting["settingInstance"],
                         })
                     })
                     .collect(),
@@ -485,6 +502,14 @@ fn revert_assign_body(sent: &Map<String, Value>, before: &Value) -> Result<Value
         .get("value")
         .and_then(Value::as_array)
         .ok_or("The saved prior assignments are missing.")?;
+    let kind = match key.as_str() {
+        "mobileAppAssignments" => "mobileApp",
+        "deviceHealthScriptAssignments" => "script:remediation",
+        "enrollmentConfigurationAssignments" => "enrollmentConfiguration",
+        _ => "configurationPolicy",
+    };
+    crate::assignments::checked_assignment_targets(kind, None, previous)
+        .map_err(|error| format!("Cannot restore the saved assignments. {error}"))?;
     // App assignments need their type; Graph does not always return it.
     let sent_type = sent_items
         .as_array()
@@ -495,6 +520,11 @@ fn revert_assign_body(sent: &Map<String, Value>, before: &Value) -> Result<Value
         .iter()
         .map(|item| {
             let mut item = strip_odata_meta(item);
+            if kind == "mobileApp" && item["intent"] == "available" {
+                if let Some(settings) = item.get_mut("settings") {
+                    crate::assignments::normalize_available_times(settings);
+                }
+            }
             if let Some(map) = item.as_object_mut() {
                 for key in ASSIGNMENT_READ_ONLY {
                     map.remove(*key);

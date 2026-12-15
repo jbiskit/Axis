@@ -6,7 +6,7 @@ import {
   toggleSelectionId,
 } from "../../lib/listSelection";
 import { READ_ONLY_WRITE_HINT, useReadOnly } from "../../lib/readOnly";
-import { fetchGraphObjectDetail } from "../../lib/tauri";
+import { readAssignmentsForEdit } from "../../lib/tauri";
 import type { CatalogPolicySummary } from "../../types/inventory";
 import { AssignmentsEditor } from "./AssignmentsEditor";
 import { CloseButton } from "../ui/CloseButton";
@@ -175,10 +175,11 @@ export function AssignmentsDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [seed, setSeed] = useState<Record<string, unknown>[] | null>(null);
+  const [seed, setSeed] = useState<Awaited<ReturnType<typeof readAssignmentsForEdit>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const targetKey = policies.map((policy) => policy.id).join("\0");
-  const odataType = policies[0]?.odataType ?? null;
+  const mixedApps = kind === "mobileApp" && policies.some((p) => p.odataType !== policies[0].odataType);
+  const odataType = mixedApps ? null : seed?.appType ?? policies[0]?.odataType ?? null;
 
   useEffect(() => {
     if (!open) return;
@@ -198,22 +199,19 @@ export function AssignmentsDialog({
     let cancelled = false;
     setLoadError(null);
     if (policies.length !== 1) {
-      setSeed([]);
+      setSeed({ assignments: [], appType: undefined });
       return () => {
         cancelled = true;
       };
     }
     setSeed(null);
     const policy = policies[0];
-    void fetchGraphObjectDetail(kind, policy.id)
-      .then((response) => {
-        if (cancelled) return;
-        setSeed(response.detail?.assignments ?? []);
-        setLoadError(response.error);
+    void readAssignmentsForEdit(kind, policy.id)
+      .then((rows) => {
+        if (!cancelled) setSeed(rows);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        setSeed([]);
         setLoadError(error instanceof Error ? error.message : "Failed to load assignments.");
       });
     return () => {
@@ -251,7 +249,7 @@ export function AssignmentsDialog({
             </h2>
             <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.75rem" }}>
               {policies.length > 1
-                ? `Draft starts empty. Save replaces assignments on every selected ${bulkNoun(kind, 2)} with the same list (not a union of existing targets).`
+                ? "Review changes for each selection before saving."
                 : "Save writes this assignment list to Graph."}
             </p>
             <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.75rem" }} title={names}>
@@ -265,15 +263,16 @@ export function AssignmentsDialog({
           </div>
           <CloseButton onClick={onClose} />
         </div>
-        {loadError ? <div className="axis-alert axis-alert-warning">{loadError}</div> : null}
-        {seed == null ? (
+        {loadError ? (
+          <div className="axis-alert axis-alert-danger">{loadError} Close and retry before editing.</div>
+        ) : seed == null ? (
           <p className="muted">Loading current assignments…</p>
         ) : (
           <AssignmentsEditor
             kind={kind}
-            targets={policies.map((policy) => ({ id: policy.id, title: policy.name }))}
+            targets={policies.map((policy) => ({ id: policy.id, title: policy.name, odataType: seed.appType ?? policy.odataType }))}
             title={policies.length === 1 ? policies[0].name : `${policies.length} ${bulkNoun(kind, policies.length)}`}
-            assignments={seed}
+            assignments={seed.assignments}
             objectOdataType={odataType}
             onSaved={onSaved}
           />

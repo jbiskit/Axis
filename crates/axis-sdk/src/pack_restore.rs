@@ -12,10 +12,7 @@
 //! (or enrolment Graph payload) so the plan can show **Identical** vs **Settings differ**.
 //! Update is not delete+create — it patches the existing Graph object.
 
-use crate::inventory::{
-    fetch_autopilot_profiles, fetch_configuration_policies, fetch_enrollment_configurations,
-    fetch_tenant_scripts, AutopilotProfile, CatalogPolicySummary, TenantScriptSummary,
-};
+use crate::inventory::{as_policy, pack_rows, CatalogPolicySummary};
 use crate::graph::GraphClient;
 use crate::object_detail::{
     create_tenant_script, fetch_graph_object_detail, update_script_content, CreateTenantScriptInput,
@@ -47,6 +44,8 @@ pub enum PackRestoreError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Graph(#[from] GraphError),
+    #[error("{source}")]
+    Definitions { live_id: String, source: GraphError },
     #[error("{0}")]
     Message(String),
 }
@@ -101,6 +100,20 @@ pub struct RestoreCandidate {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RestoreStep {
+    Definitions,
+    Assignments,
+}
+
+#[derive(Default)]
+pub struct RestoreOptions {
+    pub restore_assignments: bool,
+    pub expected_live_ids: HashMap<String, String>,
+    pub retry_step: Option<RestoreStep>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePlanItem {
@@ -112,6 +125,8 @@ pub struct RestorePlanItem {
     pub live_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_step: Option<RestoreStep>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,7 +174,7 @@ enum RestorePayload {
         rel_paths: Vec<String>,
         /// `None` when the snapshot predates assignment capture or the collection
         /// could not be read. `Some([])` means the object had no assignments.
-        assignments: Option<Vec<Value>>,
+        assignments: Option<Value>,
     },
     Script {
         kind: String,
@@ -174,7 +189,7 @@ enum RestorePayload {
         remediation_script_text: Option<String>,
         source_id: Option<String>,
         rel_paths: Vec<String>,
-        assignments: Option<Vec<Value>>,
+        assignments: Option<Value>,
     },
     /// Pack JSON with `axisExport` + `object` (compliance, GPO, WU, Autopilot, enrolment).
     Named {
@@ -187,7 +202,7 @@ enum RestorePayload {
         /// GPO definition values (and similar) exported at the document root.
         settings: Vec<Value>,
         rel_paths: Vec<String>,
-        assignments: Option<Vec<Value>>,
+        assignments: Option<Value>,
     },
     /// Endpoint security intent export (`displayName` / `templateId` / `settings` / `intent`).
     EndpointSecurity {
@@ -197,7 +212,7 @@ enum RestorePayload {
         settings: Vec<Value>,
         source_id: Option<String>,
         rel_paths: Vec<String>,
-        assignments: Option<Vec<Value>>,
+        assignments: Option<Value>,
     },
     /// Defender for Office or Purview pack JSON (`axisExport` kind `mdo:*` or `purview:*` + `object`),
     /// written through Exchange Online or Security & Compliance PowerShell.
@@ -273,14 +288,18 @@ impl RestorePayload {
         }
     }
 
-    fn captured_assignments(&self) -> Option<&[Value]> {
+    fn assignment_record(&self) -> Option<&Value> {
         match self {
             Self::Catalog { assignments, .. }
             | Self::Script { assignments, .. }
             | Self::Named { assignments, .. }
-            | Self::EndpointSecurity { assignments, .. } => assignments.as_deref(),
+            | Self::EndpointSecurity { assignments, .. } => assignments.as_ref(),
             Self::Defender { .. } => None,
         }
+    }
+
+    fn captured_assignments(&self) -> Option<&[Value]> {
+        self.assignment_record()?.as_array().map(Vec::as_slice)
     }
 
     fn assignment_graph_kind(&self) -> &str {
@@ -371,11 +390,56 @@ impl RestorePayload {
     }
 }
 
-fn identity_key(kind: &str, source_id: Option<&str>, name: &str) -> String {
+pub(crate) fn canonical_kind(kind: &str) -> &str {
+    match kind {
+        "configurationPolicy" => "catalogPolicy",
+        "enrollment-autopilot" => "autopilotProfile",
+        "group-policy" => "groupPolicyConfiguration",
+        "script:remediation-detect" | "script:remediation-remediate" | "remediation" => "script:remediation",
+        "platform-shell" => "script:platform-shell",
+        "platform-powershell" => "script:platform-powershell",
+        "compliance" => "script:compliance",
+        _ => kind,
+    }
+}
+
+pub(crate) fn identity_key(kind: &str, source_id: Option<&str>, name: &str) -> String {
+    let kind = canonical_kind(kind);
     if let Some(id) = source_id.map(str::trim).filter(|v| !v.is_empty()) {
         return format!("{kind}::{id}");
     }
     format!("{kind}::name:{}", name.trim().to_ascii_lowercase())
+}
+
+fn select_payloads(
+    payloads: Vec<RestorePayload>,
+    keys: &[String],
+) -> Result<Vec<RestorePayload>, PackRestoreError> {
+    let mut remaining: BTreeSet<String> = keys.iter().map(|key| {
+        match key.split_once("::") {
+            Some((kind, id)) => format!("{}::{id}", canonical_kind(kind)),
+            None => key.clone(),
+        }
+    }).collect();
+    let mut selected = Vec::new();
+    let mut seen = BTreeSet::new();
+    for payload in payloads {
+        let key = payload.key();
+        if keys.is_empty() || remaining.contains(&key) || seen.contains(&key) {
+            if !seen.insert(key.clone()) {
+                return Err(PackRestoreError::Message(format!("Multiple pack objects have the same identity {key}. Resolve the duplicate before applying.")));
+            }
+            remaining.remove(&key);
+            selected.push(payload);
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(PackRestoreError::Message(format!(
+            "These selections no longer resolve in the pack: {}. Refresh the comparison before applying.",
+            remaining.into_iter().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(selected)
 }
 
 fn is_restorable_kind(kind: &str) -> bool {
@@ -441,14 +505,8 @@ pub async fn plan_restore(
     mode: RestoreMode,
     selected_keys: &[String],
 ) -> Result<RestorePlan, PackRestoreError> {
-    let payloads = load_restore_payloads(pack_root)?;
-    let selected: std::collections::HashSet<&str> =
-        selected_keys.iter().map(String::as_str).collect();
+    let targets = select_payloads(load_restore_payloads(pack_root)?, selected_keys)?;
     let mut warnings = Vec::new();
-    let targets: Vec<_> = payloads
-        .into_iter()
-        .filter(|payload| selected.is_empty() || selected.contains(payload.key().as_str()))
-        .collect();
     let live = load_live_index(access_token, admin, &targets).await?;
     let items = plan_items(access_token, &targets, mode, &live, &mut warnings).await;
 
@@ -467,12 +525,33 @@ pub async fn apply_restore(
     snapshot_id: &str,
     mode: RestoreMode,
     selected_keys: &[String],
-    restore_assignments: bool,
-    mut on_progress: impl FnMut(String),
+    options: RestoreOptions,
+    on_progress: impl FnMut(String),
 ) -> Result<RestoreApplyResult, PackRestoreError> {
     let payloads = load_restore_payloads(pack_root)?;
-    let selected: std::collections::HashSet<&str> =
-        selected_keys.iter().map(String::as_str).collect();
+    let filters = if options.restore_assignments {
+        payloads.iter().filter(|payload| is_filter(payload)).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let targets = select_payloads(payloads, selected_keys)?;
+    apply_targets(access_token, admin, targets, &filters, snapshot_id, mode, options, on_progress).await
+}
+
+async fn apply_targets(
+    access_token: &str,
+    admin: &AdminTokens,
+    mut targets: Vec<RestorePayload>,
+    filter_sources: &[RestorePayload],
+    snapshot_id: &str,
+    mode: RestoreMode,
+    options: RestoreOptions,
+    mut on_progress: impl FnMut(String),
+) -> Result<RestoreApplyResult, PackRestoreError> {
+    let RestoreOptions { restore_assignments, expected_live_ids, retry_step } = options;
+    if retry_step.is_some() && targets.len() != 1 {
+        return Err(PackRestoreError::Message("Retry one failed step at a time.".into()));
+    }
     let mut warnings = Vec::new();
     let mut items = Vec::new();
     let mut added = 0u32;
@@ -480,26 +559,88 @@ pub async fn apply_restore(
     let mut skipped = 0u32;
     let mut failed = 0u32;
     let mut missing_assignment_records = 0u32;
-
-    let mut targets: Vec<_> = payloads
-        .into_iter()
-        .filter(|payload| selected.is_empty() || selected.contains(payload.key().as_str()))
-        .collect();
     dependency_order(&mut targets);
     let live = load_live_index(access_token, admin, &targets).await?;
     let total = targets.len();
-    let mut filter_ids = HashMap::new();
+    let mut filter_ids = if restore_assignments {
+        resolve_assignment_filters(access_token, &targets, filter_sources, &mut warnings).await
+    } else {
+        HashMap::new()
+    };
 
     for (index, payload) in targets.into_iter().enumerate() {
-        let planned = plan_item(access_token, &payload, mode, &live, &mut warnings).await;
-        record_filter(&mut filter_ids, &payload, planned.live_id.as_deref());
+        let mut planned = plan_item(access_token, &payload, mode, &live, &mut warnings).await;
+        let expected = expected_live_ids.get(&planned.key);
+        let needs_id = retry_step.is_some() || planned.status == RestoreItemStatus::WillUpdate
+            || (expected.is_some() && planned.status == RestoreItemStatus::WillAdd)
+            || (restore_assignments && mode == RestoreMode::Update
+                && planned.status == RestoreItemStatus::Identical && payload.assignment_record().is_some());
+        if needs_id && (expected.is_none() || expected != planned.live_id.as_ref()) {
+            failed += 1;
+            items.push(RestorePlanItem {
+                status: RestoreItemStatus::Failed,
+                message: Some("The live target no longer matches the reviewed ID. Compare again before applying.".into()),
+                ..planned
+            });
+            continue;
+        }
+        if let Some(step) = retry_step {
+            // A retry can only touch the previously created/updated object, never create a second one.
+            let allowed = match step {
+                RestoreStep::Assignments => restore_assignments && payload.assignment_record().is_some()
+                    && matches!(planned.status, RestoreItemStatus::Identical | RestoreItemStatus::WillUpdate
+                        | RestoreItemStatus::SkipExists | RestoreItemStatus::SettingsDiffer),
+                RestoreStep::Definitions => payload.assignment_graph_kind() == "groupPolicyConfiguration"
+                    && planned.status == RestoreItemStatus::SkipExists,
+            };
+            if !allowed {
+                failed += 1;
+                items.push(RestorePlanItem {
+                    status: RestoreItemStatus::Failed,
+                    message: Some("Cannot verify the previous restore step. Compare again before retrying.".into()),
+                    ..planned
+                });
+                continue;
+            }
+            planned.status = match step {
+                RestoreStep::Assignments => RestoreItemStatus::Identical,
+                RestoreStep::Definitions => RestoreItemStatus::WillUpdate,
+            };
+        }
+        let write_assignments = restore_assignments && !is_filter(&payload)
+            && !matches!(payload, RestorePayload::Defender { .. })
+            && (mode == RestoreMode::Update || retry_step.is_some() || planned.status == RestoreItemStatus::WillAdd)
+            && matches!(planned.status, RestoreItemStatus::WillAdd | RestoreItemStatus::WillUpdate | RestoreItemStatus::Identical);
+        if write_assignments && payload.assignment_record().is_some() {
+            let check = payload.captured_assignments()
+                .ok_or_else(|| "assignment data is malformed or incomplete".to_string())
+                .and_then(|rows| crate::assignments::checked_assignment_drafts(
+                    payload.assignment_graph_kind(), payload.assignment_odata_type(), rows,
+                ).map_err(|error| error.to_string()))
+                .and_then(|drafts| {
+                    if drafts.iter().filter_map(|draft| draft.filter_id.as_ref()).any(|id| !filter_ids.contains_key(id)) {
+                        return Err("An assignment filter is missing, ambiguous or different. Restore the filter first".into());
+                    }
+                    Ok(())
+                });
+            if let Err(error) = check {
+                failed += 1;
+                let message = format!("{}: {error}. No changes were made to this object.", payload.display_name());
+                warnings.push(message.clone());
+                items.push(RestorePlanItem { status: RestoreItemStatus::Failed, message: Some(message), ..planned });
+                continue;
+            }
+        }
+        if planned.status == RestoreItemStatus::Identical {
+            record_filter(&mut filter_ids, &payload, planned.live_id.as_deref());
+        }
         on_progress(format!(
             "{} {} ({}/{})…",
             match planned.status {
                 RestoreItemStatus::WillAdd => "Adding",
                 RestoreItemStatus::WillUpdate => "Updating",
                 status
-                    if restore_assignments
+                    if write_assignments
                         && assignments_apply_without_content_change(status)
                         && planned.live_id.is_some()
                         && payload.captured_assignments().is_some() =>
@@ -514,82 +655,68 @@ pub async fn apply_restore(
         ));
 
         match planned.status {
-            RestoreItemStatus::WillAdd => match apply_add(access_token, &payload, live.exchange.as_deref()).await {
-                Ok(live_id) => {
-                    added += 1;
-                    record_filter(&mut filter_ids, &payload, Some(&live_id));
-                        let note = assignment_restore_suffix(
-                            restore_captured_assignments(
-                                access_token,
-                                &payload,
-                                &live_id,
-                                restore_assignments,
-                                &mut missing_assignment_records,
-                                &mut warnings, &filter_ids,
-                            )
-                            .await,
-                        );
-                    items.push(RestorePlanItem {
-                        status: RestoreItemStatus::Applied,
-                        live_id: Some(live_id),
-                        message: Some(format!("Created{note}")),
-                        ..planned
-                    });
-                }
-                Err(error) => {
-                    failed += 1;
-                    items.push(RestorePlanItem {
-                        status: RestoreItemStatus::Failed,
-                        message: Some(error.to_string()),
-                        ..planned
-                    });
-                }
-            },
-            RestoreItemStatus::WillUpdate => {
-                let Some(live_id) = planned.live_id.clone() else {
-                    failed += 1;
-                    items.push(RestorePlanItem {
-                        status: RestoreItemStatus::Failed,
-                        message: Some("Missing live id for update.".into()),
-                        ..planned
-                    });
-                    continue;
-                };
-                match apply_update(access_token, &payload, &live_id, live.exchange.as_deref()).await {
-                    Ok(()) => {
-                        updated += 1;
-                        let note = assignment_restore_suffix(
-                            restore_captured_assignments(
-                                access_token,
-                                &payload,
-                                &live_id,
-                                restore_assignments,
-                                &mut missing_assignment_records,
-                                &mut warnings, &filter_ids,
-                            )
-                            .await,
-                        );
-                        items.push(RestorePlanItem {
-                            status: RestoreItemStatus::Applied,
-                            message: Some(format!("Updated{note}")),
-                            ..planned
-                        });
+            RestoreItemStatus::WillAdd | RestoreItemStatus::WillUpdate => {
+                let creating = planned.status == RestoreItemStatus::WillAdd;
+                let result = if creating {
+                    apply_add(access_token, &payload, live.exchange.as_deref()).await
+                } else if retry_step == Some(RestoreStep::Definitions) {
+                    let id = planned.live_id.clone().expect("verified retry target");
+                    if let RestorePayload::Named { settings, .. } = &payload {
+                        crate::object_duplicate::resume_gpo_definition_values(access_token, &id, settings, payload.display_name())
+                            .await.map_err(|source| PackRestoreError::Definitions { live_id: id.clone(), source })
+                            .map(|()| id)
+                    } else {
+                        Err(PackRestoreError::Message("Missing Group Policy definitions.".into()))
                     }
+                } else if let Some(id) = planned.live_id.clone() {
+                    apply_update(access_token, &payload, &id, live.exchange.as_deref()).await.map(|()| id)
+                } else {
+                    Err(PackRestoreError::Message("Missing live id for update.".into()))
+                };
+                let live_id = match result {
+                    Ok(id) => id,
                     Err(error) => {
                         failed += 1;
+                        if let PackRestoreError::Definitions { live_id, .. } = &error {
+                            planned.live_id = Some(live_id.clone());
+                            planned.retry_step = Some(RestoreStep::Definitions);
+                        }
                         items.push(RestorePlanItem {
                             status: RestoreItemStatus::Failed,
                             message: Some(error.to_string()),
                             ..planned
                         });
+                        continue;
                     }
-                }
+                };
+                record_filter(&mut filter_ids, &payload, Some(&live_id));
+                let action = if creating { "Created" } else { "Updated" };
+                let outcome = restore_captured_assignments(
+                    access_token, &payload, &live_id, write_assignments,
+                    &mut missing_assignment_records, &filter_ids,
+                ).await;
+                let (status, message) = match outcome {
+                    AssignmentRestore::Failed(reason) => {
+                        failed += 1;
+                        planned.retry_step = Some(RestoreStep::Assignments);
+                        (RestoreItemStatus::Failed, format!("{action} {live_id}, but assignment restore failed. {reason}"))
+                    }
+                    other => {
+                        if creating { added += 1; } else { updated += 1; }
+                        let note = match other {
+                            AssignmentRestore::Restored(note) => note,
+                            AssignmentRestore::MissingRecord => " No assignment record. Assignments unchanged.".into(),
+                            _ => String::new(),
+                        };
+                        (RestoreItemStatus::Applied, format!("{action}{note}"))
+                    }
+                };
+                items.push(RestorePlanItem { status, live_id: Some(live_id), message: Some(message), ..planned });
             }
             status
-                if restore_assignments
+                if write_assignments
                     && assignments_apply_without_content_change(status)
-                    && planned.live_id.is_some()
-                    && payload.captured_assignments().is_some() =>
+                    && planned.live_id.is_some() =>
             {
                 let live_id = planned.live_id.clone().expect("live id");
                 match restore_captured_assignments(
@@ -598,7 +725,7 @@ pub async fn apply_restore(
                     &live_id,
                     true,
                     &mut missing_assignment_records,
-                    &mut warnings, &filter_ids,
+                    &filter_ids,
                 )
                 .await
                 {
@@ -614,6 +741,7 @@ pub async fn apply_restore(
                         failed += 1;
                         items.push(RestorePlanItem {
                             status: RestoreItemStatus::Failed,
+                            retry_step: Some(RestoreStep::Assignments),
                             message: Some(message),
                             ..planned
                         });
@@ -622,6 +750,7 @@ pub async fn apply_restore(
                         skipped += 1;
                         items.push(RestorePlanItem {
                             status: RestoreItemStatus::Skipped,
+                            message: Some("Settings unchanged. No assignment record was available.".into()),
                             ..planned
                         });
                     }
@@ -668,13 +797,6 @@ enum AssignmentRestore {
     Failed(String),
 }
 
-fn assignment_restore_suffix(outcome: AssignmentRestore) -> String {
-    match outcome {
-        AssignmentRestore::Restored(note) => note,
-        AssignmentRestore::Failed(message) => format!(" {message}"),
-        AssignmentRestore::NotRequested | AssignmentRestore::MissingRecord => String::new(),
-    }
-}
 
 /// Settings-only compare treats an assignment-only difference as identical and
 /// would otherwise skip the object. Those statuses can still write assignments.
@@ -693,7 +815,6 @@ async fn restore_captured_assignments(
     live_id: &str,
     restore_assignments: bool,
     missing_records: &mut u32,
-    warnings: &mut Vec<String>,
     filter_ids: &HashMap<String, String>,
 ) -> AssignmentRestore {
     // Who a Defender for Office policy applies to lives on its rule, which travels in the object.
@@ -706,22 +827,15 @@ async fn restore_captured_assignments(
     };
     let rows: Vec<Value> = rows.iter().map(|row| remap_filter(row, filter_ids)).collect();
     let rows = rows.as_slice();
-    let drafts = crate::assignments::drafts_from_graph_assignments(rows, false);
-    if !rows.is_empty() && drafts.is_empty() {
-        let message = format!(
-            "{}: assignments were stored but could not be read, so live assignments were left unchanged.",
-            payload.display_name()
-        );
-        warnings.push(message.clone());
-        return AssignmentRestore::Failed(message);
-    }
-    if drafts.len() != rows.len() {
-        warnings.push(format!(
-            "{}: {} assignment row(s) could not be read and were skipped.",
-            payload.display_name(),
-            rows.len() - drafts.len()
-        ));
-    }
+    let drafts = match crate::assignments::checked_assignment_drafts(
+        payload.assignment_graph_kind(), payload.assignment_odata_type(), rows,
+    ) {
+        Ok(drafts) => drafts,
+        Err(error) => {
+            let message = format!("{}: {error}. Assignments unchanged.", payload.display_name());
+            return AssignmentRestore::Failed(message);
+        }
+    };
     match crate::assignments::assign_object_assignments(
         access_token,
         payload.assignment_graph_kind(),
@@ -743,18 +857,25 @@ async fn restore_captured_assignments(
                 "{}: assignments were not restored ({error}).",
                 payload.display_name()
             );
-            warnings.push(message.clone());
             AssignmentRestore::Failed(message)
         }
     }
 }
 
-fn captured_assignments(value: &Value) -> Option<Vec<Value>> {
-    match value.get("assignments") {
-        Some(Value::Array(rows)) => Some(rows.clone()),
-        Some(_) => Some(Vec::new()),
-        None => None,
+fn captured_assignments(value: &Value) -> Option<Value> {
+    let rows = value.get("assignments")?;
+    let metadata = value.get("axisExport").unwrap_or(value);
+    // Legacy snapshots capped ordinary assignments at 200 and intent assignments at 1,000.
+    let limit = if metadata["kind"] == "endpointSecurityIntent" { 1000 } else { 200 };
+    if value.get("assignments@odata.nextLink").is_some()
+        || value.get("assignments@odata.count").is_some_and(|count| {
+            count.as_u64() != rows.as_array().map(|rows| rows.len() as u64)
+        })
+        || (metadata["completeCollections"] != true && rows.as_array().is_some_and(|rows| rows.len() == limit))
+    {
+        return Some(Value::Null);
     }
+    Some(rows.clone())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -932,6 +1053,7 @@ fn select_kit_apply_targets(
             kind: "unsupported".into(),
             display_name: rel.clone(),
             status: RestoreItemStatus::Unsupported,
+            retry_step: None,
             live_id: None,
             message: Some(reason),
         });
@@ -979,125 +1101,32 @@ pub async fn apply_kit_apply(
     kit_rel_path: &str,
     mode: RestoreMode,
     selected_keys: &[String],
-    mut on_progress: impl FnMut(String),
+    options: RestoreOptions,
+    on_progress: impl FnMut(String),
 ) -> Result<KitApplyResult, PackRestoreError> {
     let selection = select_kit_apply_targets(pack_root, kit_rel_path)?;
-    let selected: std::collections::HashSet<&str> =
-        selected_keys.iter().map(String::as_str).collect();
-    let mut warnings = selection.warnings;
-    let mut items = Vec::new();
-    let mut added = 0u32;
-    let mut updated = 0u32;
-    let mut skipped = 0u32;
-    let mut failed = 0u32;
-
-    let mut targets: Vec<_> = selection
-        .payloads
-        .into_iter()
-        .filter(|payload| selected.is_empty() || selected.contains(payload.key().as_str()))
-        .collect();
-    dependency_order(&mut targets);
-    let live = load_live_index(access_token, admin, &targets).await?;
-    let total = targets.len();
-
-    for (index, payload) in targets.into_iter().enumerate() {
-        let planned = plan_item(access_token, &payload, mode, &live, &mut warnings).await;
-        on_progress(format!(
-            "{} {} ({}/{})…",
-            match planned.status {
-                RestoreItemStatus::WillAdd => "Adding",
-                RestoreItemStatus::WillUpdate => "Updating",
-                _ => "Skipping",
-            },
-            payload.display_name(),
-            index + 1,
-            total
-        ));
-
-        match planned.status {
-            RestoreItemStatus::WillAdd => match apply_add(access_token, &payload, live.exchange.as_deref()).await {
-                Ok(live_id) => {
-                    added += 1;
-                    items.push(RestorePlanItem {
-                        status: RestoreItemStatus::Applied,
-                        live_id: Some(live_id),
-                        message: Some("Created".into()),
-                        ..planned
-                    });
-                }
-                Err(error) => {
-                    failed += 1;
-                    items.push(RestorePlanItem {
-                        status: RestoreItemStatus::Failed,
-                        message: Some(error.to_string()),
-                        ..planned
-                    });
-                }
-            },
-            RestoreItemStatus::WillUpdate => {
-                let Some(live_id) = planned.live_id.clone() else {
-                    failed += 1;
-                    items.push(RestorePlanItem {
-                        status: RestoreItemStatus::Failed,
-                        message: Some("Missing live id for update.".into()),
-                        ..planned
-                    });
-                    continue;
-                };
-                match apply_update(access_token, &payload, &live_id, live.exchange.as_deref()).await {
-                    Ok(()) => {
-                        updated += 1;
-                        items.push(RestorePlanItem {
-                            status: RestoreItemStatus::Applied,
-                            message: Some("Updated".into()),
-                            ..planned
-                        });
-                    }
-                    Err(error) => {
-                        failed += 1;
-                        items.push(RestorePlanItem {
-                            status: RestoreItemStatus::Failed,
-                            message: Some(error.to_string()),
-                            ..planned
-                        });
-                    }
-                }
-            }
-            RestoreItemStatus::SkipExists
-            | RestoreItemStatus::SkipMissing
-            | RestoreItemStatus::Identical
-            | RestoreItemStatus::SettingsDiffer
-            | RestoreItemStatus::Unsupported
-            | RestoreItemStatus::Skipped => {
-                skipped += 1;
-                items.push(RestorePlanItem {
-                    status: RestoreItemStatus::Skipped,
-                    ..planned
-                });
-            }
-            RestoreItemStatus::Applied | RestoreItemStatus::Failed => items.push(planned),
+    let targets = select_payloads(selection.payloads, selected_keys)?;
+    let mut result = apply_targets(
+        access_token, admin, targets, &[], &selection.kit_id, mode, options, on_progress,
+    ).await?;
+    result.warnings.extend(selection.warnings);
+    if selected_keys.is_empty() {
+        for row in selection.unsupported {
+            result.skipped += 1;
+            result.items.push(RestorePlanItem { status: RestoreItemStatus::Skipped, ..row });
         }
     }
-
-    for row in selection.unsupported {
-        skipped += 1;
-        items.push(RestorePlanItem {
-            status: RestoreItemStatus::Skipped,
-            ..row
-        });
-    }
-
     Ok(KitApplyResult {
         mode,
         kit_id: selection.kit_id,
         kit_name: selection.kit_name,
         kit_rel_path: selection.kit_rel_path,
-        items,
-        added,
-        updated,
-        skipped,
-        failed,
-        warnings,
+        items: result.items,
+        added: result.added,
+        updated: result.updated,
+        skipped: result.skipped,
+        failed: result.failed,
+        warnings: result.warnings,
     })
 }
 
@@ -1117,20 +1146,69 @@ pub fn kit_apply_selection_preview(
 
 #[derive(Clone)]
 struct LiveIndex {
-    catalog_by_id: HashMap<String, CatalogPolicySummary>,
-    catalog_by_name: HashMap<String, CatalogPolicySummary>,
-    scripts_by_id: HashMap<String, TenantScriptSummary>,
-    scripts_by_name: HashMap<String, Vec<TenantScriptSummary>>,
-    autopilot_by_id: HashMap<String, AutopilotProfile>,
-    autopilot_by_name: HashMap<String, AutopilotProfile>,
-    enrollment_by_id: HashMap<String, CatalogPolicySummary>,
-    enrollment_by_name: HashMap<String, CatalogPolicySummary>,
-    /// `None` when this sign-in has neither an Exchange Online nor a Security & Compliance token.
+    families: Arc<HashMap<String, Result<LiveFamily, String>>>,
     exchange: Option<Arc<ExchangeLive>>,
-    /// Live assignment filters, read only when the run has filters.
-    filters: Vec<Value>,
-    /// Live policy sets, read only when the run has policy sets.
-    policy_sets: Vec<Value>,
+}
+
+#[derive(Default)]
+struct LiveFamily {
+    by_id: HashMap<String, CatalogPolicySummary>,
+    by_name: HashMap<String, Vec<String>>,
+}
+
+impl LiveFamily {
+    fn insert(&mut self, row: CatalogPolicySummary) {
+        if !self.by_id.contains_key(&row.id) {
+            self.by_name.entry(row.name.trim().to_ascii_lowercase()).or_default().push(row.id.clone());
+        }
+        self.by_id.insert(row.id.clone(), row);
+    }
+
+    fn resolve(&self, payload: &RestorePayload) -> Result<Option<String>, String> {
+        let name = payload.display_name().trim();
+        let compatible = |row: &CatalogPolicySummary| {
+            let same = |left: &str, right: &str| left.trim().trim_start_matches('#')
+                .eq_ignore_ascii_case(right.trim().trim_start_matches('#'));
+            if let Some(expected) = payload.assignment_odata_type() {
+                match row.odata_type.as_deref() {
+                    Some(actual) if !same(expected, actual) => return false,
+                    None if matches!(payload.assignment_graph_kind(),
+                        "compliancePolicy" | "enrollmentConfiguration" | "autopilotProfile" | "deviceConfiguration"
+                    ) => return false,
+                    _ => {}
+                }
+            }
+            match payload {
+                RestorePayload::Catalog { platforms_raw, template_id, .. } => {
+                    platforms_raw.as_deref().filter(|value| !value.trim().is_empty())
+                        .is_none_or(|expected| row.platforms.as_deref().is_some_and(|actual| same(expected, actual)))
+                        && same(template_id.as_deref().unwrap_or(""), row.template_id.as_deref().unwrap_or(""))
+                }
+                RestorePayload::EndpointSecurity { template_id, .. } =>
+                    row.template_id.as_deref().is_some_and(|actual| same(template_id, actual)),
+                RestorePayload::Named { object, .. } => object["platformType"].as_str()
+                    .or_else(|| object["platform"].as_str())
+                    .is_none_or(|expected| row.platforms.as_deref().is_some_and(|actual| same(expected, actual))),
+                _ => true,
+            }
+        };
+        if let Some(row) = payload.source_id().and_then(|id| self.by_id.get(id.trim())) {
+            return if compatible(row) {
+                Ok(Some(row.id.clone()))
+            } else {
+                Err(format!("{name}: live object {} uses a different type, platform or template.", row.id))
+            };
+        }
+        let Some(ids) = self.by_name.get(&name.to_ascii_lowercase()) else { return Ok(None) };
+        let mut candidates = ids.iter().filter(|id| compatible(&self.by_id[*id]));
+        let Some(id) = candidates.next() else {
+            return Err(format!("{name}: matching names have incompatible types, platforms or templates."));
+        };
+        if candidates.next().is_some() {
+            return Err(format!("Multiple compatible live {} objects are named {name:?}. Resolve the duplicate names before restoring.", payload.kind_label()));
+        }
+        Ok(Some(id.clone()))
+    }
 }
 
 /// Exchange Online and Security & Compliance rows for the Defender for Office and Purview kinds a
@@ -1176,6 +1254,51 @@ fn is_filter(payload: &RestorePayload) -> bool {
     matches!(payload, RestorePayload::Named { graph_kind, .. } if graph_kind == "assignmentFilter")
 }
 
+/// A retry or a second batch may refer to a filter created by an earlier batch.
+/// Resolve just the referenced filters. Never bind a same-named but different rule.
+async fn resolve_assignment_filters(
+    access_token: &str,
+    targets: &[RestorePayload],
+    sources: &[RestorePayload],
+    warnings: &mut Vec<String>,
+) -> HashMap<String, String> {
+    let ids: BTreeSet<&str> = targets.iter().filter_map(RestorePayload::captured_assignments)
+        .flatten().filter_map(|row| row.pointer("/target/deviceAndAppManagementAssignmentFilterId")?.as_str())
+        .filter(|id| !id.trim().is_empty() && *id != "00000000-0000-0000-0000-000000000000")
+        .collect();
+    let mut mapped = HashMap::new();
+    if ids.is_empty() { return mapped; }
+    let live = match crate::assignment_filters::fetch_filters(access_token).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            warnings.push(format!("Could not verify assignment filters. {error}"));
+            return mapped;
+        }
+    };
+    for id in ids {
+        let mut originals = sources.iter().filter(|source| source.source_id() == Some(id));
+        let original = originals.next();
+        if originals.next().is_some() { continue; }
+        let same_id = live.iter().find(|row| row["id"].as_str() == Some(id));
+        let found = if let Some(RestorePayload::Named { object, .. }) = original {
+            if let Some(row) = same_id {
+                crate::assignment_filters::filters_equivalent(object, row).then_some(row)
+            } else {
+                let mut matches = live.iter().filter(|row| crate::assignment_filters::filters_equivalent(object, row));
+                let first = matches.next();
+                if matches.next().is_some() { continue; }
+                first
+            }
+        } else {
+            same_id
+        };
+        if let Some(live_id) = found.and_then(|row| row["id"].as_str()).filter(|s| !s.is_empty()) {
+            mapped.insert(id.into(), live_id.into());
+        }
+    }
+    mapped
+}
+
 /// Pack filter id to live filter id, so restored assignments point at the filter in this tenant.
 fn record_filter(filter_ids: &mut HashMap<String, String>, payload: &RestorePayload, live_id: Option<&str>) {
     if let (RestorePayload::Named { graph_kind, source_id: Some(source), .. }, Some(live_id)) = (payload, live_id) {
@@ -1211,58 +1334,45 @@ async fn load_live_index(
     admin: &AdminTokens,
     payloads: &[RestorePayload],
 ) -> Result<LiveIndex, PackRestoreError> {
-    let catalog = fetch_configuration_policies(access_token).await?;
-    let scripts = fetch_tenant_scripts(access_token).await?;
-    let autopilot = fetch_autopilot_profiles(access_token).await?;
-    let enrollment = fetch_enrollment_configurations(access_token).await?;
-    let mut catalog_by_id = HashMap::new();
-    let mut catalog_by_name = HashMap::new();
-    for item in catalog.items {
-        catalog_by_id.insert(item.id.clone(), item.clone());
-        catalog_by_name.insert(item.name.trim().to_ascii_lowercase(), item);
-    }
-    let mut scripts_by_id = HashMap::new();
-    let mut scripts_by_name: HashMap<String, Vec<TenantScriptSummary>> = HashMap::new();
-    for item in scripts.items {
-        scripts_by_id.insert(item.id.clone(), item.clone());
-        scripts_by_name
-            .entry(item.display_name.trim().to_ascii_lowercase())
-            .or_default()
-            .push(item);
-    }
-    let mut autopilot_by_id = HashMap::new();
-    let mut autopilot_by_name = HashMap::new();
-    for item in autopilot.items {
-        autopilot_by_id.insert(item.id.clone(), item.clone());
-        autopilot_by_name.insert(item.display_name.trim().to_ascii_lowercase(), item);
-    }
-    let mut enrollment_by_id = HashMap::new();
-    let mut enrollment_by_name = HashMap::new();
-    for item in enrollment.items {
-        enrollment_by_id.insert(item.id.clone(), item.clone());
-        enrollment_by_name.insert(item.name.trim().to_ascii_lowercase(), item);
+    let kinds: BTreeSet<_> = payloads.iter()
+        .filter(|payload| !matches!(payload, RestorePayload::Defender { .. }))
+        .map(RestorePayload::assignment_graph_kind)
+        .collect();
+    let client = GraphClient::new();
+    let reads = kinds.iter().map(|&kind| load_live_family(&client, access_token, kind)).collect();
+    let (results, exchange) = tokio::join!(
+        crate::graph::read_in_order(reads),
+        load_exchange_live(admin, payloads),
+    );
+    let families: HashMap<_, _> = kinds.into_iter().map(str::to_string).zip(results).collect();
+    // Validate the whole selection before the first write. Two different source IDs
+    // can resolve to the same live object (or the same pending creation) by name.
+    let mut claimed = BTreeSet::new();
+    for payload in payloads {
+        let kind = payload.assignment_graph_kind();
+        let Some(Ok(family)) = families.get(kind) else { continue };
+        let Ok(id) = family.resolve(payload) else { continue };
+        let target = id.unwrap_or_else(|| format!("name:{}", payload.display_name().trim().to_ascii_lowercase()));
+        if !claimed.insert((kind, target)) {
+            return Err(PackRestoreError::Message(format!(
+                "Multiple selected {kind} objects would target {:?}. Select only one source.", payload.display_name()
+            )));
+        }
     }
     Ok(LiveIndex {
-        catalog_by_id,
-        catalog_by_name,
-        scripts_by_id,
-        scripts_by_name,
-        autopilot_by_id,
-        autopilot_by_name,
-        enrollment_by_id,
-        enrollment_by_name,
-        exchange: load_exchange_live(admin, payloads).await,
-        filters: if payloads.iter().any(is_filter) {
-            crate::assignment_filters::fetch_filters(access_token).await?
-        } else {
-            Vec::new()
-        },
-        policy_sets: if payloads.iter().any(|p| matches!(p, RestorePayload::Named { graph_kind, .. } if graph_kind == "policySet")) {
-            crate::policy_sets::fetch_policy_sets(access_token).await?
-        } else {
-            Vec::new()
-        },
+        families: Arc::new(families),
+        exchange,
     })
+}
+
+async fn load_live_family(client: &GraphClient, access_token: &str, kind: &str) -> Result<LiveFamily, String> {
+    let rows = pack_rows(client, access_token, kind).await
+        .map_err(|error| format!("{kind}: live inventory is incomplete ({error}). No changes allowed."))?;
+    let mut family = LiveFamily::default();
+    for row in rows.into_iter().filter_map(as_policy) {
+        family.insert(row);
+    }
+    Ok(family)
 }
 
 async fn load_exchange_live(
@@ -1282,9 +1392,8 @@ async fn load_exchange_live(
     let mut rows = HashMap::new();
     for kind in kinds {
         let Some((token, tenant_id)) = admin.for_kind(kind) else { continue };
-        let read = crate::exchange_admin::fetch_exchange_review_objects(token, tenant_id, kind)
+        let read = crate::exchange_admin::fetch_exchange_rows(token, tenant_id, kind)
             .await
-            .map(|list| list.items)
             .map_err(|error| error.to_string());
         rows.insert(kind.to_string(), read);
     }
@@ -1313,6 +1422,7 @@ fn plan_defender_item(
     live: &LiveIndex,
 ) -> RestorePlanItem {
     let item = |status, live_id: Option<String>, message: String| RestorePlanItem {
+        retry_step: None,
         key: payload.key(),
         kind: kind.to_string(),
         display_name: payload.display_name().to_string(),
@@ -1331,9 +1441,17 @@ fn plan_defender_item(
         None => return item(RestoreItemStatus::Unsupported, None, admin_required(kind)),
     };
     let name = crate::exchange_write::pack_name(kind, object);
-    let found = rows
-        .iter()
-        .find(|row| crate::exchange_write::pack_name(kind, row).eq_ignore_ascii_case(&name));
+    let mut matches = rows.iter().filter(|row| crate::exchange_write::pack_name(kind, row).eq_ignore_ascii_case(&name));
+    let found = if let Some(row) = payload.source_id().filter(|id| !id.trim().is_empty())
+        .and_then(|id| rows.iter().find(|row| row["id"].as_str() == Some(id))) {
+        Some(row)
+    } else {
+        let first = matches.next();
+        if matches.next().is_some() {
+            return item(RestoreItemStatus::Unsupported, None, format!("Multiple live objects are named {name:?}. Resolve the duplicate names before restoring."));
+        }
+        first
+    };
     let Some(row) = found else {
         return match mode {
             RestoreMode::Add => item(RestoreItemStatus::WillAdd, None, "Will create.".into()),
@@ -1447,45 +1565,59 @@ async fn plan_item(
     if let RestorePayload::Defender { kind, object, .. } = payload {
         return plan_defender_item(payload, kind, object, mode, live);
     }
-    let match_live = match payload {
-        RestorePayload::Catalog {
-            source_id, name, ..
-        } => resolve_catalog_match(live, source_id.as_deref(), name),
-        RestorePayload::Script {
-            kind,
-            source_id,
-            display_name,
-            ..
-        } => resolve_script_match(live, kind, source_id.as_deref(), display_name, warnings),
-        RestorePayload::Named {
-            graph_kind,
-            source_id,
-            display_name,
-            ..
-        } => resolve_named_match(live, graph_kind, source_id.as_deref(), display_name, warnings),
-        RestorePayload::EndpointSecurity { .. } | RestorePayload::Defender { .. } => None,
+    let kind = payload.assignment_graph_kind();
+    let blocked = |message: String, live_id: Option<String>| RestorePlanItem {
+        retry_step: None,
+        key: payload.key(),
+        kind: payload.kind_label().into(),
+        display_name: payload.display_name().into(),
+        status: RestoreItemStatus::Unsupported,
+        message: Some(message),
+        live_id,
     };
-
-    let content = match match_live.as_ref() {
-        Some((live_id, _)) => {
-            match compare_payload_to_live(access_token, payload, live_id).await {
-                Ok(equal) => Some(equal),
-                Err(error) => {
-                    warnings.push(format!(
-                        "{}: could not compare content ({error}); using identity only.",
-                        payload.display_name()
-                    ));
-                    None
-                }
+    let lookup = match live.families.get(kind) {
+        Some(Ok(family)) => family.resolve(payload),
+        Some(Err(reason)) => Err(reason.clone()),
+        None => Err(format!("No complete live inventory for {kind}.")),
+    };
+    let match_live = match lookup {
+        Ok(id) => id,
+        Err(reason) => {
+            warnings.push(reason.clone());
+            return blocked(reason, None);
+        }
+    };
+    if match_live.is_some() && matches!(kind, "groupPolicyConfiguration" | "endpointSecurityIntent") {
+        let mut item = blocked(
+            format!("{} already exists. Restore supports creation only for {kind}.", payload.display_name()),
+            match_live,
+        );
+        if mode == RestoreMode::Add {
+            item.status = RestoreItemStatus::SkipExists;
+        }
+        return item;
+    }
+    let content = if let Some(id) = match_live.as_deref() {
+        match compare_payload_to_live(access_token, payload, id).await {
+            Ok(equal) => Some(equal),
+            Err(error) => {
+                let message = format!("{}: could not compare live content ({error}). No changes made.", payload.display_name());
+                warnings.push(message.clone());
+                return blocked(message, match_live);
             }
         }
-        None => None,
+    } else {
+        None
     };
 
     let (status, message) = match (mode, match_live.as_ref(), content) {
         (RestoreMode::Add, None, _) => (
             RestoreItemStatus::WillAdd,
-            Some("Will create.".into()),
+            Some(if matches!(kind, "groupPolicyConfiguration" | "endpointSecurityIntent") {
+                "Will create. This family supports creation only.".into()
+            } else {
+                "Will create.".into()
+            }),
         ),
         (RestoreMode::Update, None, _) => (
             RestoreItemStatus::SkipMissing,
@@ -1508,17 +1640,18 @@ async fn plan_item(
             Some("Already present in tenant — skipped for Add.".into()),
         ),
         (RestoreMode::Update, Some(_), None) => (
-            RestoreItemStatus::WillUpdate,
-            Some("Will update live object in place.".into()),
+            RestoreItemStatus::Unsupported,
+            Some("Live content is unavailable. Update skipped.".into()),
         ),
     };
 
     RestorePlanItem {
+        retry_step: None,
         key: payload.key(),
         kind: payload.kind_label().to_string(),
         display_name: payload.display_name().to_string(),
         status,
-        live_id: match_live.map(|(id, _)| id),
+        live_id: match_live,
         message,
     }
 }
@@ -1532,7 +1665,13 @@ async fn compare_payload_to_live(
         RestorePayload::Catalog { settings, .. } => {
             let detail =
                 fetch_graph_object_detail(access_token, "configurationPolicy", live_id).await?;
-            let live_settings = detail.settings.unwrap_or_default();
+            let live_settings = detail.settings.ok_or_else(|| PackRestoreError::Message(
+                format!("Could not read live settings. {}", detail.warnings.join(" "))
+            ))?;
+            crate::settings_catalog::validate_setting_collection(&live_settings)?;
+            if detail.object["settingCount"].as_u64().is_some_and(|count| count != live_settings.len() as u64) {
+                return Err(PackRestoreError::Message("Incomplete live settings collection.".into()));
+            }
             Ok(catalog_settings_equivalent(settings, &live_settings))
         }
         RestorePayload::Script {
@@ -1545,6 +1684,12 @@ async fn compare_payload_to_live(
             // Object detail keys script kinds as `script:<kind>`; the bare form is only for matching.
             let detail_kind = format!("script:{}", normalize_script_kind(kind));
             let detail = fetch_graph_object_detail(access_token, &detail_kind, live_id).await?;
+            if detail.warnings.iter().any(|warning| warning.starts_with("Script:"))
+                || (script_text.is_some() && detail.script_text.is_none())
+                || (detection_script_text.is_some() && detail.detection_script_text.is_none())
+            {
+                return Err(PackRestoreError::Message("Could not read the full live script.".into()));
+            }
             Ok(script_content_equivalent(
                 script_text.as_deref(),
                 detection_script_text.as_deref(),
@@ -1567,6 +1712,29 @@ async fn compare_payload_to_live(
             graph_kind, object, ..
         } => {
             let detail = fetch_graph_object_detail(access_token, graph_kind, live_id).await?;
+            if graph_kind == "compliancePolicy" {
+                // The compliance settings PATCH cannot change scheduled actions.
+                if let Some(actions) = object.get("scheduledActionsForRule") {
+                    let live_actions = detail.extras.as_ref().and_then(|extras| extras.get("scheduledActions"));
+                    if !actions.is_array() || live_actions.is_none_or(|live| {
+                        strip_for_graph_create(live) != strip_for_graph_create(actions)
+                    }) {
+                        return Err(PackRestoreError::Message(
+                            "Scheduled compliance actions differ or could not be verified. Restore can update policy settings only.".into(),
+                        ));
+                    }
+                }
+                let settings = |value: &Value| {
+                    let mut cleaned = strip_for_graph_create(&strip_keys(value, NAMED_STRIP_KEYS));
+                    if let Some(map) = cleaned.as_object_mut() {
+                        for field in ["scheduledActionsForRule", "displayName", "description", "roleScopeTagIds"] {
+                            map.remove(field);
+                        }
+                    }
+                    cleaned
+                };
+                return Ok(settings(object) == settings(&detail.object));
+            }
             Ok(named_object_equivalent(object, &detail.object))
         }
         RestorePayload::EndpointSecurity { .. } | RestorePayload::Defender { .. } => Ok(false),
@@ -1618,69 +1786,6 @@ fn settings_map_for_compare(rows: &[Value]) -> BTreeMap<String, Value> {
     map
 }
 
-fn resolve_catalog_match(
-    live: &LiveIndex,
-    source_id: Option<&str>,
-    name: &str,
-) -> Option<(String, String)> {
-    if let Some(id) = source_id.map(str::trim).filter(|v| !v.is_empty()) {
-        if let Some(item) = live.catalog_by_id.get(id) {
-            return Some((item.id.clone(), item.name.clone()));
-        }
-    }
-    live.catalog_by_name
-        .get(&name.trim().to_ascii_lowercase())
-        .map(|item| (item.id.clone(), item.name.clone()))
-}
-
-fn resolve_script_match(
-    live: &LiveIndex,
-    kind: &str,
-    source_id: Option<&str>,
-    display_name: &str,
-    warnings: &mut Vec<String>,
-) -> Option<(String, String)> {
-    let normalized_kind = normalize_script_kind(kind);
-    if let Some(id) = source_id.map(str::trim).filter(|v| !v.is_empty()) {
-        if let Some(item) = live.scripts_by_id.get(id) {
-            // Script kinds live in separate Graph collections; an id from another
-            // collection would 404 on read and must never be updated in place.
-            if normalize_script_kind(&item.kind) == normalized_kind {
-                return Some((item.id.clone(), item.display_name.clone()));
-            }
-            warnings.push(format!(
-                "{display_name}: the pack lists this as a {} script, but its sourceId is a {} script in this tenant. Compared by name instead; check the file's header in the pack.",
-                script_kind_label(&normalized_kind),
-                script_kind_label(&normalize_script_kind(&item.kind)),
-            ));
-        }
-    }
-    let matches = live
-        .scripts_by_name
-        .get(&display_name.trim().to_ascii_lowercase())
-        .into_iter()
-        .flatten()
-        .filter(|item| normalize_script_kind(&item.kind) == normalized_kind)
-        .collect::<Vec<_>>();
-    if matches.len() > 1 {
-        warnings.push(format!(
-            "Multiple live scripts named {display_name:?} ({normalized_kind}); using the first."
-        ));
-    }
-    matches
-        .first()
-        .map(|item| (item.id.clone(), item.display_name.clone()))
-}
-
-fn script_kind_label(normalized_kind: &str) -> &str {
-    match normalized_kind {
-        "platform-shell" => "macOS shell",
-        "platform-powershell" => "Windows PowerShell",
-        "remediation" => "remediation",
-        "compliance" => "compliance",
-        other => other,
-    }
-}
 
 fn normalize_script_kind(kind: &str) -> String {
     kind.trim()
@@ -1688,61 +1793,7 @@ fn normalize_script_kind(kind: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn resolve_named_match(
-    live: &LiveIndex,
-    graph_kind: &str,
-    source_id: Option<&str>,
-    display_name: &str,
-    warnings: &mut Vec<String>,
-) -> Option<(String, String)> {
-    match graph_kind {
-        "autopilotProfile" => {
-            if let Some(id) = source_id.map(str::trim).filter(|v| !v.is_empty()) {
-                if let Some(item) = live.autopilot_by_id.get(id) {
-                    return Some((item.id.clone(), item.display_name.clone()));
-                }
-            }
-            live.autopilot_by_name
-                .get(&display_name.trim().to_ascii_lowercase())
-                .map(|item| (item.id.clone(), item.display_name.clone()))
-        }
-        "enrollmentConfiguration" => {
-            if let Some(id) = source_id.map(str::trim).filter(|v| !v.is_empty()) {
-                if let Some(item) = live.enrollment_by_id.get(id) {
-                    return Some((item.id.clone(), item.name.clone()));
-                }
-            }
-            let key = display_name.trim().to_ascii_lowercase();
-            if let Some(item) = live.enrollment_by_name.get(&key) {
-                return Some((item.id.clone(), item.name.clone()));
-            }
-            let collisions: Vec<_> = live
-                .enrollment_by_name
-                .values()
-                .filter(|item| item.name.trim().eq_ignore_ascii_case(display_name))
-                .collect();
-            if collisions.len() > 1 {
-                warnings.push(format!(
-                    "Multiple live enrolment configs named {display_name:?}; using the first."
-                ));
-            }
-            collisions
-                .first()
-                .map(|item| (item.id.clone(), item.name.clone()))
-        }
-        "assignmentFilter" | "policySet" => {
-            let rows = if graph_kind == "policySet" { &live.policy_sets } else { &live.filters };
-            let field = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_string();
-            let by_id = source_id.and_then(|id| rows.iter().find(|row| row["id"].as_str() == Some(id)));
-            by_id
-                .or_else(|| rows.iter().find(|row| field(row, "displayName").trim().eq_ignore_ascii_case(display_name.trim())))
-                .map(|row| (field(row, "id"), field(row, "displayName")))
-        }
-        _ => None,
-    }
-}
-
-fn named_collection_path(graph_kind: &str) -> Result<&'static str, PackRestoreError> {
+pub(crate) fn named_collection_path(graph_kind: &str) -> Result<&'static str, PackRestoreError> {
     Ok(match graph_kind {
         "autopilotProfile" => "/deviceManagement/windowsAutopilotDeploymentProfiles",
         "enrollmentConfiguration" => "/deviceManagement/deviceEnrollmentConfigurations",
@@ -1767,8 +1818,29 @@ fn named_object_path(graph_kind: &str, id: &str) -> Result<String, PackRestoreEr
     Ok(format!("{}/{enc}", named_collection_path(graph_kind)?))
 }
 
-fn named_create_body(object: &Value, display_name: &str, description: Option<&str>) -> Value {
+// Pausing, resuming and uninstalling updates are separate operator actions.
+// A snapshot can record their status, but restoring policy settings must never replay them.
+pub(crate) fn remove_ring_actions(value: &mut Value) {
+    if let Some(map) = value.as_object_mut() {
+        for key in [
+            "qualityUpdatesPaused", "featureUpdatesPaused",
+            "qualityUpdatesPauseStartDate", "featureUpdatesPauseStartDate",
+            "qualityUpdatesPauseExpiryDateTime", "featureUpdatesPauseExpiryDateTime",
+            "qualityUpdatesWillBeRolledBack", "featureUpdatesWillBeRolledBack",
+        ] {
+            map.remove(key);
+        }
+    }
+}
+
+fn named_settings(object: &Value) -> Value {
     let mut body = strip_for_graph_create(&strip_keys(object, NAMED_STRIP_KEYS));
+    remove_ring_actions(&mut body);
+    body
+}
+
+fn named_create_body(object: &Value, display_name: &str, description: Option<&str>) -> Value {
+    let mut body = named_settings(object);
     if let Some(map) = body.as_object_mut() {
         map.insert("displayName".into(), Value::String(display_name.to_string()));
         if let Some(description) = description {
@@ -1779,7 +1851,13 @@ fn named_create_body(object: &Value, display_name: &str, description: Option<&st
 }
 
 fn named_object_equivalent(pack: &Value, live: &Value) -> bool {
-    strip_keys(pack, NAMED_STRIP_KEYS) == strip_keys(live, NAMED_STRIP_KEYS)
+    let mut current = named_settings(live);
+    if pack.get("roleScopeTagIds").is_none() {
+        if let Some(map) = current.as_object_mut() {
+            map.remove("roleScopeTagIds");
+        }
+    }
+    named_settings(pack) == current
 }
 
 async fn apply_add(
@@ -1875,6 +1953,7 @@ async fn apply_add(
             let items = crate::policy_sets::remap_items(access_token, object).await.map_err(PackRestoreError::Message)?;
             let input = crate::policy_sets::PolicySetInput {
                 id: None,
+                expected_last_modified_date_time: None,
                 display_name: display_name.clone(),
                 description: description.clone().unwrap_or_default(),
                 role_scope_tags: Vec::new(),
@@ -1891,7 +1970,8 @@ async fn apply_add(
             ..
         } => {
             let body = if graph_kind == "groupPolicyConfiguration" {
-                // GPO: create empty-ish config, then copy definition values separately.
+                // Validate all definitions before creating the parent.
+                crate::object_duplicate::definition_bodies(settings)?;
                 let mut lean = serde_json::Map::new();
                 lean.insert(
                     "displayName".into(),
@@ -1934,7 +2014,8 @@ async fn apply_add(
                     ))
                 })?;
             if graph_kind == "groupPolicyConfiguration" && !settings.is_empty() {
-                copy_gpo_definition_values(access_token, &id, settings).await;
+                copy_gpo_definition_values(access_token, &id, settings).await
+                    .map_err(|source| PackRestoreError::Definitions { live_id: id.clone(), source })?;
             }
             Ok(id)
         }
@@ -2045,12 +2126,25 @@ async fn apply_update(
             let items = crate::policy_sets::remap_items(access_token, object).await.map_err(PackRestoreError::Message)?;
             let input = crate::policy_sets::PolicySetInput {
                 id: Some(live_id.to_string()),
+                expected_last_modified_date_time: None,
                 display_name: display_name.clone(),
                 description: description.clone().unwrap_or_default(),
                 role_scope_tags: Vec::new(),
                 items,
             };
             crate::policy_sets::save_policy_set(access_token, input).await?;
+            Ok(())
+        }
+        RestorePayload::Named { graph_kind, object, .. } if graph_kind == "compliancePolicy" => {
+            crate::compliance_policy::update_compliance_policy(
+                access_token,
+                crate::compliance_policy::UpdateCompliancePolicyInput {
+                    id: live_id.into(),
+                    odata_type: object["@odata.type"].as_str().unwrap_or_default().into(),
+                    settings: strip_for_graph_create(&strip_keys(object, NAMED_STRIP_KEYS))
+                        .as_object().cloned().unwrap_or_default(),
+                },
+            ).await?;
             Ok(())
         }
         RestorePayload::Named {
@@ -2113,13 +2207,15 @@ fn load_restore_payloads(pack_root: &Path) -> Result<Vec<RestorePayload>, PackRe
             .unwrap_or("")
             .to_ascii_lowercase();
         if ext == "json" {
-            if let Some(payload) = load_defender_payload(&path, &rel)? {
+            let text = fs::read_to_string(&path)?;
+            let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
+            if let Some(payload) = defender_payload_from_value(&value, &rel)? {
                 catalog.push(payload);
-            } else if let Some(payload) = load_catalog_payload(&path, &rel)? {
+            } else if let Some(payload) = catalog_payload_from_value(&value, &path, &rel)? {
                 catalog.push(payload);
-            } else if let Some(payload) = load_endpoint_security_payload(&path, &rel)? {
+            } else if let Some(payload) = endpoint_security_payload_from_value(&value, &path, &rel)? {
                 catalog.push(payload);
-            } else if let Some(payload) = load_named_payload(&path, &rel)? {
+            } else if let Some(payload) = named_payload_from_value(&value, &path, &rel)? {
                 catalog.push(payload);
             }
             continue;
@@ -2132,10 +2228,25 @@ fn load_restore_payloads(pack_root: &Path) -> Result<Vec<RestorePayload>, PackRe
     }
 
     let mut out = catalog;
-    for (_, pieces) in script_pieces {
-        if let Some(payload) = merge_script_pieces(pieces) {
-            out.push(payload);
+    for (key, pieces) in script_pieces {
+        let mut roles = BTreeSet::new();
+        for piece in &pieces.pieces {
+            if piece.assignments != pieces.pieces[0].assignments {
+                return Err(PackRestoreError::Message(format!("Conflicting assignment records for {key}. Export the script pair again.")));
+            }
+            let role = match piece.role {
+                ScriptRole::Detect => "detect",
+                ScriptRole::Remediate => "remediate",
+                ScriptRole::Body => "body",
+            };
+            if !roles.insert(role) {
+                return Err(PackRestoreError::Message(format!("Duplicate script {role} for {key}.")));
+            }
         }
+        let payload = merge_script_pieces(pieces).ok_or_else(|| PackRestoreError::Message(
+            format!("Incomplete script {key}. Check the detection script and content before restoring.")
+        ))?;
+        out.push(payload);
     }
     out.sort_by(|a, b| {
         a.kind_label()
@@ -2172,13 +2283,21 @@ fn rel_path(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn load_catalog_payload(
-    path: &Path,
-    rel: &str,
-) -> Result<Option<RestorePayload>, PackRestoreError> {
-    let text = fs::read_to_string(path)?;
-    let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
-    catalog_payload_from_value(&value, path, rel)
+fn checked_settings<'a>(value: &'a Value, rel: &str) -> Result<&'a [Value], PackRestoreError> {
+    let settings = value["settings"].as_array().ok_or_else(|| PackRestoreError::Message(
+        format!("{rel} has no complete settings collection. Export the object again.")
+    ))?;
+    let legacy_limit = settings.len() == 1000 && value["axisExport"]["completeCollections"] != true;
+    if legacy_limit || value.get("settings@odata.nextLink").is_some()
+        || [value.get("settingCount"), value.get("settings@odata.count"), value.pointer("/object/settingCount")]
+            .into_iter().flatten().any(|count| count.as_u64() != Some(settings.len() as u64))
+        || settings.iter().any(|row| !row.is_object())
+    {
+        return Err(PackRestoreError::Message(format!(
+            "{rel} may contain an incomplete settings collection. Export the object again."
+        )));
+    }
+    Ok(settings)
 }
 
 fn catalog_payload_from_value(
@@ -2190,14 +2309,6 @@ fn catalog_payload_from_value(
         .pointer("/axisExport/kind")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let settings = value
-        .get("settings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if settings.is_empty() {
-        return Ok(None);
-    }
     if !axis_kind.is_empty() && axis_kind != "catalogPolicy" {
         // Other JSON types (compliance / ES / GPO etc.) — handled elsewhere.
         return Ok(None);
@@ -2205,6 +2316,16 @@ fn catalog_payload_from_value(
     if !rel.to_ascii_lowercase().contains("/policies/") && axis_kind != "catalogPolicy" {
         return Ok(None);
     }
+    if axis_kind.is_empty() && (value.get("settings").is_none()
+        || value["@odata.type"].as_str().and_then(named_kinds_from_odata_type).is_some())
+    {
+        return Ok(None);
+    }
+    let settings = checked_settings(value, rel)?.to_vec();
+    if settings.is_empty() {
+        return Err(PackRestoreError::Message(format!("{rel} has no Settings Catalog instances.")));
+    }
+    crate::settings_catalog::validate_setting_collection(&settings)?;
 
     let name = value
         .get("name")
@@ -2241,6 +2362,7 @@ fn catalog_payload_from_value(
     let source_id = value
         .pointer("/axisExport/sourceId")
         .and_then(Value::as_str)
+        .or_else(|| if axis_kind.is_empty() { value["id"].as_str() } else { None })
         .map(str::to_string);
 
     Ok(Some(RestorePayload::Catalog {
@@ -2310,14 +2432,6 @@ fn named_kinds_from_odata_type(odata: &str) -> Option<(&'static str, &'static st
     None
 }
 
-fn load_endpoint_security_payload(
-    path: &Path,
-    rel: &str,
-) -> Result<Option<RestorePayload>, PackRestoreError> {
-    let text = fs::read_to_string(path)?;
-    let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
-    endpoint_security_payload_from_value(&value, path, rel)
-}
 
 fn endpoint_security_payload_from_value(
     value: &Value,
@@ -2357,11 +2471,7 @@ fn endpoint_security_payload_from_value(
         .get("description")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let settings = value
-        .get("settings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let settings = checked_settings(value, rel)?.to_vec();
     let source_id = value
         .pointer("/axisExport/sourceId")
         .and_then(Value::as_str)
@@ -2379,9 +2489,7 @@ fn endpoint_security_payload_from_value(
 }
 
 /// `{axisExport: {kind: "mdo:…"}, object}` written by the tenant pack export.
-fn load_defender_payload(path: &Path, rel: &str) -> Result<Option<RestorePayload>, PackRestoreError> {
-    let text = fs::read_to_string(path)?;
-    let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
+fn defender_payload_from_value(value: &Value, rel: &str) -> Result<Option<RestorePayload>, PackRestoreError> {
     let Some(kind) = value
         .pointer("/axisExport/kind")
         .and_then(Value::as_str)
@@ -2405,14 +2513,6 @@ fn load_defender_payload(path: &Path, rel: &str) -> Result<Option<RestorePayload
     }))
 }
 
-fn load_named_payload(
-    path: &Path,
-    rel: &str,
-) -> Result<Option<RestorePayload>, PackRestoreError> {
-    let text = fs::read_to_string(path)?;
-    let value: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}'))?;
-    named_payload_from_value(&value, path, rel)
-}
 
 fn named_payload_from_value(
     value: &Value,
@@ -2422,7 +2522,11 @@ fn named_payload_from_value(
     if let Some(payload) = named_payload_from_pack_document(value, path, rel)? {
         return Ok(Some(payload));
     }
-    Ok(named_payload_from_graph_export(value, path, rel))
+    let result = named_payload_from_graph_export(value, path, rel);
+    if matches!(&result, Some(RestorePayload::Named { graph_kind, .. }) if graph_kind == "groupPolicyConfiguration") {
+        checked_settings(value, rel)?;
+    }
+    Ok(result)
 }
 
 fn named_payload_from_pack_document(
@@ -2447,6 +2551,9 @@ fn named_payload_from_pack_document(
     let Some(graph_kind) = named_graph_kind_for_axis(&axis_kind) else {
         return Ok(None);
     };
+    if graph_kind == "groupPolicyConfiguration" {
+        checked_settings(value, rel)?;
+    }
     Ok(Some(named_payload_parts(
         graph_kind,
         &axis_kind,
@@ -2461,20 +2568,26 @@ fn named_payload_from_pack_document(
 
 /// Axis inspector **Export** copies the live Graph object (+ optional settings/extras),
 /// not an `axisExport` pack wrapper. Accept that shape for one-off import.
-fn named_payload_from_graph_export(
-    value: &Value,
-    path: &Path,
-    rel: &str,
-) -> Option<RestorePayload> {
+pub(crate) fn named_graph_export_kinds(value: &Value) -> Option<(&'static str, &'static str)> {
     // Graph rows for filters and policy sets carry no @odata.type; `roleScopeTags` (not
     // `roleScopeTagIds`) is only on policy sets.
     let odata = value.get("@odata.type").and_then(Value::as_str).or_else(|| {
         value
             .get("assignmentFilterManagementType")
             .map(|_| "#microsoft.graph.deviceAndAppManagementAssignmentFilter")
+            .or_else(|| value.pointer("/items/0/@odata.type").or_else(|| value.pointer("/extras/items/0/@odata.type"))
+                .and_then(Value::as_str).filter(|t| t.ends_with("PolicySetItem")).map(|_| "#microsoft.graph.policySet"))
             .or_else(|| value.get("roleScopeTags").map(|_| "#microsoft.graph.policySet"))
     })?;
-    let (graph_kind, axis_kind) = named_kinds_from_odata_type(odata)?;
+    named_kinds_from_odata_type(odata)
+}
+
+fn named_payload_from_graph_export(
+    value: &Value,
+    path: &Path,
+    rel: &str,
+) -> Option<RestorePayload> {
+    let (graph_kind, axis_kind) = named_graph_export_kinds(value)?;
     let mut object = value.clone();
     let settings = object
         .as_object_mut()
@@ -2520,7 +2633,7 @@ fn named_payload_parts(
     source_id: Option<&str>,
     path: &Path,
     rel: &str,
-    assignments: Option<Vec<Value>>,
+    assignments: Option<Value>,
 ) -> RestorePayload {
     let display_name = object
         .get("displayName")
@@ -2592,6 +2705,15 @@ fn restore_payload_from_script_text(text: &str) -> Result<RestorePayload, PackRe
     })
 }
 
+pub async fn preview_policy_set_import(access_token: &str, document: &Value) -> Result<usize, String> {
+    match restore_payload_from_json_document(document).map_err(|error| error.to_string())? {
+        RestorePayload::Named { graph_kind, object, .. } if graph_kind == "policySet" => {
+            crate::policy_sets::remap_items(access_token, &object).await.map(|items| items.len())
+        }
+        _ => Err("Choose a policy set export with its items.".into()),
+    }
+}
+
 /// Create a tenant object from an in-memory pack JSON export document.
 pub async fn import_pack_json_document(
     access_token: &str,
@@ -2640,6 +2762,7 @@ impl ScriptPieces {
 struct ScriptPiece {
     kind: String,
     role: ScriptRole,
+    has_remediation: Option<bool>,
     display_name: String,
     description: Option<String>,
     publisher: Option<String>,
@@ -2649,11 +2772,11 @@ struct ScriptPiece {
     body: String,
     source_id: Option<String>,
     rel_path: String,
-    assignments: Option<Vec<Value>>,
+    assignments: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
-enum ScriptRole {
+pub(crate) enum ScriptRole {
     Body,
     Detect,
     Remediate,
@@ -2667,14 +2790,12 @@ fn load_script_piece(
     parse_script_piece_text(&text, path, rel)
 }
 
-fn parse_script_piece_text(
-    text: &str,
+pub(crate) fn script_identity(
+    meta: Option<&Value>,
     path: &Path,
     rel: &str,
-) -> Result<Option<(String, ScriptPiece)>, PackRestoreError> {
-    let (meta, body) = split_axis_pack_script(text);
+) -> (&'static str, Option<String>, String, ScriptRole) {
     let kind_raw = meta
-        .as_ref()
         .and_then(|m| m.get("kind"))
         .and_then(Value::as_str)
         .unwrap_or("");
@@ -2691,34 +2812,25 @@ fn parse_script_piece_text(
     } else {
         kind_raw
     };
-    let role = if kind.contains("remediate") || path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("-remediate"))
-    {
-        ScriptRole::Remediate
-    } else if kind.contains("detect")
-        || path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.contains("-detect"))
-    {
-        ScriptRole::Detect
-    } else {
-        ScriptRole::Body
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported script");
+    let role = match kind {
+        "script:remediation-remediate" => ScriptRole::Remediate,
+        "script:remediation-detect" => ScriptRole::Detect,
+        "script:remediation" | "remediation" if stem.ends_with("-remediate") => ScriptRole::Remediate,
+        "script:remediation" | "remediation" => ScriptRole::Detect,
+        _ => ScriptRole::Body,
     };
 
     let display_name = meta
-        .as_ref()
         .and_then(|m| m.get("displayName"))
         .and_then(Value::as_str)
         .map(str::to_string)
-        .unwrap_or_else(|| {
-            path.file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Imported script".into())
-                .replace("-detect", "")
-                .replace("-remediate", "")
+        .unwrap_or_else(|| match role {
+            ScriptRole::Detect => stem.strip_suffix("-detect").unwrap_or(stem).to_string(),
+            ScriptRole::Remediate => stem.strip_suffix("-remediate").unwrap_or(stem).to_string(),
+            ScriptRole::Body => stem.to_string(),
         });
     let source_id = meta
-        .as_ref()
         .and_then(|m| m.get("sourceId"))
         .and_then(Value::as_str)
         .map(str::to_string);
@@ -2731,6 +2843,17 @@ fn parse_script_piece_text(
     } else {
         "script:platform-powershell"
     };
+    (group_kind, source_id, display_name, role)
+}
+
+fn parse_script_piece_text(
+    text: &str,
+    path: &Path,
+    rel: &str,
+) -> Result<Option<(String, ScriptPiece)>, PackRestoreError> {
+    let (meta, body) = split_axis_pack_script(text)
+        .map_err(|reason| PackRestoreError::Message(format!("{rel}: {reason}")))?;
+    let (group_kind, source_id, display_name, role) = script_identity(meta.as_ref(), path, rel);
     let group_key = identity_key(group_kind, source_id.as_deref(), &display_name);
 
     Ok(Some((
@@ -2738,6 +2861,7 @@ fn parse_script_piece_text(
         ScriptPiece {
             kind: group_kind.to_string(),
             role,
+            has_remediation: meta.as_ref().and_then(|m| m["hasRemediation"].as_bool()),
             display_name,
             description: meta
                 .as_ref()
@@ -2796,6 +2920,10 @@ fn merge_script_pieces(pieces: ScriptPieces) -> Option<RestorePayload> {
         }
     }
     if kind.contains("remediation") {
+        let has_body = remediation.as_deref().is_some_and(|text| !text.trim().is_empty());
+        if pieces.pieces.iter().any(|piece| piece.has_remediation.is_some_and(|expected| expected != has_body)) {
+            return None;
+        }
         let detection = detection.or(body.clone()).unwrap_or_default();
         if detection.trim().is_empty() {
             return None;
@@ -2858,26 +2986,20 @@ fn merge_script_pieces(pieces: ScriptPieces) -> Option<RestorePayload> {
     }
 }
 
-fn split_axis_pack_script(text: &str) -> (Option<Value>, &str) {
-    let trimmed = text.trim_start_matches('\u{FEFF}');
-    for line in trimmed.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        const PREFIX: &str = "# @axis-pack ";
-        if let Some(rest) = line.strip_prefix(PREFIX) {
-            let meta = serde_json::from_str(rest).ok();
-            let body = if let Some(pos) = trimmed.find('\n') {
-                &trimmed[pos + 1..]
-            } else {
-                ""
-            };
-            return (meta, body);
-        }
-        break;
+pub(crate) fn split_axis_pack_script(text: &str) -> Result<(Option<Value>, &str), String> {
+    let text = text.trim_start_matches('\u{FEFF}');
+    let first = text.trim_start();
+    let Some(header) = first.strip_prefix("# @axis-pack") else {
+        return Ok((None, text));
+    };
+    let (metadata, body) = header.split_once('\n').unwrap_or((header, ""));
+    let meta: Value = serde_json::from_str(metadata.trim())
+        .map_err(|error| format!("Unreadable Axis script header. {error}"))?;
+    let kind = meta["kind"].as_str().ok_or_else(|| "Axis script header has no kind.".to_string())?;
+    if !matches!(canonical_kind(kind), "script:remediation" | "script:compliance" | "script:platform-powershell" | "script:platform-shell") {
+        return Err(format!("Unknown script kind {kind}."));
     }
-    (None, trimmed)
+    Ok((Some(meta), body))
 }
 
 #[cfg(test)]

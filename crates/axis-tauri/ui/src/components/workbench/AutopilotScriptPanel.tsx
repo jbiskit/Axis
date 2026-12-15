@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   autopilotScriptFileName,
   buildAutopilotScript,
   defaultAutopilotScriptOptions,
   type AutopilotScriptOptions,
 } from "../../lib/autopilotScript";
-import { saveTextFile, searchDirectoryGroups } from "../../lib/tauri";
+import { deviceSessionStatus, saveTextFile, searchDirectoryGroups } from "../../lib/tauri";
 import type { DirectoryGroup } from "../../types/inventory";
 import { BooleanToggle } from "./BooleanToggle";
 
@@ -60,11 +60,34 @@ export function AutopilotScriptPanel() {
     };
   }, [groupQuery]);
 
-  const script = useMemo(() => buildAutopilotScript(options), [options]);
+  const appAuth = options.registerOnline && Boolean(options.appId.trim() || options.appSecret);
+
+  useEffect(() => {
+    if (!appAuth) return;
+    let cancelled = false;
+    void deviceSessionStatus()
+      .then(({ tenantId }) => {
+        if (!cancelled && tenantId) {
+          setOptions((current) => current.tenantId ? current : { ...current, tenantId });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError("Could not load the tenant ID. Enter it manually for app authentication.");
+      });
+    return () => { cancelled = true; };
+  }, [appAuth]);
+
+  const incomplete = appAuth && (!options.appId.trim() || !options.appSecret.trim() || !options.tenantId.trim());
+  const preview = incomplete ? "" : buildAutopilotScript({ ...options, appSecret: "********" });
   const fileName = autopilotScriptFileName(options);
 
   function patch(next: Partial<AutopilotScriptOptions>) {
-    setOptions((current) => ({ ...current, ...next }));
+    setOptions((current) => {
+      const updated = { ...current, ...next };
+      if (!updated.appId.trim() && !updated.appSecret) updated.tenantId = "";
+      return updated;
+    });
+    setError(null);
     setSavedPath(null);
     setCopied(false);
   }
@@ -73,7 +96,7 @@ export function AutopilotScriptPanel() {
     setError(null);
     try {
       const path = await saveTextFile({
-        contents: script,
+        contents: buildAutopilotScript(options),
         suggestedName: fileName,
         title: "Save Autopilot enrolment script",
       });
@@ -85,7 +108,7 @@ export function AutopilotScriptPanel() {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(script);
+      await navigator.clipboard.writeText(buildAutopilotScript(options));
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -148,6 +171,40 @@ export function AutopilotScriptPanel() {
 
         {options.registerOnline ? (
           <div className="autopilot-subset">
+            <p className="axis-kicker">App authentication (optional)</p>
+            <label className="device-field">
+              App ID
+              <input
+                className="axis-input"
+                value={options.appId}
+                onChange={(event) => patch({ appId: event.target.value })}
+              />
+            </label>
+            <label className="device-field">
+              App Secret
+              <input
+                className="axis-input"
+                type="password"
+                autoComplete="new-password"
+                value={options.appSecret}
+                onChange={(event) => patch({ appSecret: event.target.value })}
+              />
+            </label>
+            {appAuth ? (
+              <label className="device-field">
+                Tenant ID
+                <input
+                  className="axis-input"
+                  value={options.tenantId}
+                  onChange={(event) => patch({ tenantId: event.target.value })}
+                />
+              </label>
+            ) : null}
+            <p className="muted" aria-live="polite">
+              {appAuth
+                ? incomplete ? "Enter all three values to use app authentication." : "The script will use app authentication."
+                : "Leave both app fields blank for interactive sign-in."}
+            </p>
             <div className="device-field">
               <label htmlFor="autopilot-group-search">Add to group</label>
               {options.groupName ? (
@@ -307,12 +364,13 @@ export function AutopilotScriptPanel() {
         <div className="assignment-list-head">
           <p className="axis-kicker">Script</p>
           <div className="assignment-actions">
-            <button type="button" className="axis-btn" onClick={() => void copy()}>
+            <button type="button" className="axis-btn" disabled={incomplete} onClick={() => void copy()}>
               {copied ? "Copied" : "Copy"}
             </button>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
+              disabled={incomplete}
               onClick={() => void save()}
             >
               Save .ps1
@@ -329,7 +387,12 @@ export function AutopilotScriptPanel() {
             Saved to {savedPath}
           </p>
         ) : null}
-        <pre className="autopilot-script-preview">{script}</pre>
+        {appAuth && !incomplete ? (
+          <p className="axis-alert axis-alert-danger">
+            The preview hides the app secret. Copy and Save include it in plain text.
+          </p>
+        ) : null}
+        {preview && <pre className="autopilot-script-preview">{preview}</pre>}
       </div>
     </div>
   );

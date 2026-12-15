@@ -11,6 +11,9 @@
 export type AutopilotScriptOptions = {
   /** Register the device with Intune during the run. */
   registerOnline: boolean;
+  appId: string;
+  appSecret: string;
+  tenantId: string;
   /** Write the hardware hash to a CSV for later import. */
   exportHash: boolean;
   /** Optional group tag applied to the device. */
@@ -34,6 +37,9 @@ export type AutopilotScriptOptions = {
 export function defaultAutopilotScriptOptions(): AutopilotScriptOptions {
   return {
     registerOnline: true,
+    appId: "",
+    appSecret: "",
+    tenantId: "",
     exportHash: false,
     groupTag: "",
     groupName: "",
@@ -45,13 +51,16 @@ export function defaultAutopilotScriptOptions(): AutopilotScriptOptions {
 }
 
 function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(/['‘’‚‛]/g, "'$&")}'`;
 }
 
 /** Builds the full `.ps1` contents for the chosen options. */
 export function buildAutopilotScript(options: AutopilotScriptOptions): string {
   const {
     registerOnline,
+    appId,
+    appSecret,
+    tenantId,
     exportHash,
     groupTag,
     groupName,
@@ -69,7 +78,7 @@ export function buildAutopilotScript(options: AutopilotScriptOptions): string {
   if (registerOnline && exportHash) {
     lines.push("  Registers this device with Windows Autopilot and writes its hardware hash to a CSV.");
   } else if (registerOnline) {
-    lines.push("  Registers this device with Windows Autopilot in the signed-in tenant.");
+    lines.push("  Registers this device with Windows Autopilot.");
   } else {
     lines.push("  Collects this device's hardware hash and writes it to a CSV for later import.");
   }
@@ -108,6 +117,11 @@ export function buildAutopilotScript(options: AutopilotScriptOptions): string {
 
   lines.push("$collectorArgs = @{");
   if (registerOnline) lines.push("    Online = $true");
+  if (registerOnline && appId.trim()) {
+    lines.push(`    TenantId = ${psQuote(tenantId.trim())}`);
+    lines.push(`    AppId = ${psQuote(appId.trim())}`);
+    lines.push(`    AppSecret = ${psQuote(appSecret)}`);
+  }
   if (exportHash) lines.push("    OutputFile = $outputFile");
   if (groupTag.trim()) lines.push(`    GroupTag = ${psQuote(groupTag.trim())}`);
   // The collector resolves the group by display name, not id.

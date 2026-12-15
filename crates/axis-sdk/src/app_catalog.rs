@@ -14,6 +14,7 @@ use thiserror::Error;
 pub const APPLICATIONS_DIR: &str = "Applications";
 const PACKAGE_INFO_DIR: &str = "PackageInformation";
 const CONFIG_FILE: &str = "config.json";
+const ATTACHMENT_FILE: &str = "axis-intunewin.json";
 
 const RESERVED_SOURCE_CHILD_DIRS: &[&str] = &[
     "applications",
@@ -307,6 +308,8 @@ pub struct CatalogAppDocument {
     pub config: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intune_win_file: Option<String>,
+    pub intune_win_selection: Option<String>,
+    pub intune_win_issue: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon_preview: Option<crate::app_icon::CatalogIconPreview>,
 }
@@ -318,8 +321,7 @@ pub struct SaveCatalogAppInput {
     pub config: Value,
 }
 
-pub fn read_catalog_app_config(app_path: &str) -> Result<CatalogAppDocument, AppCatalogError> {
-    let app = package_dir(app_path)?;
+pub(crate) fn package_config(app: &Path) -> Result<Value, AppCatalogError> {
     let config_path = app.join(PACKAGE_INFO_DIR).join(CONFIG_FILE);
     if !config_path.is_file() {
         return Err(AppCatalogError::Message(format!(
@@ -334,13 +336,26 @@ pub fn read_catalog_app_config(app_path: &str) -> Result<CatalogAppDocument, App
             "config.json must be a JSON object.".into(),
         ));
     }
-    hydrate_detection_scripts(&app, &mut config);
+    hydrate_detection_scripts(app, &mut config);
+    Ok(config)
+}
+
+pub fn read_catalog_app_config(app_path: &str) -> Result<CatalogAppDocument, AppCatalogError> {
+    let app = package_dir(app_path)?;
+    let config_path = app.join(PACKAGE_INFO_DIR).join(CONFIG_FILE);
+    let config = package_config(&app)?;
+    let (attachment, issue) = match review_package(&app) {
+        Ok(file) => (file, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     let icon_preview = crate::app_icon::preview_catalog_icon(&app, &config);
     Ok(CatalogAppDocument {
         app_path: app.to_string_lossy().into_owned(),
         config_path: config_path.to_string_lossy().into_owned(),
         config,
-        intune_win_file: intune_win_file_name(&app),
+        intune_win_file: attachment.as_ref().map(|file| file.file_name.clone()),
+        intune_win_selection: attachment.map(|file| file.selection_id),
+        intune_win_issue: issue,
         icon_preview,
     })
 }
@@ -688,6 +703,7 @@ fn summary_for_app(app_dir: &Path, relative: &str, has_config: bool) -> CatalogA
             .and_then(|row| row.get("description"))
             .and_then(Value::as_str),
     );
+    let has_file = has_intune_win(app_dir);
     CatalogAppSummary {
         id: relative.clone(),
         vendor,
@@ -696,17 +712,17 @@ fn summary_for_app(app_dir: &Path, relative: &str, has_config: bool) -> CatalogA
         local_path: app_dir.to_string_lossy().into_owned(),
         relative_path: relative,
         has_config,
-        has_intune_win: has_intune_win(app_dir),
-        missing_required: missing_required(config.as_ref(), app_dir),
+        has_intune_win: has_file,
+        missing_required: missing_required(config.as_ref(), app_dir, has_file),
         description,
     }
 }
 
-fn missing_required(config: Option<&Value>, app_dir: &Path) -> Vec<String> {
+fn missing_required(config: Option<&Value>, app_dir: &Path, has_file: bool) -> Vec<String> {
     let mut missing = Vec::new();
     let Some(config) = config else {
         missing.push("Name".into());
-        if !has_intune_win(app_dir) {
+        if !has_file {
             missing.push("File".into());
         }
         missing.extend([
@@ -724,7 +740,7 @@ fn missing_required(config: Option<&Value>, app_dir: &Path) -> Vec<String> {
     if object_text(application, "name").is_empty() {
         missing.push("Name".into());
     }
-    if !has_intune_win(app_dir) {
+    if !has_file {
         missing.push("File".into());
     }
     if object_text(application, "description").is_empty() {
@@ -864,39 +880,151 @@ fn has_intune_win(app_dir: &Path) -> bool {
     find_intune_win_path(app_dir).is_some()
 }
 
-pub fn intune_win_file_name(app_dir: &Path) -> Option<String> {
-    find_intune_win_path(app_dir)
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+/// The selection belongs to this version. A marker always points to a single
+/// file directly inside Output, never to a location in the source library.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attachment {
+    file_name: String,
+    size: u64,
+    modified: String,
+    sha256: String,
 }
 
-/// Newest `.intunewin` under `Output`, otherwise a file sitting in the version folder.
+struct PackageCandidate {
+    path: PathBuf,
+    digest: Option<String>,
+}
+
+fn attachment_path(app_dir: &Path) -> PathBuf {
+    app_dir.join(PACKAGE_INFO_DIR).join(ATTACHMENT_FILE)
+}
+
+fn valid_package_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':']) && name.to_ascii_lowercase().ends_with(".intunewin")
+}
+
+fn file_revision(metadata: &fs::Metadata) -> Result<String, AppCatalogError> {
+    let time = metadata.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    Ok(time.as_nanos().to_string())
+}
+
+fn changed_package() -> AppCatalogError {
+    AppCatalogError::Message("The reviewed .intunewin is missing or changed. Attach the intended file again.".into())
+}
+
+fn selected_package(app_dir: &Path) -> Result<Option<PackageCandidate>, AppCatalogError> {
+    match fs::read(attachment_path(app_dir)) {
+        Ok(bytes) => {
+            let selection: Attachment = serde_json::from_slice(&bytes).map_err(|_| changed_package())?;
+            if !valid_package_name(&selection.file_name) || selection.sha256.len() != 64 {
+                return Err(changed_package());
+            }
+            let path = app_dir.join("Output").join(selection.file_name);
+            let metadata = fs::metadata(&path).map_err(|_| changed_package())?;
+            if !metadata.is_file() || metadata.len() != selection.size || file_revision(&metadata)? != selection.modified {
+                return Err(changed_package());
+            }
+            return Ok(Some(PackageCandidate { path, digest: Some(selection.sha256) }));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    // Legacy folders have no marker. A second candidate makes the choice ambiguous,
+    // regardless of directory, enumeration order or timestamps.
+    let mut only = None;
+    for dir in [app_dir.join("Output"), app_dir.to_path_buf()] {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !valid_package_name(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            if only.is_some() {
+                return Err(AppCatalogError::Message(
+                    "Multiple .intunewin files found. Attach the one to upload.".into(),
+                ));
+            }
+            only = Some(PackageCandidate { path: entry.path(), digest: None });
+        }
+    }
+    Ok(only)
+}
+
 pub fn find_intune_win_path(app_dir: &Path) -> Option<PathBuf> {
-    let output = newest_intune_win_in(&app_dir.join("Output"));
-    if output.is_some() {
-        return output;
-    }
-    newest_intune_win_in(app_dir)
+    selected_package(app_dir).ok().flatten().map(|candidate| candidate.path)
 }
 
-fn newest_intune_win_in(dir: &Path) -> Option<PathBuf> {
-    let mut files = Vec::new();
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".intunewin") {
-            let mtime = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .ok();
-            files.push((mtime, path));
-        }
+fn open_package(path: &Path) -> Result<fs::File, AppCatalogError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ, keep the reviewed file stable until extraction ends.
     }
-    files.sort_by(|left, right| right.0.cmp(&left.0));
-    files.into_iter().next().map(|(_, path)| path)
+    Ok(options.open(path)?)
+}
+
+fn package_digest(file: &mut fs::File) -> Result<String, AppCatalogError> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek};
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break; }
+        hash.update(&buffer[..n]);
+    }
+    file.rewind()?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn selection_id(app_dir: &Path, path: &Path, digest: &str) -> String {
+    let relative = path.strip_prefix(app_dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    format!("{digest}:{relative}")
+}
+
+fn review_package(app_dir: &Path) -> Result<Option<CatalogIntuneWinFile>, AppCatalogError> {
+    let Some(candidate) = selected_package(app_dir)? else { return Ok(None) };
+    let digest = match candidate.digest {
+        Some(digest) => digest,
+        None => package_digest(&mut open_package(&candidate.path)?)?,
+    };
+    Ok(Some(CatalogIntuneWinFile {
+        file_name: candidate.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        path: candidate.path.to_string_lossy().into_owned(),
+        selection_id: selection_id(app_dir, &candidate.path, &digest),
+    }))
+}
+
+pub(crate) fn open_reviewed_package(
+    app_dir: &Path,
+    expected: &str,
+) -> Result<(String, fs::File), AppCatalogError> {
+    let candidate = selected_package(app_dir)?.ok_or_else(changed_package)?;
+    let mut file = open_package(&candidate.path)?;
+    let digest = package_digest(&mut file)?;
+    if candidate.digest.as_ref().is_some_and(|saved| *saved != digest)
+        || selection_id(app_dir, &candidate.path, &digest) != expected
+    {
+        return Err(changed_package());
+    }
+    let name = candidate.path.file_name().ok_or_else(changed_package)?.to_string_lossy().into_owned();
+    Ok((name, file))
+}
+
+fn publish_file(path: &Path, write: impl FnOnce(&Path) -> Result<(), AppCatalogError>) -> Result<(), AppCatalogError> {
+    let temp = path.with_file_name(format!(".axis-{}.tmp", uuid::Uuid::new_v4()));
+    let result = write(&temp).and_then(|()| fs::rename(&temp, path).map_err(AppCatalogError::from));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -904,6 +1032,7 @@ fn newest_intune_win_in(dir: &Path) -> Option<PathBuf> {
 pub struct CatalogIntuneWinFile {
     pub file_name: String,
     pub path: String,
+    pub selection_id: String,
 }
 
 pub fn attach_catalog_intunewin(
@@ -922,24 +1051,46 @@ pub fn attach_catalog_intunewin(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if !file_name.to_ascii_lowercase().ends_with(".intunewin")
-        || file_name.contains(['/', '\\'])
-        || file_name == "."
-        || file_name == ".."
-    {
+    if !valid_package_name(&file_name) {
         return Err(AppCatalogError::Message(
             "Choose a .intunewin file.".into(),
         ));
     }
     let output = app.join("Output");
     fs::create_dir_all(&output)?;
-    let dest = output.join(&file_name);
+    let mut dest = output.join(&file_name);
     if !same_file(&source, &dest) {
-        fs::copy(&source, &dest)?;
+        // An older folder may have the same basename in the root and Output.
+        // Keep both files when the operator picks one or attaches a new build.
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+        let mut suffix = 2;
+        while dest.try_exists()? {
+            dest = output.join(format!("{stem} ({suffix}).intunewin"));
+            suffix += 1;
+        }
+        publish_file(&dest, |temp| {
+            fs::copy(&source, temp)?;
+            Ok(())
+        })?;
     }
+    let file_name = dest.file_name().ok_or_else(changed_package)?.to_string_lossy().into_owned();
+    let mut file = open_package(&dest)?;
+    let metadata = file.metadata()?;
+    let selection = Attachment {
+        file_name: file_name.clone(),
+        size: metadata.len(),
+        modified: file_revision(&metadata)?,
+        sha256: package_digest(&mut file)?,
+    };
+    fs::create_dir_all(app.join(PACKAGE_INFO_DIR))?;
+    publish_file(&attachment_path(&app), |temp| {
+        fs::write(temp, serde_json::to_vec_pretty(&selection)?)?;
+        Ok(())
+    })?;
     Ok(CatalogIntuneWinFile {
         file_name,
         path: dest.to_string_lossy().into_owned(),
+        selection_id: selection_id(&app, &dest, &selection.sha256),
     })
 }
 
@@ -1056,6 +1207,9 @@ pub struct CatalogDependencyNode {
     pub required_by_path: String,
     pub depth: u32,
     pub has_intune_win: bool,
+    pub intune_win_file: Option<String>,
+    pub intune_win_selection: Option<String>,
+    pub intune_win_issue: Option<String>,
     pub in_intune: bool,
     pub missing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1128,6 +1282,10 @@ fn walk_dependencies(
         let missing = config.is_none();
         let (vendor, name, version, label) = package_identity(config.as_ref(), relative);
         let intune_app_id = read_linked_intune_app_id(&dir);
+        let (attachment, issue) = match review_package(&dir) {
+            Ok(file) => (file, None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         nodes.push(CatalogDependencyNode {
             vendor,
             name,
@@ -1137,7 +1295,10 @@ fn walk_dependencies(
             required_by: required_by.to_string(),
             required_by_path: required_by_path.to_string(),
             depth,
-            has_intune_win: has_intune_win(&dir),
+            has_intune_win: attachment.is_some(),
+            intune_win_file: attachment.as_ref().map(|file| file.file_name.clone()),
+            intune_win_selection: attachment.map(|file| file.selection_id),
+            intune_win_issue: issue,
             in_intune: intune_app_id.is_some(),
             missing,
             intune_app_id,
@@ -1271,6 +1432,7 @@ fn copy_package_tree(src: &Path, dest: &Path) -> Result<(), AppCatalogError> {
             || lower == ".git"
             || lower == ".appforge-cache"
             || lower.ends_with(".intunewin")
+            || lower == ATTACHMENT_FILE
         {
             continue;
         }

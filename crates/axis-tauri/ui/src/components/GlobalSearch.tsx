@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../lib/route";
-import { globalSearch, groupHits, type SearchSource } from "../lib/globalSearch";
+import { globalSearch, groupHits } from "../lib/globalSearch";
+import { useTenantSearch } from "../hooks/useTenantSearch";
 
 /** The `type:` values the search understands, surfaced as a hint. */
 const SEARCH_TYPES = [
@@ -15,20 +16,25 @@ const SEARCH_TYPES = [
   "protection",
 ] as const;
 
-export function GlobalSearch({ sources }: { sources: SearchSource[] }) {
+export function GlobalSearch() {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [hintsOpen, setHintsOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const hits = useMemo(() => globalSearch(query, sources), [query, sources]);
+  const showPanel = open && query.trim().length >= 2;
+  const search = showPanel ? query.trim() : "";
+  const { sources, loading, partial } = useTenantSearch(search);
+  const hits = useMemo(() => globalSearch(search, sources), [search, sources]);
   const groups = useMemo(() => groupHits(hits), [hits]);
+  // Incoming groups can move a highlighted result while the user is navigating.
+  const activeIndex = Math.max(0, hits.findIndex((hit) => hit.id === activeId));
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
+    setActiveId(null);
+  }, [search]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,12 +83,12 @@ export function GlobalSearch({ sources }: { sources: SearchSource[] }) {
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => Math.min(index + 1, hits.length - 1));
+      setActiveId(hits[Math.min(activeIndex + 1, hits.length - 1)]?.id ?? null);
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => Math.max(index - 1, 0));
+      setActiveId(hits[Math.max(activeIndex - 1, 0)]?.id ?? null);
       return;
     }
     if (event.key === "Enter") {
@@ -91,7 +97,6 @@ export function GlobalSearch({ sources }: { sources: SearchSource[] }) {
     }
   }
 
-  const showPanel = open && query.trim().length >= 2;
   const showHints = hintsOpen && !showPanel;
 
   return (
@@ -154,7 +159,7 @@ export function GlobalSearch({ sources }: { sources: SearchSource[] }) {
 
       {showPanel ? (
         <div className="shell-search-panel" role="listbox">
-          {hits.length === 0 ? (
+          {hits.length === 0 && !loading && !partial ? (
             <p className="shell-search-empty">
               No matches. Try <code>type:policy</code>, <code>type:compliance</code>,{" "}
               <code>type:device</code>, <code>type:app</code>, or <code>type:script</code>.
@@ -172,7 +177,7 @@ export function GlobalSearch({ sources }: { sources: SearchSource[] }) {
                       role="option"
                       aria-selected={index === activeIndex}
                       className={`shell-search-hit${index === activeIndex ? " is-active" : ""}`}
-                      onMouseEnter={() => setActiveIndex(index)}
+                      onMouseEnter={() => setActiveId(hit.id)}
                       onClick={() => choose(hit.href)}
                     >
                       <span className="shell-search-hit-title">{hit.title}</span>
@@ -183,6 +188,11 @@ export function GlobalSearch({ sources }: { sources: SearchSource[] }) {
               </div>
             ))
           )}
+          {loading || partial ? (
+            <p className="shell-search-empty" role="status">
+              {loading ? "Loading tenant matches…" : "Results may be incomplete. Some lists are unavailable or limited in size."}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

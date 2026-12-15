@@ -102,5 +102,5 @@ pub async fn save_assignment_filter(access_token: &str, input: AssignmentFilterI
 
 /// Every filter in the tenant, as Graph lists them.
 pub(crate) async fn fetch_filters(access_token: &str) -> Result<Vec<Value>, GraphError> {
-    GraphClient::new().fetch_all_pages(access_token, FILTERS_PATH, "beta", 5000).await
+    GraphClient::new().fetch_all_pages(access_token, FILTERS_PATH, "beta", usize::MAX).await
 }

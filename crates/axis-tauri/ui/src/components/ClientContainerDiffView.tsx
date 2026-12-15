@@ -7,6 +7,7 @@ import type {
   PackDiffReport,
   PackObjectDiff,
   RestoreApplyResult,
+  RestorePlanItem,
 } from "../types/clientContainer";
 import { PageHeader } from "./ui/PageChrome";
 import {
@@ -22,6 +23,8 @@ import {
   writeClientCompareCache,
 } from "../lib/clientCompareCache";
 import { WriteActionButton, useWriteGate } from "../lib/readOnly";
+import { mergeRetry, reviewedIds } from "../lib/restore";
+import { currentSessionGeneration } from "../hooks/useSessionRequest";
 import type { PackExportProgress } from "../types/inventory";
 import { BooleanToggle } from "./workbench/BooleanToggle";
 import { SelectCheckbox, useCheckedIds } from "./workbench/PolicyBulkAssign";
@@ -87,17 +90,25 @@ function isRestorableKind(kind: string): boolean {
   );
 }
 
+function createOnly(kind: string): boolean {
+  return ["group-policy", "grouppolicyconfiguration", "endpointsecurityintent"].includes(kind.toLowerCase());
+}
+
+function canRestoreObject(row: PackObjectDiff): boolean {
+  return isRestorableKind(row.kind) && !(row.change === "changed" && createOnly(row.kind));
+}
+
 function resolutionForRow(
   row: PackObjectDiff,
   value: "keep" | "take-left" | "take-right",
 ): Resolution {
   if (value === "take-left") {
     if (row.change === "added") return "keep";
-    return isRestorableKind(row.kind) ? "take-left" : "keep";
+    return canRestoreObject(row) ? "take-left" : "keep";
   }
   if (value === "take-right") {
     if (row.change === "removed") return "keep";
-    return isRestorableKind(row.kind) ? "take-right" : "keep";
+    return canRestoreObject(row) ? "take-right" : "keep";
   }
   return "keep";
 }
@@ -118,6 +129,7 @@ export function ClientContainerDiffView({
   onRefreshContainer?: () => void;
 }) {
   const { readOnly } = useWriteGate();
+  const [session] = useState(currentSessionGeneration);
   const containerRoot = container?.root?.trim() || null;
   const cached = useMemo(
     () => readClientCompareCache(containerRoot),
@@ -155,15 +167,16 @@ export function ClientContainerDiffView({
   const leftIsSnapshot = Boolean(left && left !== LIVE);
   const rightIsSnapshot = Boolean(right && right !== LIVE);
   const rightIsLive = right === LIVE;
-  const canRestore = leftIsSnapshot || rightIsSnapshot;
-  const showingCached = Boolean(report && comparedAt);
+  const comparedSides = useRef({ left: cached?.left, right: cached?.right });
   const cachedSidesStale = Boolean(
-    cached && report && (cached.left !== left || cached.right !== right),
+    report && (comparedSides.current.left !== left || comparedSides.current.right !== right),
   );
+  const canRestore = (leftIsSnapshot || rightIsSnapshot) && !cachedSidesStale;
+  const showingCached = Boolean(report && comparedAt);
 
   // Persist compare state so navigating away does not force a re-export.
   useEffect(() => {
-    if (!containerRoot || !report || !comparedAt) return;
+    if (session !== currentSessionGeneration() || !containerRoot || !report || !comparedAt || cachedSidesStale) return;
     writeClientCompareCache({
       containerRoot,
       left,
@@ -179,6 +192,7 @@ export function ClientContainerDiffView({
   }, [
     applyResult,
     comparedAt,
+    cachedSidesStale,
     containerRoot,
     filter,
     left,
@@ -187,6 +201,7 @@ export function ClientContainerDiffView({
     resolutions,
     right,
     selectedKey,
+    session,
   ]);
 
   const reloadSnapshots = async () => {
@@ -300,7 +315,7 @@ export function ClientContainerDiffView({
     const rightAdd: string[] = [];
     const rightReplace: string[] = [];
     for (const row of report.objects) {
-      if (!isRestorableKind(row.kind)) continue;
+      if (!canRestoreObject(row)) continue;
       const resolution = resolutions[row.key] ?? "unresolved";
       if (resolution === "take-left") {
         if (row.change === "removed" || row.change === "changed") {
@@ -325,12 +340,13 @@ export function ClientContainerDiffView({
     pendingTakes.rightReplace.length;
 
   function setResolution(key: string, value: Resolution) {
+    if (busy) return;
     setResolutions((current) => ({ ...current, [key]: value }));
     setApplyResult(null);
   }
 
   function resolveRows(rows: PackObjectDiff[], value: "keep" | "take-left" | "take-right") {
-    if (rows.length === 0) return;
+    if (busy || rows.length === 0) return;
     setResolutions((current) => {
       const next = { ...current };
       for (const row of rows) {
@@ -374,25 +390,12 @@ export function ClientContainerDiffView({
     try {
       const next = await clientContainerDiff(left, right);
       const stamped = new Date().toISOString();
+      comparedSides.current = { left, right };
       setReport(next);
       setResolutions(defaultResolutions(next.objects));
       setSelectedKey(next.objects[0]?.key ?? null);
       setComparedAt(stamped);
       hydratedFromCache.current = false;
-      if (containerRoot) {
-        writeClientCompareCache({
-          containerRoot,
-          left,
-          right,
-          report: next,
-          resolutions: defaultResolutions(next.objects),
-          selectedKey: next.objects[0]?.key ?? null,
-          filter,
-          query,
-          comparedAt: stamped,
-          applyResult: null,
-        });
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -411,6 +414,30 @@ export function ClientContainerDiffView({
     hydratedFromCache.current = false;
   }
 
+  async function retry(item: RestorePlanItem) {
+    if (!applyResult || !item.liveId || !item.retryStep || !canRestore || mismatch || busy) return;
+    const snapshotId = resolutions[item.key] === "take-left" ? left : right;
+    if (!snapshotId || snapshotId === LIVE) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await clientContainerRestoreApply({
+        snapshotId, mode: "add", keys: [item.key],
+        expectedLiveIds: reviewedIds([item]), retryStep: item.retryStep,
+        restoreAssignments: item.retryStep === "assignments" || item.retryWithAssignments === true,
+      });
+      setApplyResult(mergeRetry(applyResult, next));
+      if (next.items[0]?.status === "applied") {
+        setResolutions((current) => ({ ...current, [item.key]: "keep" }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
   async function applyResolutions() {
     if (!canRestore || mismatch) {
       setError("Open a matching tenant session and include at least one snapshot side.");
@@ -423,37 +450,70 @@ export function ClientContainerDiffView({
     setBusy(true);
     setError(null);
     setApplyResult(null);
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    const items: RestoreApplyResult["items"] = [];
+    const warnings: string[] = [];
+    const reviewed = new Map(report?.objects.map((row) => [row.key, row]));
+    let batchFailed = false;
     try {
-      let added = 0;
-      let updated = 0;
-      let skipped = 0;
-      let failed = 0;
-      const items: RestoreApplyResult["items"] = [];
-      const warnings: string[] = [];
-
       async function runBatch(
         snapshotId: string,
         mode: "add" | "update",
         keys: string[],
       ) {
-        if (!keys.length) return;
+        if (!keys.length || session !== currentSessionGeneration()) return;
+        if (batchFailed) {
+          skipped += keys.length;
+          for (const key of keys) {
+            const row = reviewed.get(key);
+            items.push({
+              key, kind: row?.kind ?? "", displayName: row?.displayName ?? key, status: "skipped",
+              message: "An earlier batch failed. This change was not attempted.",
+            });
+          }
+          return;
+        }
         setProgress(
           mode === "add"
             ? `Adding ${keys.length} from ${snapshotId === left ? "left" : "right"}…`
             : `Updating ${keys.length} from ${snapshotId === left ? "left" : "right"}…`,
         );
-        const result = await clientContainerRestoreApply({
-          snapshotId,
-          mode,
-          keys,
-          restoreAssignments,
-        });
-        added += result.added;
-        updated += result.updated;
-        skipped += result.skipped;
-        failed += result.failed;
-        items.push(...result.items);
-        warnings.push(...result.warnings);
+        try {
+          const expectedLiveIds: Record<string, string> = {};
+          for (const key of keys) {
+            const id = reviewed.get(key)?.sourceId;
+            if (mode === "update" && id) expectedLiveIds[key] = id;
+          }
+          const result = await clientContainerRestoreApply({
+            snapshotId,
+            mode,
+            keys,
+            restoreAssignments,
+            expectedLiveIds,
+          });
+          added += result.added;
+          updated += result.updated;
+          skipped += result.skipped;
+          failed += result.failed;
+          items.push(...result.items.map((item) => item.retryStep
+            ? { ...item, retryWithAssignments: restoreAssignments }
+            : item));
+          warnings.push(...result.warnings);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          failed += keys.length;
+          for (const key of keys) {
+            const row = reviewed.get(key);
+            items.push({
+              key, kind: row?.kind ?? "", displayName: row?.displayName ?? key, status: "failed", message,
+            });
+          }
+          batchFailed = true;
+          setError(message);
+        }
       }
 
       if (leftIsSnapshot) {
@@ -464,33 +524,24 @@ export function ClientContainerDiffView({
         await runBatch(right, "add", pendingTakes.rightAdd);
         await runBatch(right, "update", pendingTakes.rightReplace);
       }
-
-      setApplyResult({
-        mode: "update",
-        snapshotId: leftIsSnapshot ? left : right,
-        items,
-        added,
-        updated,
-        skipped,
-        failed,
-        warnings,
-      });
-      // Mark applied takes as resolved keep so the list settles.
-      setResolutions((current) => {
-        const next = { ...current };
-        for (const key of [
-          ...pendingTakes.leftAdd,
-          ...pendingTakes.leftReplace,
-          ...pendingTakes.rightAdd,
-          ...pendingTakes.rightReplace,
-        ]) {
-          next[key] = "keep";
-        }
-        return next;
-      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      // A later batch can fail even after earlier batches changed the tenant.
+      if (items.length || warnings.length) {
+        setApplyResult({
+          mode: "update",
+          snapshotId: leftIsSnapshot ? left : right,
+          items, added, updated, skipped, failed, warnings,
+        });
+        setResolutions((current) => {
+          const next = { ...current };
+          for (const item of items) {
+            if (item.status === "applied") next[item.key] = "keep";
+          }
+          return next;
+        });
+      }
       setBusy(false);
       setProgress(null);
     }
@@ -631,6 +682,12 @@ export function ClientContainerDiffView({
 
       {report ? (
         <>
+          {report.warnings.length > 0 ? (
+            <details className="client-merge-warnings" role="alert">
+              <summary>Comparison has {report.warnings.length} warning(s). Some differences may be unavailable.</summary>
+              <ul>{report.warnings.map((message, index) => <li key={index}>{message}</li>)}</ul>
+            </details>
+          ) : null}
           <div className="client-merge-toolbar">
             <div className="client-diff-summary">
               <span className="axis-pill axis-pill-warning">{report.summary.changed} conflict</span>
@@ -700,6 +757,21 @@ export function ClientContainerDiffView({
               <span className="axis-pill">{applyResult.skipped} skipped</span>
               <span className="axis-pill axis-pill-danger">{applyResult.failed} failed</span>
             </div>
+          ) : null}
+          {applyResult && (applyResult.failed > 0 || applyResult.skipped > 0) ? (
+            <ul className="client-merge-warnings">
+              {applyResult.items.filter((item) => item.status !== "applied").map((item) => (
+                <li key={item.key}>
+                  {item.displayName} · {item.status} · {item.message || "No changes made."}
+                  {item.liveId && item.retryStep ? (
+                    <WriteActionButton type="button" className="axis-btn"
+                      disabled={busy || mismatch || !canRestore} onClick={() => void retry(item)}>
+                      Retry {item.retryStep}
+                    </WriteActionButton>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
           ) : null}
           {applyResult && applyResult.warnings.length > 0 ? (
             <ul className="client-merge-warnings">
@@ -851,7 +923,7 @@ export function ClientContainerDiffView({
                   leftIsSnapshot={leftIsSnapshot}
                   rightIsSnapshot={rightIsSnapshot}
                   rightIsLive={rightIsLive}
-                  restorable={isRestorableKind(selected.kind)}
+                  restorable={canRestoreObject(selected)}
                   busy={busy}
                   onResolve={(value) => setResolution(selected.key, value)}
                 />
@@ -949,10 +1021,11 @@ function MergeConflictCard({
         </div>
       </div>
 
-      {!restorable ? (
+      {!restorable || createOnly(row.kind) ? (
         <p className="axis-alert axis-alert-info" style={{ margin: "0.75rem" }}>
-          This object type is compared only — restore is limited to Settings Catalog policies and
-          scripts.
+          {createOnly(row.kind)
+            ? "Axis can create a missing object of this type. Existing objects must be edited separately."
+            : "This object type is available for comparison only."}
         </p>
       ) : null}
 

@@ -73,10 +73,10 @@ pub use app_icon::{
 pub use assignments::{
     add_directory_group_member, apply_filter_names, apply_group_metadata, assign_object_assignments,
     assignment_capabilities, assignment_capabilities_for, classify_group_membership,
-    create_directory_group, default_remediation_schedule, drafts_from_graph_assignments, export_directory_groups,
+    checked_assignment_drafts, create_directory_group, default_remediation_schedule, drafts_from_graph_assignments, export_directory_groups,
     list_assignment_filters, list_directory_group_members, list_directory_groups,
     mail_nickname_from_display_name, normalize_assignment_drafts, normalize_assignment_drafts_for,
-    remove_directory_group_member, resolve_directory_groups, search_directory_groups,
+    remove_directory_group_member, resolve_directory_groups, search_directory_devices, search_directory_groups,
     AssignmentCapabilities, AssignmentDraft, AssignmentFilter, AssignmentFilterMode,
     AssignmentIntent, AssignmentTargetKind, CreateDirectoryGroupInput, CreateGroupMembership,
     DirectoryGroup, DirectoryGroupMember, GroupMembershipKind, RemediationScheduleDraft,
@@ -156,7 +156,7 @@ pub use enrollment_restrictions::{
     UpdateEnrollmentPlatformRestrictionsInput,
 };
 pub use environment_report::{
-    generate_environment_report, EnvironmentReport, EnvironmentReportProgress,
+    generate_environment_report, generate_snapshot_report, EnvironmentReport, EnvironmentReportProgress,
     EnvironmentReportSelection,
 };
 pub use feature_updates::{
@@ -184,10 +184,10 @@ pub use remote_help::{
 pub use object_detail::{
     create_tenant_script, fetch_configuration_policy_template, fetch_graph_object_detail,
     list_configuration_policy_templates, update_script_content, ConfigurationPolicyTemplateSummary,
-    CreateTenantScriptInput, GraphObjectDetail, UpdateScriptContentInput,
+    CreateTenantScriptInput, GraphObjectDetail, SnapshotReads, UpdateScriptContentInput,
 };
 pub use object_duplicate::{
-    can_duplicate_kind, copy_display_name, duplicate_graph_object, strip_for_graph_create,
+    can_duplicate_kind, copy_display_name, duplicate_graph_object, duplicate_graph_object_step, DuplicateError, strip_for_graph_create,
     strip_keys, strip_setting_definitions, DuplicatedObject,
 };
 pub use exchange_admin::{
@@ -214,7 +214,7 @@ pub use pack_diff::{
     PackDiffError, PackDiffReport, PackDiffSummary, PackFieldChange, PackObjectDiff,
 };
 pub use pack_export::{
-    dest_dir_from_save_as, export_selected_graph_objects, export_tenant_pack,
+    dest_dir_from_save_as, export_selected_graph_objects, export_snapshot_pack, export_tenant_pack,
     graph_fetch_concurrency, pretty_json, PackExportError, PackExportObject, PackExportOptions,
     PackExportProgress, PackExportResult, SelectedExportResult,
 };
@@ -224,10 +224,10 @@ pub use pack_kits::{
     PackKitsError, PackManifestView, PackWorkspace,
 };
 pub use pack_restore::{
-    apply_kit_apply, apply_restore, import_pack_json_document, import_pack_script_text,
+    apply_kit_apply, apply_restore, import_pack_json_document, preview_policy_set_import, import_pack_script_text,
     kit_apply_selection_preview, list_restore_candidates, plan_kit_apply, plan_restore,
     KitApplyPlan, KitApplyResult, PackImportResult, PackRestoreError, RestoreApplyResult,
-    RestoreCandidate, RestoreItemStatus, RestoreMode, RestorePlan, RestorePlanItem,
+    RestoreCandidate, RestoreItemStatus, RestoreMode, RestoreOptions, RestoreStep, RestorePlan, RestorePlanItem,
 };
 pub use policy_health::{
     fetch_app_install_health, fetch_configuration_policy_health, fetch_device_configuration_devices, index_app_install,

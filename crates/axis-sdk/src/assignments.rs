@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use crate::device_recovery::annotate_scope;
 use crate::graph::{GraphClient, GraphCollection, GraphError};
 
-const GROUP_SELECT: &str = "id,displayName,groupTypes,membershipRule,membershipRuleProcessingState,mail";
+const GROUP_SELECT: &str = "id,displayName,groupTypes,membershipRule,membershipRuleProcessingState,mail,securityEnabled,mailEnabled";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +73,8 @@ pub struct CreateDirectoryGroupInput {
 pub struct DirectoryGroup {
     pub id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub can_add_devices: bool,
     pub membership: GroupMembershipKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub membership_rule: Option<String>,
@@ -133,6 +135,8 @@ pub struct AssignmentDraft {
     pub filter_mode: Option<AssignmentFilterMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intent: Option<AssignmentIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_settings: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_remediation_script: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,7 +218,7 @@ fn schedule_uses_time(kind: RemediationScheduleKind) -> bool {
 
 fn normalize_time_for_ui(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() >= 5 && trimmed.as_bytes().get(2) == Some(&b':') {
+    if trimmed.is_ascii() && trimmed.len() >= 5 && trimmed.as_bytes().get(2) == Some(&b':') {
         trimmed[..5].to_string()
     } else {
         trimmed.to_string()
@@ -299,6 +303,10 @@ fn schedule_to_graph(schedule: &RemediationScheduleDraft) -> Value {
 #[derive(Deserialize)]
 struct GraphGroup {
     id: String,
+    #[serde(rename = "securityEnabled")]
+    security_enabled: Option<bool>,
+    #[serde(rename = "mailEnabled")]
+    mail_enabled: Option<bool>,
     #[serde(rename = "displayName")]
     display_name: String,
     #[serde(default, rename = "groupTypes")]
@@ -321,6 +329,9 @@ impl From<GraphGroup> for DirectoryGroup {
         DirectoryGroup {
             id: group.id,
             display_name: group.display_name,
+            can_add_devices: membership == GroupMembershipKind::Assigned
+                && group.security_enabled == Some(true)
+                && group.mail_enabled == Some(false),
             membership,
             membership_rule: group.membership_rule,
             mail: group.mail,
@@ -376,7 +387,7 @@ pub fn assignment_capabilities_for(
         | "compliancePolicy"
         | "deviceConfiguration"
         | "groupPolicyConfiguration"
-        |         "windowsUpdate:rings"
+        | "windowsUpdate:rings"
         | "windowsUpdate:feature"
         | "windowsUpdate:quality"
         | "windowsUpdate:drivers"
@@ -491,6 +502,125 @@ pub fn drafts_from_graph_assignments(rows: &[Value], include_intent: bool) -> Ve
         .collect()
 }
 
+fn schedule_is_representable(raw: &Value, draft: &RemediationScheduleDraft) -> bool {
+    let written = schedule_to_graph(draft);
+    if raw["interval"] != written["interval"]
+        || raw["@odata.type"].as_str().map(odata_type_name)
+            != Some(odata_type_name(schedule_odata_type(draft.kind)))
+    {
+        return false;
+    }
+    if schedule_uses_time(draft.kind) {
+        let Some(time) = raw["time"].as_str() else { return false };
+        let Some((hour, minute)) = time.get(..5).and_then(|s| s.split_once(':')) else { return false };
+        let suffix = time.get(5..).unwrap_or_default();
+        if !hour.parse::<u8>().is_ok_and(|v| v < 24)
+            || !minute.parse::<u8>().is_ok_and(|v| v < 60)
+            || !(matches!(suffix, "" | ":00") || suffix.strip_prefix(":00.").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b == b'0')))
+            || raw["useUtc"] != written["useUtc"]
+        {
+            return false;
+        }
+    }
+    draft.kind != RemediationScheduleKind::RunOnce
+        || (written["date"].is_string() && raw["date"] == written["date"])
+}
+
+/// A replacement must preserve every target and filter. Display-only conversions may skip rows.
+pub fn checked_assignment_drafts(
+    kind: &str,
+    odata_type: Option<&str>,
+    rows: &[Value],
+) -> Result<Vec<AssignmentDraft>, GraphError> {
+    let mut drafts = checked_assignment_targets(kind, odata_type, rows)?;
+    // Reject replacements that cannot round-trip the app's assignment settings.
+    if kind == "mobileApp" {
+        let spec = assign_spec(kind, "", odata_type)?;
+        for (index, draft) in drafts.iter_mut().enumerate() {
+            let Some(raw) = draft.app_settings.as_mut() else { continue };
+            if draft.intent == Some(AssignmentIntent::Available) && spec.app_settings_kind.is_some() {
+                normalize_available_times(raw);
+            }
+            let body = build_assignment_body(draft, &spec)?;
+            let preserved = draft.app_settings.as_ref().and_then(Value::as_object).is_some_and(|settings| {
+                settings.iter().all(|(key, value)| {
+                    value.is_null() || key.starts_with("@odata.")
+                        || body["settings"].get(key) == Some(value)
+                })
+            });
+            if !preserved {
+                return Err(input_error(format!(
+                    "Assignment {} has app settings this editor cannot preserve. No assignments changed.", index + 1
+                )));
+            }
+        }
+    }
+    Ok(drafts)
+}
+
+/// Undo preserves the original app settings verbatim instead of rebuilding them from a draft.
+pub(crate) fn checked_assignment_targets(
+    kind: &str,
+    odata_type: Option<&str>,
+    rows: &[Value],
+) -> Result<Vec<AssignmentDraft>, GraphError> {
+    let caps = assignment_capabilities_for(kind, odata_type);
+    let mut drafts = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let invalid = || input_error(format!("Assignment {} cannot be replaced without losing targeting, intent or schedule data.", index + 1));
+        if assignment_from_policy_set(row) {
+            return Err(input_error("An assignment is inherited. Edit it on the policy set instead."));
+        }
+        let draft = draft_from_graph_assignment(row, caps.supports_intent).ok_or_else(invalid)?;
+        let target = &row["target"];
+        let ty = target["@odata.type"].as_str().map(odata_type_name).unwrap_or("");
+        let group = matches!(draft.target_kind, AssignmentTargetKind::Group | AssignmentTargetKind::ExclusionGroup);
+        let has_group = draft.group_id.as_deref().is_some_and(|id| !id.trim().is_empty());
+        let filter = &target["deviceAndAppManagementAssignmentFilterId"];
+        let mode = &target["deviceAndAppManagementAssignmentFilterType"];
+        if !matches!(ty, "" | "deviceAndAppManagementAssignmentTarget" | "allLicensedUsersAssignmentTarget"
+            | "allDevicesAssignmentTarget" | "groupAssignmentTarget" | "exclusionGroupAssignmentTarget")
+            || (!target["@odata.type"].is_null() && !target["@odata.type"].is_string())
+            || group != has_group || (!group && !target["groupId"].is_null())
+            || (caps.supports_intent && !matches!(row["intent"].as_str(), Some("available" | "required" | "uninstall")))
+            || (!caps.supports_intent && (!row["intent"].is_null() || !row["settings"].is_null()))
+            || (!row["source"].is_null() && !row["source"].as_str().is_some_and(|source| source.eq_ignore_ascii_case("direct")))
+            || (draft.target_kind == AssignmentTargetKind::ExclusionGroup && draft.run_schedule.is_some())
+            || (!filter.is_null() && !filter.is_string())
+            || filter.as_str().is_some_and(is_real_assignment_filter_id) != draft.filter_id.is_some()
+            || draft.filter_id.is_some() != draft.filter_mode.is_some()
+            || (!mode.is_null() && !matches!(mode.as_str(), Some("" | "none" | "include" | "exclude")))
+            || (matches!(mode.as_str(), Some("include" | "exclude")) && draft.filter_mode.is_none())
+            || draft.run_schedule.as_ref().is_some_and(|schedule| !schedule_is_representable(&row["runSchedule"], schedule))
+            || (!row["runSchedule"].is_null() && draft.run_schedule.is_none())
+            || (!row["runRemediationScript"].is_null() && draft.run_remediation_script.is_none())
+            || (caps.supports_schedule && draft.target_kind != AssignmentTargetKind::ExclusionGroup
+                && (draft.run_schedule.is_none() || draft.run_remediation_script.is_none()))
+            || (!caps.supports_schedule && (draft.run_schedule.is_some() || draft.run_remediation_script.is_some()))
+        {
+            return Err(invalid());
+        }
+        drafts.push(draft);
+    }
+    validate_draft_targets(kind, odata_type, &drafts)?;
+    Ok(drafts)
+}
+
+fn validate_draft_targets(kind: &str, odata_type: Option<&str>, drafts: &[AssignmentDraft]) -> Result<(), GraphError> {
+    let caps = assignment_capabilities_for(kind, odata_type);
+    if drafts.iter().any(|draft| {
+        let exclusion = draft.target_kind == AssignmentTargetKind::ExclusionGroup;
+        (exclusion && is_enrollment_status_page_odata(odata_type))
+            || (draft.target_kind == AssignmentTargetKind::AllDevices && !caps.supports_all_devices)
+            || (draft.target_kind == AssignmentTargetKind::AllUsers && !caps.supports_all_users)
+            || draft.filter_id.is_some() != draft.filter_mode.is_some()
+            || draft.filter_id.as_deref().is_some_and(|id| exclusion || !caps.supports_filters || !is_real_assignment_filter_id(id))
+    }) {
+        return Err(input_error("This policy cannot represent every assignment or filter. No assignments changed."));
+    }
+    Ok(())
+}
+
 fn is_real_assignment_filter_id(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -538,6 +668,7 @@ fn draft_from_graph_assignment(row: &Value, include_intent: bool) -> Option<Assi
         None
     };
 
+    let app_settings = row.get("settings").filter(|v| include_intent && !v.is_null()).cloned();
     let mut draft = if odata.contains("allLicensedUsersAssignmentTarget") {
         AssignmentDraft {
             target_kind: AssignmentTargetKind::AllUsers,
@@ -548,6 +679,7 @@ fn draft_from_graph_assignment(row: &Value, include_intent: bool) -> Option<Assi
             filter_name: None,
             filter_mode,
             intent,
+            app_settings,
             run_remediation_script: None,
             run_schedule: None,
         }
@@ -561,6 +693,7 @@ fn draft_from_graph_assignment(row: &Value, include_intent: bool) -> Option<Assi
             filter_name: None,
             filter_mode,
             intent,
+            app_settings,
             run_remediation_script: None,
             run_schedule: None,
         }
@@ -574,6 +707,7 @@ fn draft_from_graph_assignment(row: &Value, include_intent: bool) -> Option<Assi
             filter_name: None,
             filter_mode: None,
             intent,
+            app_settings,
             run_remediation_script: None,
             run_schedule: None,
         }
@@ -591,6 +725,7 @@ fn draft_from_graph_assignment(row: &Value, include_intent: bool) -> Option<Assi
             filter_name: None,
             filter_mode,
             intent,
+            app_settings,
             run_remediation_script: None,
             run_schedule: None,
         }
@@ -797,6 +932,7 @@ pub async fn create_directory_group(
         CreateGroupMembership::DynamicUser => GroupMembershipKind::DynamicUser,
         CreateGroupMembership::DynamicDevice => GroupMembershipKind::DynamicDevice,
     };
+    group.can_add_devices = group.membership == GroupMembershipKind::Assigned;
     if group.membership != GroupMembershipKind::Assigned {
         group.membership_rule = body
             .get("membershipRule")
@@ -862,6 +998,30 @@ fn map_group_member(raw: &Value) -> Option<DirectoryGroupMember> {
             .map(str::to_string),
         device_id: raw.get("deviceId").and_then(Value::as_str).map(str::to_string),
     })
+}
+
+pub async fn search_directory_devices(
+    access_token: &str,
+    query: &str,
+) -> Result<Vec<DirectoryGroupMember>, GraphError> {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let escaped = query.replace('\'', "''");
+    let filter = format!("startswith(displayName,'{escaped}')");
+    let path = format!(
+        "/devices?$filter={}&$select=id,displayName,operatingSystem,deviceId&$top=25",
+        urlencoding::encode(&filter)
+    );
+    let page = GraphClient::new()
+        .fetch_plain::<GraphCollection<Value>>(access_token, &path, "v1.0")
+        .await
+        .map_err(|error| annotate_scope(error, "Device.Read.All"))?;
+    Ok(page.value.iter().filter_map(map_group_member).map(|mut device| {
+        device.kind = "device".into();
+        device
+    }).collect())
 }
 
 /// List a group's direct members. Dynamic groups resolve their own membership,
@@ -1064,12 +1224,11 @@ pub async fn assign_object_assignments(
             permission_related: false,
         });
     }
-    let mut drafts = drafts.to_vec();
-    normalize_assignment_drafts_for(kind, object_odata_type, &mut drafts);
+    validate_draft_targets(kind, object_odata_type, drafts)?;
     // Deployment profiles have no /assign collection replace. Intune posts each
     // target to the assignments navigation: { "target": { "@odata.type", "groupId" } }.
     if kind == "autopilotProfile" {
-        return assign_autopilot_profile_assignments(access_token, id, &drafts).await;
+        return assign_autopilot_profile_assignments(access_token, id, drafts).await;
     }
     let spec = assign_spec(kind, id, object_odata_type)?;
     let assignments: Vec<Value> = drafts
@@ -1086,6 +1245,17 @@ pub async fn assign_object_assignments(
     GraphClient::new()
         .post_no_content(access_token, &spec.path, "beta", &body)
         .await
+        .map_err(|mut error| {
+            if kind == "mobileApp" {
+                if let GraphError::Request { message, .. } = &mut error {
+                    let app = object_odata_type.unwrap_or("unknown app type");
+                    let settings = body["mobileAppAssignments"][0]["settings"]["@odata.type"]
+                        .as_str().unwrap_or("no assignment settings");
+                    *message = format!("POST /beta/{} ({app}, {settings}) · {message}", spec.path.trim_start_matches('/'));
+                }
+            }
+            error
+        })
 }
 
 /// Replace direct assignments on a deployment profile the way Intune does:
@@ -1100,33 +1270,25 @@ async fn assign_autopilot_profile_assignments(
     let collection =
         format!("/deviceManagement/windowsAutopilotDeploymentProfiles/{enc}/assignments");
     let existing: Vec<Value> = client
-        .fetch_all_pages(access_token, &collection, "beta", 500)
+        .fetch_all_pages(access_token, &collection, "beta", usize::MAX)
         .await?;
     let desired: Vec<Value> = drafts
         .iter()
         .map(|draft| target_from_draft(draft, false))
         .collect::<Result<_, _>>()?;
 
-    for row in &existing {
-        if autopilot_assignment_from_policy_set(row) {
+    let direct: Vec<_> = existing.into_iter().filter(|row| !assignment_from_policy_set(row)).collect();
+    checked_assignment_drafts("autopilotProfile", None, &direct)?;
+    let mut removals = Vec::new();
+    for row in &direct {
+        if desired.iter().any(|target| assignment_targets_match(target, &row["target"])) {
             continue;
         }
-        let Some(current) = row.get("target") else {
-            continue;
-        };
-        if desired
-            .iter()
-            .any(|target| assignment_targets_match(target, current))
-        {
-            continue;
-        }
-        let Some(assignment_id) = row
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
+        let assignment_id = row["id"].as_str().filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| input_error("An existing assignment is missing its ID. No assignments changed."))?;
+        removals.push(assignment_id);
+    }
+    for assignment_id in removals {
         let enc_id = urlencoding::encode(assignment_id);
         client
             .delete(access_token, &format!("{collection}/{enc_id}"), "beta")
@@ -1134,12 +1296,7 @@ async fn assign_autopilot_profile_assignments(
     }
 
     for target in &desired {
-        let already = existing.iter().any(|row| {
-            !autopilot_assignment_from_policy_set(row)
-                && row
-                    .get("target")
-                    .is_some_and(|current| assignment_targets_match(target, current))
-        });
+        let already = direct.iter().any(|row| assignment_targets_match(target, &row["target"]));
         if already {
             continue;
         }
@@ -1155,7 +1312,7 @@ async fn assign_autopilot_profile_assignments(
     Ok(())
 }
 
-fn autopilot_assignment_from_policy_set(row: &Value) -> bool {
+fn assignment_from_policy_set(row: &Value) -> bool {
     row.get("source")
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -1368,6 +1525,57 @@ fn assign_spec(
     })
 }
 
+// Graph can return these fields on read but rejects them on Available writes.
+pub(crate) fn normalize_available_times(settings: &mut Value) {
+    let Some(fields) = settings.as_object_mut() else { return };
+    if let Some(time) = fields.get_mut("installTimeSettings") {
+        if let Some(values) = time.as_object_mut() {
+            values.remove("useLocalTime");
+            values.remove("deadlineDateTime");
+            if values.iter().any(|(key, value)| !key.starts_with("@odata.") && !value.is_null()) {
+                return;
+            }
+        } else if !time.is_null() {
+            return;
+        }
+        fields.remove("installTimeSettings");
+    }
+}
+
+fn validate_app_settings(settings: &Value) -> Result<(), GraphError> {
+    let time = &settings["installTimeSettings"];
+    if !time.is_null() {
+        if !time.is_object() || (!time["useLocalTime"].is_null() && !time["useLocalTime"].is_boolean()) {
+            return Err(input_error("Invalid app installation time settings."));
+        }
+        let parse = |key: &str| {
+            if time[key].is_null() {
+                return Ok(None);
+            }
+            time[key].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(Some).ok_or_else(|| input_error("Invalid app assignment date."))
+        };
+        if let (Some(start), Some(end)) = (parse("startDateTime")?, parse("deadlineDateTime")?) {
+            if start > end {
+                return Err(input_error("The deadline cannot be earlier than availability."));
+            }
+        }
+    }
+    let restart = &settings["restartSettings"];
+    if !restart.is_null() {
+        let grace = restart["gracePeriodInMinutes"].as_u64().unwrap_or(0);
+        if !(1..=20160).contains(&grace) {
+            return Err(input_error("Restart grace must be 1 to 20,160 minutes."));
+        }
+        for key in ["countdownDisplayBeforeRestartInMinutes", "restartNotificationSnoozeDurationInMinutes"] {
+            if !restart[key].is_null() && !restart[key].as_u64().is_some_and(|n| n <= grace) {
+                return Err(input_error("Restart countdown and snooze must fit within the grace period."));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_assignment_body(draft: &AssignmentDraft, spec: &AssignSpec) -> Result<Value, GraphError> {
     let mut body = json!({
         "@odata.type": spec.assignment_odata,
@@ -1383,7 +1591,7 @@ fn build_assignment_body(draft: &AssignmentDraft, spec: &AssignSpec) -> Result<V
         body.as_object_mut()
             .expect("object")
             .insert("intent".into(), json!(intent));
-        let settings = match spec.app_settings_kind {
+        let mut settings = match spec.app_settings_kind {
             Some("winget") => json!({
                 "@odata.type": "#microsoft.graph.winGetAppAssignmentSettings",
                 "notifications": "showAll",
@@ -1405,7 +1613,28 @@ fn build_assignment_body(draft: &AssignmentDraft, spec: &AssignSpec) -> Result<V
             }),
             _ => Value::Null,
         };
+        if let Some(raw) = &draft.app_settings {
+            let fields = raw.as_object().ok_or_else(|| input_error("Invalid app assignment settings."))?;
+            if let Some(defaults) = settings.as_object_mut() {
+                if let Some(ty) = fields.get("@odata.type") {
+                    if ty.as_str().map(odata_type_name) != defaults["@odata.type"].as_str().map(odata_type_name) {
+                        return Err(input_error("Assignment settings do not match the app type."));
+                    }
+                }
+                for (key, value) in fields {
+                    if !key.starts_with("@odata.") {
+                        defaults.insert(key.clone(), value.clone());
+                    }
+                }
+            } else if fields.values().any(|value| !value.is_null()) {
+                return Err(input_error("Unsupported app assignment settings."));
+            }
+        }
         if !settings.is_null() {
+            if intent == "available" {
+                normalize_available_times(&mut settings);
+            }
+            validate_app_settings(&settings)?;
             body.as_object_mut()
                 .expect("object")
                 .insert("settings".into(), settings);
@@ -1636,6 +1865,7 @@ mod tests {
                 filter_name: None,
                 filter_mode: None,
                 intent: None,
+                app_settings: None,
                 run_remediation_script: None,
                 run_schedule: None,
             },
@@ -1672,6 +1902,7 @@ mod tests {
                 filter_name: None,
                 filter_mode: None,
                 intent: None,
+                app_settings: None,
                 run_remediation_script: None,
                 run_schedule: None,
             },
@@ -1684,6 +1915,7 @@ mod tests {
                 filter_name: None,
                 filter_mode: None,
                 intent: None,
+                app_settings: None,
                 run_remediation_script: None,
                 run_schedule: None,
             },
@@ -1696,6 +1928,7 @@ mod tests {
                 filter_name: None,
                 filter_mode: None,
                 intent: None,
+                app_settings: None,
                 run_remediation_script: None,
                 run_schedule: None,
             },
@@ -1721,6 +1954,7 @@ mod tests {
                 filter_name: None,
                 filter_mode: None,
                 intent: None,
+                app_settings: None,
                 run_remediation_script: None,
                 run_schedule: None,
             },
@@ -1733,6 +1967,7 @@ mod tests {
                 filter_name: None,
                 filter_mode: None,
                 intent: None,
+                app_settings: None,
                 run_remediation_script: None,
                 run_schedule: None,
             },

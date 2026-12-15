@@ -66,36 +66,37 @@ export function TenantOverview({
   const appFailed = failures.appFailedDeviceCount;
   const configFailed = failures.configNoncompliantDevices + failures.configErrorDevices;
   const failureTotal = (appFailed ?? 0) + configFailed;
-  const failuresKnown = appFailed != null || configFailed > 0;
+  const failuresKnown = appFailed != null && devices.complete && !failures.warning;
+  const conflictsKnown = !error && !conflicts.warning;
   const stalePct = pct(devices.stale, total);
   const encryptionReported = devices.encryptionReported ?? 0;
-  const encryptedPct = encryptionReported > 0 ? pct(devices.encrypted ?? 0, encryptionReported) : null;
-  const rate = compliance.ratePercent;
+  const encryptedPct = devices.complete && encryptionReported > 0 ? pct(devices.encrypted ?? 0, encryptionReported) : null;
+  const rate = devices.complete ? compliance.ratePercent : null;
 
   const kpis: Kpi[] = [
     {
       label: "Compliant",
       base: `Target ${COMPLIANCE_TARGET}%`,
       value: rate == null ? "—" : `${rate}%`,
-      unit: `of ${count(total)}`,
+      unit: devices.complete ? `of ${count(total)}` : "Unavailable",
       fill: rate ?? 0,
       tick: COMPLIANCE_TARGET,
       tone: rate == null || rate >= COMPLIANCE_TARGET ? "quiet" : "warn",
-      foot: `${count(compliance.noncompliant)} noncompliant`,
+      foot: devices.complete ? `${count(compliance.noncompliant)} noncompliant` : "",
       state: rate == null ? "" : rate >= COMPLIANCE_TARGET ? "Healthy" : "Below target",
-      tip: `${count(compliance.compliant)} compliant · ${count(compliance.noncompliant)} noncompliant · ${count(compliance.inGracePeriod)} in grace period · ${count(compliance.unknown)} unknown`,
+      tip: devices.complete ? `${count(compliance.compliant)} compliant · ${count(compliance.noncompliant)} noncompliant · ${count(compliance.inGracePeriod)} in grace period · ${count(compliance.unknown)} unknown` : "Managed device inventory unavailable",
       href: "/intune/devices/compliance",
     },
     {
       label: "Stale",
       base: `No sync ${STALE_DEVICE_DAYS} d`,
-      value: count(devices.stale),
+      value: devices.complete ? count(devices.stale) : "—",
       unit: "devices",
       fill: stalePct,
       tick: STALE_LIMIT,
       tone: stalePct > STALE_LIMIT ? "warn" : "quiet",
-      foot: `${stalePct.toFixed(1)}% of fleet`,
-      state: stalePct > STALE_LIMIT ? `Over ${STALE_LIMIT}%` : "Healthy",
+      foot: devices.complete ? `${stalePct.toFixed(1)}% of fleet` : "Unavailable",
+      state: !devices.complete || total === 0 ? "" : stalePct > STALE_LIMIT ? `Over ${STALE_LIMIT}%` : "Healthy",
       tip: `Managed devices with no check-in for ${STALE_DEVICE_DAYS} days`,
       href: "/intune/devices/all",
     },
@@ -106,32 +107,32 @@ export function TenantOverview({
       unit: "devices",
       fill: failureTotal > 0 ? 100 : 0,
       tone: failureTotal > 0 ? "bad" : "quiet",
-      foot: `${appFailed == null ? "—" : count(appFailed)} apps · ${count(configFailed)} config`,
+      foot: `${appFailed == null ? "—" : count(appFailed)} apps · ${devices.complete ? count(configFailed) : "—"} config`,
       state: failureTotal > 0 ? "Act" : failuresKnown ? "Clear" : "",
       tip: failures.warning || "Devices with a failed app install, or a configuration error or noncompliant state",
       href: "/intune/apps",
     },
     {
       label: "Conflicts",
-      base: "Settings",
-      value: count(conflicts.summaryCount),
-      unit: "settings",
+      base: "Policies",
+      value: !conflictsKnown && !conflicts.summaryCount ? "—" : count(conflicts.summaryCount),
+      unit: conflictsKnown ? "policies" : "reported",
       fill: conflicts.summaryCount > 0 ? 100 : 0,
       tone: conflicts.summaryCount > 0 ? "bad" : "quiet",
-      foot: `${count(conflicts.devicesImpacted)} devices`,
-      state: conflicts.summaryCount > 0 ? "Act" : "Clear",
-      tip: conflicts.warning || "Settings set to different values by two or more policies",
+      foot: conflictsKnown ? `${count(conflicts.devicesImpacted)} device reports` : "Incomplete",
+      state: conflicts.summaryCount > 0 ? "Act" : conflictsKnown ? "Clear" : "",
+      tip: conflicts.warning || "Policies with at least one device reporting a conflict",
       href: "/intune/policies/device-configuration",
     },
     {
       label: "Encrypted",
       base: `Target ${ENCRYPTION_TARGET}%`,
       value: encryptedPct == null ? "—" : `${Math.round(encryptedPct)}%`,
-      unit: `of ${count(encryptionReported)}`,
+      unit: devices.complete ? `of ${count(encryptionReported)}` : "Unavailable",
       fill: encryptedPct ?? 0,
       tick: ENCRYPTION_TARGET,
       tone: encryptedPct == null || encryptedPct >= ENCRYPTION_TARGET ? "quiet" : "warn",
-      foot: `${count(devices.encrypted ?? 0)} encrypted`,
+      foot: devices.complete ? `${count(devices.encrypted ?? 0)} encrypted` : "",
       state: encryptedPct == null ? "" : encryptedPct >= ENCRYPTION_TARGET ? "Healthy" : "Below target",
       tip: "Devices reporting BitLocker or FileVault encryption",
       href: "/intune/devices/all",
@@ -156,10 +157,10 @@ export function TenantOverview({
       key: `conflict-${item.id}`,
       tone: "bad",
       item: item.label,
-      detail: `${item.settingCount} setting${item.settingCount === 1 ? "" : "s"} conflict`,
+      detail: item.settingCount ? `${item.settingCount} setting${item.settingCount === 1 ? "" : "s"} in conflict` : "Device conflict",
       area: "Conflict",
       count: item.deviceCheckinsImpacted,
-      tip: `${item.policyCount} policies`,
+      tip: item.policyCount === 1 ? "1 policy" : `${item.policyCount} policies`,
       action: "Open policies",
       href: "/intune/policies/device-configuration",
     })),
@@ -261,48 +262,55 @@ export function TenantOverview({
       />
 
       {error ? <div className="axis-alert axis-alert-warning">Graph request failed. {error}</div> : null}
+      {!devices.complete ? (
+        <div className="axis-alert axis-alert-warning">Device inventory is incomplete. Fleet totals and health ratings are unavailable.</div>
+      ) : null}
 
       <KpiTiles kpis={kpis} />
 
       <div className="ov-split">
-        <AttentionTable issues={issues} />
+        <AttentionTable issues={issues} incomplete={!devices.complete || !conflictsKnown || !failuresKnown} />
         <TenantHealthColumn {...health} />
       </div>
 
-      <div className="ov-shares">
-        <ShareCard title="Windows releases" base={`${count(windowsTotal)} devices`} rows={releaseRows} />
-        <ShareCard title="Compliance" base={`${count(total)} devices`} rows={complianceRows} />
-        <ShareCard title="Ownership" base={`${count(total)} devices`} rows={ownershipRows} />
-      </div>
+      {devices.complete ? (
+        <div className="ov-shares">
+          <ShareCard title="Windows releases" base={`${count(windowsTotal)} devices`} rows={releaseRows} />
+          <ShareCard title="Compliance" base={`${count(total)} devices`} rows={complianceRows} />
+          <ShareCard title="Ownership" base={`${count(total)} devices`} rows={ownershipRows} />
+        </div>
+      ) : null}
 
       <div className="ov-split ov-split-even">
-        <section className="ov-card" aria-label="Enrollments">
-          <div className="ov-card-head">
-            <h2>Enrollments</h2>
-            <span>30 days</span>
-            <span className="ov-card-head-end">
-              <span className="ov-strong">{count(enrolledTotal)}</span> · {count(enrolledWeek)} this week
-            </span>
-          </div>
-          <div className="ov-enroll" role="img" aria-label={`Enrollments per day for the last 30 days, ${enrolledTotal} in total`}>
-            {enrolled.map((value, index) => {
-              const offset = enrolled.length - 1 - index;
-              return (
-                <span
-                  key={index}
-                  className={offset === 0 ? "is-today" : undefined}
-                  style={{ height: `${Math.max(2, (value / enrolledPeak) * 100)}%` }}
-                  title={`${dayLabel(offset)}: ${value} enrolled`}
-                />
-              );
-            })}
-          </div>
-          <div className="ov-row-line ov-axis">
-            <span>{dayLabel(enrolled.length - 1)}</span>
-            <span>{dayLabel(Math.floor(enrolled.length / 2))}</span>
-            <span>Today</span>
-          </div>
-        </section>
+        {devices.complete ? (
+          <section className="ov-card" aria-label="Enrollments">
+            <div className="ov-card-head">
+              <h2>Enrollments</h2>
+              <span>30 days</span>
+              <span className="ov-card-head-end">
+                <span className="ov-strong">{count(enrolledTotal)}</span> · {count(enrolledWeek)} this week
+              </span>
+            </div>
+            <div className="ov-enroll" role="img" aria-label={`Enrollments per day for the last 30 days, ${enrolledTotal} in total`}>
+              {enrolled.map((value, index) => {
+                const offset = enrolled.length - 1 - index;
+                return (
+                  <span
+                    key={index}
+                    className={offset === 0 ? "is-today" : undefined}
+                    style={{ height: `${Math.max(2, (value / enrolledPeak) * 100)}%` }}
+                    title={`${dayLabel(offset)}: ${value} enrolled`}
+                  />
+                );
+              })}
+            </div>
+            <div className="ov-row-line ov-axis">
+              <span>{dayLabel(enrolled.length - 1)}</span>
+              <span>{dayLabel(Math.floor(enrolled.length / 2))}</span>
+              <span>Today</span>
+            </div>
+          </section>
+        ) : null}
 
         <section className="ov-card" aria-label="Recent activity">
           <div className="ov-card-head">

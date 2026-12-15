@@ -10,6 +10,7 @@ import {
   diffSettingDrafts,
   draftMatchesGraphDefault,
   draftValueSummary,
+  groupRowEdits,
   instancesReadyForGraph,
   isFreeformSettingsCatalogPolicy,
   settingDraftSaveError,
@@ -17,7 +18,8 @@ import {
   settingsCatalogPlatformFromGraph,
   type SettingValueDraft,
 } from "../../lib/catalog";
-import { formatCatalogSettingRows } from "../../lib/catalogSettingDisplay";
+import { useConfiguredSearch } from "./useConfiguredSearch";
+import { formatCatalogSettingRows, type FormattedSettingChild } from "../../lib/catalogSettingDisplay";
 import {
   settingEditIsDirty,
   usePersistedPolicySettingsDraft,
@@ -29,7 +31,6 @@ import {
   listCatalogCategories,
   loadCategorySettings,
   pauseCatalogIndex,
-  removeSettingsFromPolicy,
 } from "../../lib/tauri";
 import type { ReactNode } from "react";
 import { CatalogSettingInstances } from "./CatalogSettingInstances";
@@ -88,7 +89,9 @@ export function PolicySettingsEditor({
   const [catalogById, setCatalogById] = useState<Record<string, CatalogSettingDetail>>({});
   const [confirmSave, setConfirmSave] = useState(false);
   const [addFromSearch, setAddFromSearch] = useState(false);
-  const [showUnconfigured, setShowUnconfigured] = useState(false);
+  const { needle, searchField } = useConfiguredSearch(policyId);
+  const [includeUnconfigured, setShowUnconfigured] = useState(false);
+  const showUnconfigured = includeUnconfigured && !needle;
   useEffect(() => {
     setAdding(false);
     setAddFromSearch(false);
@@ -306,22 +309,17 @@ export function PolicySettingsEditor({
     setError(null);
     setMessage(null);
     try {
-      if (pending.length > 0) {
-        const instances = instancesReadyForGraph(
-          pending.map((edit) => ({
-            instance: buildSettingInstance(edit.detail, edit.draft, edit.dependents),
-            detail: edit.detail,
-            byId: { ...byId, ...catalogById, ...edit.dependents },
-          })),
-        );
-        if (instances.length === 0) throw new Error("Could not build a Graph payload for these settings.");
-        const response = await addSettingsToPolicy(policyId, instances);
-        if (response.error) throw new Error(response.error);
-      }
-      if (removeIds.length > 0) {
-        const response = await removeSettingsFromPolicy(policyId, removeIds);
-        if (response.error) throw new Error(response.error);
-      }
+      const instances = instancesReadyForGraph(
+        pending.map((edit) => ({
+          instance: buildSettingInstance(edit.detail, edit.draft, edit.dependents),
+          detail: edit.detail,
+          byId: { ...byId, ...catalogById, ...edit.dependents },
+        })),
+        undefined,
+        true,
+      );
+      const response = await addSettingsToPolicy(policyId, instances, removeIds, groupRowEdits(pending));
+      if (response.error) throw new Error(response.error);
       const parts: string[] = [];
       if (pending.length === 1) parts.push(`saved “${pending[0].detail.displayName}”`);
       else if (pending.length > 1) parts.push(`saved ${pending.length} settings`);
@@ -400,6 +398,15 @@ export function PolicySettingsEditor({
     ));
   }
 
+  function childMatches(child: FormattedSettingChild): boolean {
+    return [child.label, child.value].some((text) => text.toLowerCase().includes(needle))
+      || Boolean(child.children?.some(childMatches));
+  }
+  const visibleRows = !needle ? formatted : formatted.filter((row) =>
+    [row.displayName, row.definitionId, row.valueSummary, categoryLabel(detailFor(row.definitionId)?.categoryId)]
+      .some((text) => text.toLowerCase().includes(needle)) || row.children.some(childMatches),
+  );
+
   const focusDetail = focusId ? detailFor(focusId) : undefined;
   const focusRow = focusId ? formatted.find((row) => row.definitionId === focusId) : undefined;
   const focusEdit = focusId ? edits[focusId] : undefined;
@@ -467,7 +474,7 @@ export function PolicySettingsEditor({
         >
           Add settings
         </button>
-        {unconfigured.length > 0 ? (
+        {!needle && unconfigured.length > 0 ? (
           <button
             type="button"
             className="axis-btn"
@@ -623,7 +630,9 @@ export function PolicySettingsEditor({
           ) : null}
         </section>
       ) : null}
-      {formatted.length > 0 || pendingAdds.length > 0 || (showUnconfigured && unconfigured.length > 0) ? (
+      {formatted.length > 0 && searchField}
+      {needle && !visibleRows.length && <p role="status" className="muted">No configured settings match your search.</p>}
+      {visibleRows.length > 0 || pendingAdds.length > 0 || (showUnconfigured && unconfigured.length > 0) ? (
         <div className="setting-editor-wrap">
         <div className="setting-editor-body">
         <div className="setting-groups">
@@ -677,7 +686,7 @@ export function PolicySettingsEditor({
               </div>
             </li>
           ) })),
-          ...formatted.map((row) => {
+          ...visibleRows.map((row) => {
             const instance =
               settings
                 .map((item) => settingInstanceFromRow(item))
@@ -928,7 +937,7 @@ export function PolicySettingsEditor({
         {contextColumn}
         </div>
         </div>
-      ) : unconfigured.length > 0 ? (
+      ) : needle ? null : unconfigured.length > 0 ? (
         <p className="muted">
           No settings are configured on this policy yet. Show not configured settings to add from the
           template, or use Add setting.

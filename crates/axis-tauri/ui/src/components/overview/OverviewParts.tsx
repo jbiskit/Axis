@@ -150,20 +150,22 @@ export function AttentionTable({
   issues,
   countLabel = "Devices",
   loading,
+  incomplete = false,
 }: {
   issues: Issue[];
   countLabel?: string;
   loading?: boolean;
+  incomplete?: boolean;
 }) {
   const sorted = [...issues].sort((a, b) => SEVERITY[a.tone] - SEVERITY[b.tone]);
   return (
     <section className="ov-card ov-attention" aria-label="Needs attention">
       <div className="ov-card-head">
         <h2>Needs attention</h2>
-        <span>{sorted.length === 0 ? (loading ? "Checking…" : "Nothing") : plural(sorted.length, "item")}</span>
+        <span>{sorted.length === 0 ? (loading ? "Checking…" : incomplete ? "Incomplete" : "Nothing") : plural(sorted.length, "item")}</span>
       </div>
       {sorted.length === 0 ? (
-        <p className="ov-empty">{loading ? "Loading…" : "All clear"}</p>
+        <p className="ov-empty">{loading ? "Loading…" : incomplete ? "Some checks are unavailable." : "All clear"}</p>
       ) : (
         <div className="ov-table-scroll">
           <table className="ov-table">

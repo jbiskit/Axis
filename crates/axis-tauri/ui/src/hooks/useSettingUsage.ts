@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSessionRequest } from "./useSessionRequest";
 import {
   fetchSettingUsageIndex,
   type SettingUsage,
@@ -19,19 +20,25 @@ type CacheEntry = { tenantKey: string; index: SettingUsageIndex; loadedAt: numbe
 let cache: CacheEntry | null = null;
 let inflight: { tenantKey: string; promise: Promise<CacheEntry> } | null = null;
 
+export function clearSettingUsage(): void {
+  cache = null;
+  inflight = null;
+}
+
 function load(tenantKey: string, force: boolean): Promise<CacheEntry> {
   if (!force && cache?.tenantKey === tenantKey) return Promise.resolve(cache);
   if (!force && inflight?.tenantKey === tenantKey) return inflight.promise;
-  const promise = fetchSettingUsageIndex().then((response) => {
+  const promise: Promise<CacheEntry> = fetchSettingUsageIndex().then((response) => {
     if (!response.index) throw new Error(response.error ?? "Setting usage could not be read.");
     const entry = { tenantKey, index: response.index, loadedAt: Date.now() };
-    cache = entry;
+    if (inflight?.promise === promise) cache = entry;
     return entry;
   });
   inflight = { tenantKey, promise };
-  void promise.finally(() => {
+  const finish = () => {
     if (inflight?.promise === promise) inflight = null;
-  });
+  };
+  void promise.then(finish, finish);
   return promise;
 }
 
@@ -53,25 +60,25 @@ export function useSettingUsage(tenantKey = "current", enabled = true): SettingU
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const beginRead = useSessionRequest(enabled ? tenantKey : null);
   const run = useCallback(
     (force: boolean) => {
+      const current = beginRead();
+      if (!current()) return;
       setLoading(true);
       setError(null);
       load(tenantKey, force)
-        .then(setEntry)
-        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-        .finally(() => setLoading(false));
+        .then((next) => { if (current()) setEntry(next); })
+        .catch((err) => { if (current()) setError(err instanceof Error ? err.message : String(err)); })
+        .finally(() => { if (current()) setLoading(false); });
     },
-    [tenantKey],
+    [beginRead, tenantKey],
   );
 
   useEffect(() => {
-    if (!enabled) return;
-    if (cache?.tenantKey === tenantKey) {
-      setEntry(cache);
-      return;
-    }
-    run(false);
+    setEntry((entry) => entry?.tenantKey === tenantKey ? entry : null);
+    if (enabled) run(false);
+    else setLoading(false);
   }, [enabled, tenantKey, run]);
 
   const byDefinition = useMemo(

@@ -28,6 +28,8 @@ pub struct PolicySettingIssue {
     pub setting: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setting_instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_value: Option<String>,
@@ -413,6 +415,7 @@ fn apply_conflict_summaries(
                         setting_name: setting.clone(),
                         setting: Some(setting),
                         setting_instance_id: None,
+                        item_id: None,
                         state: "conflict".into(),
                         current_value: None,
                         error_description: None,
@@ -537,21 +540,23 @@ async fn fetch_configuration_policies_report(
         "UserId",
     ];
     let bodies = [
-        serde_json::json!({ "select": [], "filter": filter_portal, "skip": 0, "top": 50 }),
-        serde_json::json!({ "select": select_portal, "filter": filter_portal, "skip": 0, "top": 50 }),
-        serde_json::json!({ "select": [], "filter": filter_device_only, "top": 50 }),
+        serde_json::json!({ "select": [], "filter": filter_portal, "orderBy": ["PolicyName asc"] }),
+        serde_json::json!({ "select": [], "filter": filter_portal }),
+        serde_json::json!({ "select": select_portal, "filter": filter_portal }),
+        serde_json::json!({ "select": [], "filter": filter_device_only }),
     ];
 
     let mut last_error: Option<GraphError> = None;
     let mut payload: Option<IntuneReportPayload> = None;
     for body in bodies {
-        match client
-            .post_intune_report::<IntuneReportPayload>(
-                access_token,
-                "/deviceManagement/reports/getConfigurationPoliciesReportForDevice",
-                &body,
-            )
-            .await
+        match fetch_intune_report_pages(
+            client,
+            access_token,
+            "/deviceManagement/reports/getConfigurationPoliciesReportForDevice",
+            body,
+            200,
+        )
+        .await
         {
             Ok(value) => {
                 payload = Some(value);
@@ -609,6 +614,7 @@ async fn fetch_configuration_policies_report(
                 setting_name: "Policy status".into(),
                 setting: Some("PolicyStatus".into()),
                 setting_instance_id: None,
+                item_id: None,
                 state: state.clone(),
                 current_value: status_code.map(|value| value.to_string()),
                 error_description: if state == "conflict" {
@@ -703,6 +709,7 @@ fn map_setting_issue(
         setting_name,
         setting: json_str(raw, "setting"),
         setting_instance_id: json_str(raw, "settingInstanceId"),
+        item_id: json_str(raw, "itemId"),
         state,
         current_value: json_str(raw, "currentValue"),
         error_description: json_str(raw, "errorDescription"),
@@ -1046,7 +1053,7 @@ pub async fn fetch_policy_setting_issues(
                 access_token,
                 "/deviceManagement/reports/getConfigurationSettingsReport",
                 body,
-                50,
+                200,
             )
             .await
             {
@@ -1158,6 +1165,7 @@ pub async fn fetch_policy_setting_issues(
         let setting_instance_id = report_string(&row, "SettingInstanceId");
         issues.push(PolicySettingIssue {
             setting_name,
+            item_id: json_str(&row, "ItemId"),
             setting: if setting_id.is_empty() {
                 if setting_instance_id.is_empty() {
                     None

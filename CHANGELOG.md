@@ -4,11 +4,35 @@ Notable user-facing changes to Axis are recorded here.
 
 ## [Unreleased]
 
-Add release notes here before preparing the next version.
-
 ### Added
 
+- Device conflicts show contributing policies and their configured values. Review the impact before aligning values, removing settings or excluding groups across multiple policies.
+- Policy sets open on their members. Search, add or remove members in bulk and open supported policies for editing. JSON imports check for missing, duplicate or ambiguous members before creating a set.
+- Search configured settings by name, category, value or Graph ID in Settings Catalog and template-backed policies.
+- Bulk assignment updates add missing targets by default. Choose **Update existing assignments** to change matching targets, **Replace a group** to move assignments while keeping their settings, or **Replace all assignments** to overwrite or clear the selected lists. Review shows each policy's changes before saving.
 - Hovering a named location in a Conditional Access policy's inspector (Conditions → Locations) or in the network column of the policy viewer shows its details. For an IP location that's its ranges and whether it's trusted. For a country location it's the countries, whether unknown countries are included, and the lookup method. Long lists scroll.
+
+### Changed
+
+- Overview loads independent sections together. The title-bar search loads tenant lists on demand, shares results with the corresponding screens and skips unrelated lists for a `type:` filter.
+- The device list requests up to 501 rows at once to show the first 500 and indicate when more are available. Bulk scope-tag previews read four objects at a time and stop queuing reads when closed.
+- Object inspectors, comparisons, restore lookups and exports overlap independent reads. Axis reuses Graph connections and spaces out related requests when Graph asks it to wait. If Graph requests a delay longer than two minutes, Axis asks you to retry later. A stalled Graph GET times out after two minutes.
+- Client snapshots reuse complete object details from the pack when building the report. The saved HTML and Markdown stay in the snapshot folder. The desktop receives their paths, counts and warnings.
+
+### Fixed
+
+- Bulk policy set exports include their members so they can be imported into another tenant.
+- Bulk setting removals and edits check the complete list against the policy's setting count, preventing false HTTP 502 errors when Graph reports only the first page's size.
+- Assignment edits, copies and restores now read every page and stop if any target, filter or schedule cannot be preserved. Missing assignments leave existing targeting alone. Only an explicit empty list can clear assignments during restore. Older snapshots at a former collection limit may need to be exported again.
+- Snapshots, live comparisons and restore lookups now cover the full inventory, including scripts. Axis reports unavailable families and avoids treating unread objects as missing.
+- Restore checks for existing compliance policies, Group Policy configurations, Windows Update profiles and endpoint security intents. It blocks ambiguous matches and rechecks the reviewed ID before updating. Group Policy and endpoint security intents support creation only. Restoring update ring settings leaves pause and rollback actions alone.
+- Compare and Apply now use the same object keys for Autopilot and Group Policy, treat both halves of a remediation script as one change and report unresolved selections.
+- A failed Group Policy definition or assignment step now shows the affected object and a retry for that step. A partial write no longer counts as applied.
+- Undo checks all pages of assignments for changes and refuses to restore an incomplete history entry.
+- Win32 uploads now use the exact package reviewed for each version and dependency. Axis stops if it changed or disappeared. If an older folder contains multiple packages, attach the intended file to select it.
+- Settings Catalog saves now apply edits, additions and removals in one validated update, preserving untouched settings and group rows.
+- Overview and Intune health reports now read beyond 5,000 records and flag incomplete results instead of presenting them as tenant totals.
+- Signing out or switching sessions clears search, device, inventory and inspector data. Delayed responses from the previous session can no longer refill those views.
 
 ## [0.1.14] - 2026-12-08
 

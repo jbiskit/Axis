@@ -1,3 +1,4 @@
+import { useSessionRequest } from "../../hooks/useSessionRequest";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { closeThisWindow, popOutObject } from "../../lib/popout";
 import {
@@ -255,6 +256,7 @@ function defaultInspectorTab(kind: string): InspectorTab {
   if (kind === "script:remediation" || kind.startsWith("script:platform-")) return "status";
   if (
     kind === "configurationPolicy" ||
+    kind === "policySet" ||
     kind === "compliancePolicy" ||
     kind === "groupPolicyConfiguration" ||
     kind.startsWith("script:")
@@ -332,6 +334,10 @@ export function GraphObjectInspector({
 }) {
   const readOnly = useReadOnly();
   const cached = readCachedObjectDetail(kind, id);
+  const identity = `${kind}\0${id}`;
+  const beginDetail = useSessionRequest(identity);
+  const beginAssignments = useSessionRequest(identity);
+  const beginScriptSave = useSessionRequest(identity);
   const [detail, setDetail] = useState<GraphObjectDetail | null>(cached);
   const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
@@ -352,7 +358,7 @@ export function GraphObjectInspector({
   const [headerMenu, setHeaderMenu] = useState<ContextMenuState>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const current = beginDetail();
     const hit = readCachedObjectDetail(kind, id);
     setError(null);
     setAssignOpen(false);
@@ -374,7 +380,7 @@ export function GraphObjectInspector({
     }
     void fetchGraphObjectDetail(kind, id)
       .then((response) => {
-        if (cancelled) return;
+        if (!current()) return;
         if (response.detail) {
           writeCachedObjectDetail(response.detail);
           setDetail(response.detail);
@@ -386,18 +392,15 @@ export function GraphObjectInspector({
         }
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (!current()) return;
         if (hit) return;
         setDetail(null);
         setError(err instanceof Error ? err.message : "Failed to load object");
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (current()) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [kind, id]);
+  }, [kind, id, beginDetail]);
 
   const assignments = useMemo(
     () => (Array.isArray(detail?.assignments) ? detail.assignments : []),
@@ -405,20 +408,20 @@ export function GraphObjectInspector({
   );
 
   useEffect(() => {
-    let cancelled = false;
+    const current = beginAssignments();
+    if (detail && (detail.kind !== kind || detail.id !== id)) return;
     const cachedDrafts = readCachedAssignmentDrafts(kind, id);
     if (cachedDrafts) {
       setAssignmentDrafts(cachedDrafts);
       setAssignmentsLoading(false);
     }
     if (!detail || assignments.length === 0) {
-      if (!cachedDrafts) {
+      if (detail || !cachedDrafts) {
         setAssignmentDrafts([]);
         setAssignmentsLoading(false);
+        if (detail && current()) writeCachedAssignmentDrafts(kind, id, []);
       }
-      return () => {
-        cancelled = true;
-      };
+      return;
     }
     if (!cachedDrafts) setAssignmentsLoading(true);
     void loadAssignmentWorkspace(
@@ -427,28 +430,28 @@ export function GraphObjectInspector({
       text(asRecord(detail.object)?.["@odata.type"]),
     )
       .then((response) => {
-        if (cancelled) return;
+        if (!current()) return;
         setAssignmentDrafts(response.drafts);
         writeCachedAssignmentDrafts(kind, id, response.drafts);
       })
       .catch(() => {
-        if (cancelled) return;
+        if (!current()) return;
         if (!cachedDrafts) setAssignmentDrafts([]);
       })
       .finally(() => {
-        if (!cancelled) setAssignmentsLoading(false);
+        if (current()) setAssignmentsLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [kind, detail?.id, assignments]);
+  }, [kind, id, detail?.id, detail?.kind, assignments, beginAssignments]);
 
   const reloadDetail = useCallback(async () => {
+    const current = beginDetail();
+    if (!current()) return;
     clearCachedObject(kind, id);
     setLoading(true);
     setError(null);
     try {
       const response = await fetchGraphObjectDetail(kind, id);
+      if (!current()) return;
       if (response.detail) {
         writeCachedObjectDetail(response.detail);
         setDetail(response.detail);
@@ -458,11 +461,12 @@ export function GraphObjectInspector({
       }
       setError(response.error);
     } catch (err: unknown) {
+      if (!current()) return;
       setError(err instanceof Error ? err.message : "Failed to load object");
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [id, kind]);
+  }, [id, kind, beginDetail]);
 
   useEffect(() => {
     function onRefresh(event: Event) {
@@ -614,7 +618,8 @@ export function GraphObjectInspector({
   useInspectorDirty(`script:${kind}:${id}`, dirty);
 
   const saveScripts = useCallback(async () => {
-    if (!detail) return;
+    const current = beginScriptSave();
+    if (!detail || !current()) return;
     setSaveBusy(true);
     setSaveError(null);
     setSaveMessage(null);
@@ -633,6 +638,7 @@ export function GraphObjectInspector({
           scriptInfo?.isRemediation || scriptInfo?.isCompliance ? detectionText : null,
         remediationScriptText: scriptInfo?.isRemediation ? remediationText : null,
       });
+      if (!current()) return;
       if (!response.ok) {
         setSaveError(response.error ?? "Save failed");
         return;
@@ -666,11 +672,12 @@ export function GraphObjectInspector({
       requestObjectRefresh(detail.id);
       setSaveMessage("Saved to Graph.");
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Save failed");
+      if (current()) setSaveError(err instanceof Error ? err.message : "Save failed");
     } finally {
-      setSaveBusy(false);
+      if (current()) setSaveBusy(false);
     }
   }, [
+    beginScriptSave,
     detectionText,
     detail,
     remediationText,
@@ -951,6 +958,8 @@ export function GraphObjectInspector({
                   {assignmentDrafts.map((draft, index) => (
                     <li key={`${draft.targetKind}:${draft.groupId ?? index}`} className="assignment-row">
                       {summarizeAssignmentDraft(draft, {
+                        supportsIntent: kind === "mobileApp",
+                        objectOdataType: text(asRecord(detail?.object)?.["@odata.type"]),
                         supportsSchedule: supportsRemediationSchedule,
                       })}
                     </li>
@@ -1120,7 +1129,9 @@ export function GraphObjectInspector({
                 <AssignmentFilterEditor id={detail.id} object={asRecord(detail.object)} />
               ) : null}
               {kind === "policySet" ? (
-                <PolicySetEditor id={detail.id} object={asRecord(detail.object)} items={policySetItems} />
+                Array.isArray(extrasRecord?.items) ? (
+                  <PolicySetEditor key={detail.id} id={detail.id} object={asRecord(detail.object)} items={policySetItems} />
+                ) : <div role="alert" className="axis-alert axis-alert-danger">Graph did not return the members. Refresh before editing this set.</div>
               ) : kind === "compliancePolicy" ? (
                 <ComplianceSettingsView
                   policyId={detail.id}

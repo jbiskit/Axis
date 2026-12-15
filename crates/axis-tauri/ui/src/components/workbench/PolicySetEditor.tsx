@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { popOutObject } from "../../lib/popout";
 import { requestObjectRefresh } from "../../lib/inspectorCache";
 import { useInspectorDirty } from "../../lib/inspectorDrafts";
 import { READ_ONLY_WRITE_HINT, useReadOnly } from "../../lib/readOnly";
@@ -13,7 +14,17 @@ import {
 import { SelectCheckbox } from "./PolicyBulkAssign";
 import { useInspectorSaveAction } from "./inspectorSave";
 
-export type SetItem = PolicySetItemInput & { name: string };
+const memberKinds: Record<string, string> = {
+  deviceManagementConfigurationPolicyPolicySetItem: "configurationPolicy",
+  deviceConfigurationPolicySetItem: "deviceConfiguration",
+  deviceCompliancePolicyPolicySetItem: "compliancePolicy",
+  windowsAutopilotDeploymentProfilePolicySetItem: "autopilotProfile",
+  windows10EnrollmentCompletionPageConfigurationPolicySetItem: "enrollmentConfiguration",
+  enrollmentRestrictionsConfigurationPolicySetItem: "enrollmentConfiguration",
+  mobileAppPolicySetItem: "mobileApp",
+};
+
+export type SetItem = PolicySetItemInput & { name: string; status?: string };
 export type SetDraft = Omit<PolicySetInput, "id" | "items"> & { items: SetItem[] };
 
 /** App intents, named as on the app assignment editor (Graph `installIntent`). */
@@ -28,6 +39,7 @@ const str = (value: unknown) => (typeof value === "string" ? value : "");
 
 export function setDraft(object: Record<string, unknown> | null, items: unknown[]): SetDraft {
   return {
+    expectedLastModifiedDateTime: str(object?.lastModifiedDateTime) || undefined,
     displayName: str(object?.displayName),
     description: str(object?.description),
     roleScopeTags: [],
@@ -37,6 +49,7 @@ export function setDraft(object: Record<string, unknown> | null, items: unknown[
       return {
         itemType,
         payloadId: str(row.payloadId),
+        status: str(row.status),
         name: str(row.displayName) || str(row.payloadId),
         ...(itemType === "mobileAppPolicySetItem" ? { intent: str(row.intent) || "required" } : {}),
       };
@@ -70,6 +83,7 @@ export function PolicySetFields({
   candidates,
   candidatesError,
   tags,
+  viewing = false,
   disabled,
   onChange,
 }: {
@@ -77,6 +91,7 @@ export function PolicySetFields({
   candidates: PolicySetCandidates | null;
   candidatesError: string | null;
   tags?: RoleScopeTag[] | null;
+  viewing?: boolean;
   disabled: boolean;
   onChange: (next: SetDraft) => void;
 }) {
@@ -84,45 +99,37 @@ export function PolicySetFields({
   const title = disabled ? READ_ONLY_WRITE_HINT : undefined;
   const sections = useMemo(() => [...new Set((candidates?.sections ?? []).map((section) => section.name))], [candidates]);
   const sectionOf = (itemType: string) => candidates?.sections.find((section) => section.itemType === itemType)?.name ?? itemType;
-  const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [adding, setAdding] = useState<Set<string>>(new Set());
+  const [all, setAll] = useState(tags !== undefined);
   const [section, setSection] = useState("");
   const [query, setQuery] = useState("");
-  const active = section || sections[0] || "";
+  const [openError, setOpenError] = useState("");
   const inSet = new Set(draft.items.map((item) => item.payloadId.toLowerCase()));
-  const needle = query.trim().toLowerCase();
-  const available = (candidates?.items ?? []).filter(
-    (row) => row.section === active && !inSet.has(row.id.toLowerCase()) && (!needle || row.name.toLowerCase().includes(needle)),
-  );
-  const ordered = [...draft.items].sort(
-    (a, b) =>
-      (sections.indexOf(sectionOf(a.itemType)) + 1 || 999) - (sections.indexOf(sectionOf(b.itemType)) + 1 || 999) ||
-      a.name.localeCompare(b.name),
-  );
-  const toggle = (ids: Set<string>, id: string) => {
-    const next = new Set(ids);
-    if (!next.delete(id)) next.add(id);
-    return next;
-  };
-
-  function addChecked() {
-    const rows = (candidates?.items ?? []).filter((row) => adding.has(row.id) && !inSet.has(row.id.toLowerCase()));
-    set({
-      items: [
-        ...draft.items,
-        ...rows.map((row) => ({
-          itemType: row.itemType,
-          payloadId: row.id,
-          name: row.name || row.id,
+  const rows = [...draft.items];
+  if (all && !viewing) {
+    for (const row of candidates?.items ?? []) {
+      if (!inSet.has(row.id.toLowerCase())) {
+        rows.push({
+          itemType: row.itemType, payloadId: row.id, name: row.name || row.id,
           ...(row.itemType === "mobileAppPolicySetItem" ? { intent: "required" } : {}),
-        })),
-      ],
-    });
-    setAdding(new Set());
+        });
+      }
+    }
+  }
+  const needle = query.trim().toLowerCase();
+  const visible = rows.filter((item) =>
+    (!section || sectionOf(item.itemType) === section) && item.name.toLowerCase().includes(needle)
+  ).sort((a, b) => a.name.localeCompare(b.name));
+  const included = (item: SetItem) => inSet.has(item.payloadId.toLowerCase());
+  const count = visible.filter(included).length;
+  function changeMembership(items: SetItem[], add: boolean) {
+    const ids = new Set(items.map((item) => item.payloadId));
+    set({ items: add ? [...draft.items, ...items.filter((item) => !included(item))]
+      : draft.items.filter((item) => !ids.has(item.payloadId)) });
   }
 
   return (
-    <div className="stack" style={{ gap: "0.75rem" }}>
+    <div className="stack policy-set-fields" style={{ gap: "0.75rem" }}>
+      {!viewing && <>
       <label className="device-field">
         Policy set name
         <input className="axis-input" value={draft.displayName} disabled={disabled} title={title} onChange={(event) => set({ displayName: event.target.value })} />
@@ -155,122 +162,58 @@ export function PolicySetFields({
         </div>
       ) : null}
 
-      <div className="stack" style={{ gap: "0.4rem" }}>
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-          <strong style={{ flex: 1 }}>Items ({draft.items.length})</strong>
-          <button
-            type="button"
-            className="axis-btn"
-            disabled={disabled || checked.size === 0}
-            title={title}
-            onClick={() => {
-              set({ items: draft.items.filter((item) => !checked.has(item.payloadId)) });
-              setChecked(new Set());
-            }}
-          >
-            Remove{checked.size ? ` (${checked.size})` : ""}
-          </button>
-        </div>
-        {ordered.length === 0 ? <p className="muted">No items yet.</p> : null}
-        {ordered.length > 0 ? (
-          <table className="axis-table">
-            <thead>
-              <tr>
-                <th className="axis-table-check">
-                  <SelectCheckbox
-                    checked={checked.size === draft.items.length}
-                    indeterminate={checked.size > 0}
-                    disabled={disabled}
-                    label="Select all items"
-                    onChange={() => setChecked(checked.size === draft.items.length ? new Set() : new Set(draft.items.map((item) => item.payloadId)))}
-                  />
-                </th>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Intent</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ordered.map((item) => (
-                <tr key={item.payloadId}>
-                  <td className="axis-table-check">
-                    <SelectCheckbox
-                      checked={checked.has(item.payloadId)}
-                      disabled={disabled}
-                      label={`Select ${item.name}`}
-                      onChange={() => setChecked(toggle(checked, item.payloadId))}
-                    />
-                  </td>
-                  <td>{item.name}</td>
-                  <td className="muted">{sectionOf(item.itemType)}</td>
-                  <td>
-                    {item.itemType === "mobileAppPolicySetItem" ? (
-                      <select
-                        className="axis-input"
-                        value={item.intent ?? "required"}
-                        disabled={disabled}
-                        title={title}
-                        onChange={(event) =>
-                          set({ items: draft.items.map((row) => (row.payloadId === item.payloadId ? { ...row, intent: event.target.value } : row)) })
-                        }
-                      >
-                        {INTENTS.some(([value]) => value === item.intent) ? null : <option value={item.intent}>{item.intent}</option>}
-                        {INTENTS.map(([value, label]) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : null}
+      </>}
+      <div className="policy-set-tools">
+        {viewing ? <strong>Members ({draft.items.length})</strong> : (
+          <div className="axis-seg">
+            <button type="button" className={`axis-seg-btn${!all ? " is-active" : ""}`} aria-pressed={!all} onClick={() => setAll(false)}>In set ({draft.items.length})</button>
+            <button type="button" className={`axis-seg-btn${all ? " is-active" : ""}`} aria-pressed={all} onClick={() => setAll(true)}>All items</button>
+          </div>
+        )}
+        <input type="search" className="axis-input" placeholder="Find a policy, app or profile" aria-label="Search items" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <select className="axis-input" aria-label="Item type" value={section} onChange={(e) => setSection(e.target.value)}>
+          <option value="">All types</option>
+          {sections.map((name) => <option key={name}>{name}</option>)}
+        </select>
       </div>
-
-      <div className="stack" style={{ gap: "0.4rem" }}>
-        <strong>Add items</strong>
-        {candidatesError ? <div className="axis-alert axis-alert-danger">{candidatesError}</div> : null}
-        {candidates?.warnings.length ? <div className="axis-alert">Graph didn't list: {candidates.warnings.join("; ")}</div> : null}
-        {!candidates && !candidatesError ? <p className="muted">Loading apps, policies and profiles…</p> : null}
-        {candidates ? (
-          <>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <select
-                className="axis-input"
-                value={active}
-                disabled={disabled}
-                onChange={(event) => {
-                  setSection(event.target.value);
-                  setAdding(new Set());
-                }}
-              >
-                {sections.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <input className="axis-input" placeholder="Search" value={query} disabled={disabled} onChange={(event) => setQuery(event.target.value)} />
-              <button type="button" className="axis-btn axis-btn-primary" disabled={disabled || adding.size === 0} title={title} onClick={addChecked}>
-                Add{adding.size ? ` (${adding.size})` : ""}
-              </button>
-            </div>
-            <div className="scope-tag-list" style={{ maxHeight: "14rem", overflow: "auto" }}>
-              {available.length === 0 ? <p className="muted">Nothing else to add from {active}.</p> : null}
-              {available.map((row) => (
-                <label key={row.id} className="scope-tag-row">
-                  <input type="checkbox" checked={adding.has(row.id)} disabled={disabled} onChange={() => setAdding(toggle(adding, row.id))} />
-                  <span>{row.name || row.id}</span>
-                </label>
+      {!viewing && <p className="muted">Checked items belong to this set. Unchecking removes only the membership when you save.</p>}
+      {openError && <div role="alert" className="axis-alert axis-alert-danger">{openError}</div>}
+      {candidatesError && <div className="axis-alert axis-alert-danger">{candidatesError}</div>}
+      {all && !viewing && candidates?.warnings.length ? <div className="axis-alert">{candidates.warnings.join("; ")}</div> : null}
+      {all && !viewing && !candidates && !candidatesError && <p className="muted">Loading apps, policies and profiles…</p>}
+      {!viewing && visible.length > 0 && (
+        <div className="policy-set-row">
+          <SelectCheckbox checked={count === visible.length} indeterminate={count > 0 && count < visible.length}
+            disabled={disabled} label="Include all visible items" onChange={() => changeMembership(visible, count !== visible.length)} />
+          <strong>{count} of {visible.length} visible items included</strong>
+        </div>
+      )}
+      <div className="policy-set-members">
+        {!visible.length && (candidates || viewing || !all) && <p className="muted">{!all && !draft.items.length ? "No members in this set." : "No matching items."}</p>}
+        {visible.map((item) => {
+          const kind = memberKinds[item.itemType];
+          return (
+            <div className="policy-set-row" key={item.payloadId}>
+              {!viewing && <SelectCheckbox checked={included(item)} disabled={disabled} label={`Include ${item.name}`}
+                onChange={() => changeMembership([item], !included(item))} />}
+              <div className="policy-set-name" title={item.payloadId}>
+                {item.name}
+                <div className="muted">{sectionOf(item.itemType)}{item.status && item.status !== "success" ? ` · ${item.status}` : ""}</div>
+              </div>
+              {item.intent && included(item) && (viewing ? <span>{item.intent}</span> : (
+                <select className="axis-input" aria-label={`Intent for ${item.name}`} value={item.intent} disabled={disabled}
+                  onChange={(e) => set({ items: draft.items.map((row) => row === item ? { ...row, intent: e.target.value } : row) })}>
+                  {!INTENTS.some(([value]) => value === item.intent) && <option>{item.intent}</option>}
+                  {INTENTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
               ))}
+              {kind && viewing && <button type="button" className="axis-btn" onClick={() => {
+                setOpenError("");
+                void popOutObject(kind, item.payloadId, item.name).catch((err) => setOpenError(String(err)));
+              }}>{!disabled && (kind === "configurationPolicy" || kind === "compliancePolicy") ? "Edit policy" : "Open"}</button>}
             </div>
-          </>
-        ) : null}
+          );
+        })}
       </div>
     </div>
   );
@@ -279,6 +222,7 @@ export function PolicySetFields({
 /** Inspector editor: name, description and items of an existing set. Assignments use the Assignments tab. */
 export function PolicySetEditor({ id, object, items }: { id: string; object: Record<string, unknown> | null; items: unknown[] }) {
   const readOnly = useReadOnly();
+  const [editing, setEditing] = useState(false);
   const baseline = useMemo(() => setDraft(object, items), [object, items]);
   const [draft, setDraftState] = useState(baseline);
   const [busy, setBusy] = useState(false);
@@ -288,10 +232,11 @@ export function PolicySetEditor({ id, object, items }: { id: string; object: Rec
 
   useEffect(() => {
     setDraftState(baseline);
+    setEditing(false);
     setError(null);
   }, [baseline, id]);
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+  const dirty = editing && JSON.stringify(draft) !== JSON.stringify(baseline);
   useInspectorDirty(`policy-set:${id}`, dirty);
 
   async function save() {
@@ -300,6 +245,7 @@ export function PolicySetEditor({ id, object, items }: { id: string; object: Rec
     setMessage(null);
     try {
       await savePolicySet({ id, ...toInput(draft) });
+      setEditing(false);
       setMessage("Saved the policy set to Intune.");
       requestObjectRefresh(id);
     } catch (err) {
@@ -324,7 +270,22 @@ export function PolicySetEditor({ id, object, items }: { id: string; object: Rec
         </div>
       ) : null}
       {message ? <div className="axis-alert axis-alert-info">{message}</div> : null}
+      <div className="device-actions">
+        {editing ? <>
+          <button type="button" className="axis-btn" disabled={busy} onClick={() => {
+            setDraftState(baseline);
+            setEditing(false);
+            setError(null);
+          }}>Cancel</button>
+          <button type="button" className="axis-btn axis-btn-primary" disabled={busy || !dirty || readOnly || !draft.displayName.trim()} onClick={() => void save()}>
+            {busy ? "Saving…" : "Save policy set"}
+          </button>
+        </> : <button type="button" className="axis-btn axis-btn-primary" disabled={readOnly} title={readOnly ? READ_ONLY_WRITE_HINT : undefined}
+          onClick={() => { setEditing(true); setMessage(null); }}>Edit policy set</button>}
+      </div>
+      {!editing && draft.description && <p className="muted">{draft.description}</p>}
       <PolicySetFields
+        viewing={!editing}
         draft={draft}
         candidates={candidates.data}
         candidatesError={candidates.error}

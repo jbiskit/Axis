@@ -1,6 +1,7 @@
 export type TenantGlance = {
   organizationName: string | null;
   devices: {
+    complete: boolean;
     total: number;
     byOs: Record<string, number>;
     byCompliance: Record<string, number>;

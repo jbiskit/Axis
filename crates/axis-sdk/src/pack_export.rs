@@ -1,10 +1,6 @@
 use crate::graph::{GraphClient, GraphError};
-use crate::inventory::{
-    fetch_autopilot_profiles, fetch_compliance_policies, fetch_configuration_policies,
-    fetch_endpoint_security_intents, fetch_group_policy_configurations, fetch_tenant_scripts,
-    fetch_windows_update_policies, CatalogPolicySummary, TenantScriptSummary, WindowsUpdatePolicy,
-};
-use crate::object_detail::{fetch_graph_object_detail, GraphObjectDetail};
+use crate::inventory::{as_policy, as_script, as_windows_update, pack_rows, CatalogPolicySummary, TenantScriptSummary, WindowsUpdatePolicy};
+use crate::object_detail::{fetch_graph_object_detail, GraphObjectDetail, SnapshotReads};
 use chrono::Utc;
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -16,7 +12,6 @@ use thiserror::Error;
 use urlencoding::encode;
 
 const AXIS_EXPORT_SCHEMA: &str = "axis.pack.artifact/v1";
-const SETTINGS_PAGE_MAX: usize = 1000;
 /// Parallel Graph detail fetches during pack export / live compare.
 const DEFAULT_EXPORT_CONCURRENCY: usize = 12;
 const MAX_EXPORT_CONCURRENCY: usize = 32;
@@ -146,6 +141,7 @@ struct PreparedExportFile {
     ext: String,
     bytes: Vec<u8>,
     catalog: bool,
+    assignment_warning: Option<String>,
 }
 
 enum PreparedExport {
@@ -163,8 +159,8 @@ enum PreparedExport {
     },
 }
 
-/// Parallel Graph detail fetches during pack export, live compare, and environment reports.
-/// Override with `AXIS_EXPORT_CONCURRENCY` (1–32). Default 12.
+/// Parallel object jobs for exports and reports. Each can issue multiple requests
+/// within GraphClient's shared HTTP limit. AXIS_EXPORT_CONCURRENCY accepts 1–32 (default 12).
 pub fn graph_fetch_concurrency() -> usize {
     std::env::var("AXIS_EXPORT_CONCURRENCY")
         .ok()
@@ -198,11 +194,11 @@ enum PrepareNamed {
     Skipped(String),
 }
 
-async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> PreparedExport {
+async fn run_export_job(reads: &SnapshotReads<'_>, job: ExportJob, exported_at: &str) -> PreparedExport {
     match job {
         ExportJob::Catalog(policy) => {
             let label = policy.name.clone();
-            match prepare_catalog_policy(token, &policy, exported_at).await {
+            match prepare_catalog_policy(reads, &policy, exported_at).await {
                 Ok(files) => PreparedExport::Files { label, files },
                 Err(error) => PreparedExport::Warning {
                     label,
@@ -212,7 +208,7 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
         }
         ExportJob::Script(script) => {
             let label = script.display_name.clone();
-            match prepare_script(token, &script, exported_at).await {
+            match prepare_script(reads, &script, exported_at).await {
                 Ok(files) => PreparedExport::Files { label, files },
                 Err(error) => PreparedExport::Warning {
                     label,
@@ -223,7 +219,7 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
         ExportJob::Compliance(policy) => {
             let label = policy.name.clone();
             match prepare_named_graph(
-                token,
+                reads,
                 "compliancePolicy",
                 &policy,
                 pack_platform_from_graph(policy.platforms.as_deref(), policy.odata_type.as_deref()),
@@ -243,7 +239,7 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
         }
         ExportJob::EndpointSecurity(policy) => {
             let label = policy.name.clone();
-            match prepare_endpoint_security(token, &policy, exported_at).await {
+            match prepare_endpoint_security(reads.token, &policy, exported_at).await {
                 Ok(files) => PreparedExport::Files { label, files },
                 Err(error) => PreparedExport::Warning {
                     label,
@@ -253,7 +249,7 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
         }
         ExportJob::WindowsUpdate(policy) => {
             let label = policy.name.clone();
-            match prepare_windows_update(token, &policy, exported_at).await {
+            match prepare_windows_update(reads, &policy, exported_at).await {
                 Ok(files) => PreparedExport::Files { label, files },
                 Err(error) => PreparedExport::Warning {
                     label,
@@ -264,7 +260,7 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
         ExportJob::Autopilot(policy) => {
             let label = policy.name.clone();
             match prepare_named_graph(
-                token,
+                reads,
                 "autopilotProfile",
                 &policy,
                 Some("windows"),
@@ -285,7 +281,7 @@ async fn run_export_job(token: &str, job: ExportJob, exported_at: &str) -> Prepa
         ExportJob::GroupPolicy(policy) => {
             let label = policy.name.clone();
             match prepare_named_graph(
-                token,
+                reads,
                 "groupPolicyConfiguration",
                 &policy,
                 Some("windows"),
@@ -313,11 +309,22 @@ pub async fn export_tenant_pack<F>(
     admin: &crate::exchange_write::AdminTokens,
     dest: &Path,
     options: PackExportOptions,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<PackExportResult, PackExportError>
 where
     F: FnMut(PackExportProgress),
 {
+    export_snapshot_pack(&SnapshotReads::standalone(access_token), admin, dest, options, on_progress).await
+}
+
+pub async fn export_snapshot_pack(
+    reads: &SnapshotReads<'_>,
+    admin: &crate::exchange_write::AdminTokens,
+    dest: &Path,
+    options: PackExportOptions,
+    mut on_progress: impl FnMut(PackExportProgress),
+) -> Result<PackExportResult, PackExportError> {
+    let access_token = reads.token;
     if dest.as_os_str().is_empty() {
         return Err(PackExportError::Message(
             "Choose a folder for the exported pack.".into(),
@@ -358,68 +365,61 @@ where
         &format!("Listing tenant objects (then up to {concurrency} parallel fetches)…"),
     ));
 
-    let (
-        catalog_result,
-        scripts_result,
-        compliance_result,
-        intents_result,
-        windows_update_result,
-        autopilot_result,
-        group_policy_result,
-    ) = tokio::join!(
-        fetch_configuration_policies(access_token),
-        fetch_tenant_scripts(access_token),
-        fetch_compliance_policies(access_token),
-        fetch_endpoint_security_intents(access_token),
-        fetch_windows_update_policies(access_token),
-        fetch_autopilot_profiles(access_token),
-        fetch_group_policy_configurations(access_token),
-    );
-
-    let catalog = list_or_warn("Settings Catalog", catalog_result, &mut warnings);
-    let scripts = list_or_warn("Scripts", scripts_result, &mut warnings);
-    let compliance = list_or_warn("Compliance policies", compliance_result, &mut warnings);
-    let intents = list_or_warn("Endpoint Security", intents_result, &mut warnings);
-    let windows_update = list_or_warn("Windows Update", windows_update_result, &mut warnings);
-    let autopilot = list_or_warn("Autopilot profiles", autopilot_result, &mut warnings);
-    let group_policy = list_or_warn("Group Policy", group_policy_result, &mut warnings);
-
-    let total = (catalog.len()
-        + scripts.len()
-        + compliance.len()
-        + intents.len()
-        + windows_update.len()
-        + autopilot.len()
-        + group_policy.len()) as u32;
-
-    let token = access_token.to_string();
-    let exported_at_owned = exported_at.clone();
-
-    let mut jobs = Vec::with_capacity(total as usize);
-    jobs.extend(catalog.into_iter().map(ExportJob::Catalog));
-    jobs.extend(scripts.into_iter().map(ExportJob::Script));
-    jobs.extend(compliance.into_iter().map(ExportJob::Compliance));
-    jobs.extend(intents.into_iter().map(ExportJob::EndpointSecurity));
-    jobs.extend(windows_update.into_iter().map(ExportJob::WindowsUpdate));
-    for profile in autopilot {
-        jobs.push(ExportJob::Autopilot(CatalogPolicySummary {
-            id: profile.id,
-            name: profile.display_name,
-            description: profile.description,
-            platforms: Some("windows".into()),
-            technologies: None,
-            setting_count: None,
-            created_date_time: profile.created_date_time,
-            last_modified_date_time: profile.last_modified_date_time,
-            is_assigned: None,
-            template_family: None,
-            template_id: None,
-            template_display_name: None,
-            odata_type: profile.odata_type,
-            priority: None,
-        }));
+    let client = GraphClient::new();
+    let mut incomplete = std::collections::BTreeSet::new();
+    struct FamilyJob {
+        kind: &'static str,
+        job: ExportJob,
     }
-    jobs.extend(group_policy.into_iter().map(ExportJob::GroupPolicy));
+    let mut jobs = Vec::new();
+    let families = [
+        "configurationPolicy", "compliancePolicy", "groupPolicyConfiguration",
+        "endpointSecurityIntent", "autopilotProfile", "script:platform-powershell",
+        "script:platform-shell", "script:compliance", "script:remediation",
+        "windowsUpdate:rings", "windowsUpdate:feature", "windowsUpdate:quality", "windowsUpdate:drivers",
+    ];
+    let lists = families.iter().map(|kind| pack_rows(&client, access_token, kind)).collect::<Vec<_>>();
+    let mut results = stream::iter(lists)
+        .buffered(crate::graph::READ_CONCURRENCY)
+        .zip(stream::iter(families));
+    while let Some((result, kind)) = results.next().await {
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(error) => {
+                incomplete.insert(kind);
+                warnings.push(format!("{kind}: {error}"));
+                continue;
+            }
+        };
+        for row in rows {
+            let job = if let Some(script) = kind.strip_prefix("script:") {
+                as_script(row, script).map(ExportJob::Script)
+            } else if let Some(family) = kind.strip_prefix("windowsUpdate:") {
+                as_windows_update(row, family).map(ExportJob::WindowsUpdate)
+            } else {
+                as_policy(row).map(|mut policy| match kind {
+                    "configurationPolicy" => ExportJob::Catalog(policy),
+                    "compliancePolicy" => {
+                        if policy.platforms.is_none() {
+                            policy.platforms = crate::platforms_from_compliance_odata(policy.odata_type.as_deref());
+                        }
+                        ExportJob::Compliance(policy)
+                    }
+                    "endpointSecurityIntent" => ExportJob::EndpointSecurity(policy),
+                    "autopilotProfile" => ExportJob::Autopilot(policy),
+                    "groupPolicyConfiguration" => ExportJob::GroupPolicy(policy),
+                    _ => unreachable!("unknown export family"),
+                })
+            };
+            if let Some(job) = job {
+                jobs.push(FamilyJob { kind, job });
+            } else {
+                incomplete.insert(kind);
+                warnings.push(format!("{kind}: a row had no usable ID."));
+            }
+        }
+    }
+    let total = jobs.len() as u32;
 
     on_progress(progress(
         "export",
@@ -429,43 +429,46 @@ where
     ));
 
     let mut completed = 0u32;
-    let prepared: Vec<PreparedExport> = stream::iter(jobs)
-        .map(|job| {
-            let token = token.clone();
-            let exported_at = exported_at_owned.clone();
-            async move { run_export_job(&token, job, &exported_at).await }
+    let timestamp = exported_at.as_str();
+    let mut prepared = stream::iter(jobs)
+        .map(|FamilyJob { kind, job }| async move {
+            (kind, run_export_job(reads, job, timestamp).await)
         })
-        .buffer_unordered(concurrency)
-        .inspect(|result| {
-            completed += 1;
-            let label = match result {
-                PreparedExport::Files { label, .. }
-                | PreparedExport::Warning { label, .. }
-                | PreparedExport::Skipped { label, .. } => label.as_str(),
-            };
-            on_progress(progress("export", completed, total.max(1), label));
-        })
-        .collect()
-        .await;
-
-    for item in prepared {
+        .buffered(concurrency);
+    while let Some((kind, item)) = prepared.next().await {
+        completed += 1;
+        let label = match &item {
+            PreparedExport::Files { label, .. }
+            | PreparedExport::Warning { label, .. }
+            | PreparedExport::Skipped { label, .. } => label.as_str(),
+        };
+        on_progress(progress("export", completed, total.max(1), label));
         match item {
-            PreparedExport::Files { files, .. } => {
+            PreparedExport::Files { label, files } => {
+                if let Some(reason) = files.iter().find_map(|file| file.assignment_warning.as_deref()) {
+                    warnings.push(format!("{kind} · {label}: {reason}"));
+                }
                 for file in files {
                     writer.write_prepared(file)?;
                 }
             }
             PreparedExport::Warning { label, message } => {
-                warnings.push(format!("{label}: {message}"));
+                incomplete.insert(kind);
+                warnings.push(format!("{kind} · {label}: {message}"));
             }
             PreparedExport::Skipped { label, message } => {
-                skipped.push(format!("{label} ({message})"));
+                incomplete.insert(kind);
+                skipped.push(format!("{kind} · {label} ({message})"));
             }
         }
     }
 
+    let (filters, policy_sets) = tokio::join!(
+        crate::assignment_filters::fetch_filters(access_token),
+        crate::policy_sets::fetch_policy_sets(access_token),
+    );
     // Filters sit beside the platform folders: one filter can serve policies on several platforms.
-    match crate::assignment_filters::fetch_filters(access_token).await {
+    match filters {
         Ok(filters) => {
             for filter in filters {
                 let name = filter["displayName"].as_str().unwrap_or("Filter").to_string();
@@ -478,35 +481,44 @@ where
                 writer.add_include(&rel, false);
             }
         }
-        Err(error) => warnings.push(format!("Assignment filters: {error}")),
+        Err(error) => { incomplete.insert("assignmentFilter"); warnings.push(format!("Assignment filters: {error}")); }
     }
 
     // Policy sets name objects on every platform; restore puts them back after those objects.
-    match crate::policy_sets::fetch_policy_sets(access_token).await {
+    match policy_sets {
         Ok(sets) => {
-            for row in sets {
-                let id = row["id"].as_str().unwrap_or_default();
-                let name = row["displayName"].as_str().unwrap_or("Policy set").to_string();
-                let set = match crate::policy_sets::fetch_policy_set(access_token, id).await {
+            let mut details = stream::iter(sets)
+                .map(|row| async move {
+                    let id = row["id"].as_str().unwrap_or_default().to_string();
+                    let name = row["displayName"].as_str().unwrap_or("Policy set").to_string();
+                    let result = crate::policy_sets::fetch_policy_set(access_token, &id).await;
+                    (id, name, result)
+                })
+                .buffered(concurrency.min(crate::graph::READ_CONCURRENCY));
+            while let Some((id, name, result)) = details.next().await {
+                let set = match result {
                     Ok(set) => set,
                     Err(error) => {
+                        incomplete.insert("policySet");
                         warnings.push(format!("Policy set {name}: {error}"));
                         continue;
                     }
                 };
                 let rel = writer.unique_rel("policy-sets", &name, "json");
                 let mut document = json!({
-                    "axisExport": envelope("policySet", id, &exported_at),
+                    "axisExport": envelope("policySet", &id, &exported_at),
                     "object": crate::policy_sets::pack_object(&set),
                 });
-                if let Some(assignments) = set.get("assignments") {
-                    document["assignments"] = assignments.clone();
+                if let Some(assignments) = set["assignments"].as_array() {
+                    document["assignments"] = Value::Array(clean_assignment_rows(assignments));
+                } else {
+                    warnings.push(format!("Policy set {name}: assignments were unavailable."));
                 }
                 writer.write_json(&rel, &document)?;
                 writer.add_include(&rel, false);
             }
         }
-        Err(error) => warnings.push(format!("Policy sets: {error}")),
+        Err(error) => { incomplete.insert("policySet"); warnings.push(format!("Policy sets: {error}")); }
     }
 
     let services = [
@@ -514,12 +526,16 @@ where
         (admin.compliance.as_ref(), crate::exchange_write::PURVIEW_PACK_KINDS, "purview", "Purview"),
     ];
     for (auth, kinds, dir, service) in services {
-        let Some((admin_token, tenant_id)) = auth else { continue };
+        let Some((admin_token, tenant_id)) = auth else {
+            incomplete.extend(kinds.iter().map(|entry| entry.0));
+            continue;
+        };
         on_progress(progress("export", total, total.max(1), &format!("Reading {service} policies…")));
         for ((kind, folder, label), rows) in crate::exchange_write::pack_rows(admin_token, tenant_id, kinds).await {
             let rows = match rows {
                 Ok(rows) => rows,
                 Err(error) => {
+                    incomplete.insert(kind);
                     warnings.push(format!("{service} · {label}: {error}"));
                     continue;
                 }
@@ -583,6 +599,9 @@ where
             "version": "0.1.0",
             "sourceLabel": "Axis tenant export",
             "exportedAt": exported_at,
+            "incompleteKinds": incomplete,
+            "warnings": warnings,
+            "skipped": skipped,
             "paths": {
                 "platforms": platforms,
                 "baselines": "baselines"
@@ -616,22 +635,9 @@ fn progress(phase: &str, current: u32, total: u32, message: &str) -> PackExportP
     }
 }
 
-fn list_or_warn<T>(
-    label: &str,
-    result: Result<crate::inventory::InventoryList<T>, GraphError>,
-    warnings: &mut Vec<String>,
-) -> Vec<T> {
-    match result {
-        Ok(list) => list.items,
-        Err(error) => {
-            warnings.push(format!("{label}: {error}"));
-            Vec::new()
-        }
-    }
-}
 
 async fn prepare_catalog_policy(
-    access_token: &str,
+    reads: &SnapshotReads<'_>,
     policy: &CatalogPolicySummary,
     exported_at: &str,
 ) -> Result<Vec<PreparedExportFile>, PackExportError> {
@@ -641,13 +647,17 @@ async fn prepare_catalog_policy(
             policy.platforms.as_deref().unwrap_or("unknown")
         )));
     };
-    let detail = fetch_graph_object_detail(access_token, "configurationPolicy", &policy.id).await?;
-    let settings = catalog_settings_for_export(detail.settings.as_deref().unwrap_or(&[]));
-    if settings.is_empty() {
-        return Err(PackExportError::Message(
-            "no Settings Catalog instances returned".into(),
-        ));
+    let detail = fetch_graph_object_detail(reads.token, "configurationPolicy", &policy.id).await?;
+    let rows = detail.settings.as_deref().ok_or_else(|| PackExportError::Message(format!(
+        "Could not read Settings Catalog settings. {}", detail.warnings.join(" ")
+    )))?;
+    if rows.is_empty() || rows.iter().any(|row| !row["settingInstance"].is_object())
+        || detail.object["settingCount"].as_u64().is_some_and(|count| count != rows.len() as u64)
+    {
+        return Err(PackExportError::Message("Incomplete Settings Catalog collection.".into()));
     }
+    crate::settings_catalog::validate_setting_collection(rows)?;
+    let settings = catalog_settings_for_export(rows);
     let mut document = json!({
         "axisExport": envelope("catalogPolicy", &detail.id, exported_at),
         "name": detail.object.get("name").cloned().unwrap_or(json!(policy.name)),
@@ -665,23 +675,28 @@ async fn prepare_catalog_policy(
         }
     }
     attach_snapshot_assignments(&mut document, &detail);
+    reads.keep_for_report(&detail);
     Ok(vec![PreparedExportFile {
         dir: format!("{platform}/policies"),
         stem: policy.name.clone(),
         ext: "json".into(),
         bytes: json_bytes(&document)?,
         catalog: true,
+        assignment_warning: assignment_warning(&detail),
     }])
 }
 
 async fn prepare_script(
-    access_token: &str,
+    reads: &SnapshotReads<'_>,
     script: &TenantScriptSummary,
     exported_at: &str,
 ) -> Result<Vec<PreparedExportFile>, PackExportError> {
     let kind = format!("script:{}", script.kind);
-    let detail = fetch_graph_object_detail(access_token, &kind, &script.id).await?;
+    let detail = fetch_graph_object_detail(reads.token, &kind, &script.id).await?;
     let platform = script_pack_platform(&script.kind);
+    if let Some(warning) = detail.warnings.iter().find(|message| message.starts_with("Script:")) {
+        return Err(PackExportError::Message(warning.clone()));
+    }
     let folder = match script.kind.as_str() {
         "platform-powershell" | "platform-shell" => "scripts/platform",
         "remediation" => "scripts/remediation",
@@ -702,8 +717,8 @@ async fn prepare_script(
     if script.kind == "remediation" {
         let detection = detail.detection_script_text.as_deref().unwrap_or("");
         let remediation = detail.remediation_script_text.as_deref().unwrap_or("");
-        if detection.trim().is_empty() && remediation.trim().is_empty() {
-            return Err(PackExportError::Message("empty remediation scripts".into()));
+        if detection.trim().is_empty() {
+            return Err(PackExportError::Message("missing detection script".into()));
         }
         let mut files = Vec::new();
         if !detection.trim().is_empty() {
@@ -717,6 +732,7 @@ async fn prepare_script(
                 ext: ext.into(),
                 bytes: body.into_bytes(),
                 catalog: false,
+                assignment_warning: assignment_warning(&detail),
             });
         }
         if !remediation.trim().is_empty() {
@@ -736,8 +752,10 @@ async fn prepare_script(
                 ext: ext.into(),
                 bytes: body.into_bytes(),
                 catalog: false,
+                assignment_warning: assignment_warning(&detail),
             });
         }
+        reads.keep_for_report(&detail);
         return Ok(files);
     }
 
@@ -762,17 +780,19 @@ async fn prepare_script(
         &script_meta(&detail, script, &kind, exported_at, file_name),
         text,
     );
+    reads.keep_for_report(&detail);
     Ok(vec![PreparedExportFile {
         dir,
         stem: script.display_name.clone(),
         ext: ext.into(),
         bytes: body.into_bytes(),
         catalog: false,
+        assignment_warning: assignment_warning(&detail),
     }])
 }
 
 async fn prepare_named_graph(
-    access_token: &str,
+    reads: &SnapshotReads<'_>,
     graph_kind: &str,
     policy: &CatalogPolicySummary,
     platform: Option<&str>,
@@ -788,14 +808,22 @@ async fn prepare_named_graph(
                 .unwrap_or_else(|| "unsupported platform".into()),
         ));
     };
-    let detail = fetch_graph_object_detail(access_token, graph_kind, &policy.id).await?;
+    let detail = fetch_graph_object_detail(reads.token, graph_kind, &policy.id).await?;
+    if graph_kind == "groupPolicyConfiguration" {
+        let settings = detail.settings.as_deref().ok_or_else(|| PackExportError::Message(
+            format!("Could not read Group Policy definitions. {}", detail.warnings.join(" "))
+        ))?;
+        crate::object_duplicate::definition_bodies(settings)?;
+    }
     let document = graph_object_document(&detail, axis_kind, exported_at);
+    reads.keep_for_report(&detail);
     Ok(PrepareNamed::Files(vec![PreparedExportFile {
         dir: format!("{platform}/{folder}"),
         stem: policy.name.clone(),
         ext: "json".into(),
         bytes: json_bytes(&document)?,
         catalog: false,
+        assignment_warning: assignment_warning(&detail),
     }]))
 }
 
@@ -818,7 +846,7 @@ async fn prepare_endpoint_security(
             access_token,
             &format!("/deviceManagement/intents/{enc}/settings"),
             "beta",
-            SETTINGS_PAGE_MAX,
+            usize::MAX,
         )
         .await?;
     strip_graph_noise(object.as_object_mut());
@@ -831,12 +859,12 @@ async fn prepare_endpoint_security(
         "intent": object,
         "settings": settings,
     });
-    match client
+    let assignment_warning = match client
         .fetch_all_pages::<Value>(
             access_token,
             &format!("/deviceManagement/intents/{enc}/assignments"),
             "beta",
-            SETTINGS_PAGE_MAX,
+            usize::MAX,
         )
         .await
     {
@@ -845,42 +873,44 @@ async fn prepare_endpoint_security(
                 "assignments".into(),
                 Value::Array(clean_assignment_rows(&rows)),
             );
+            None
         }
-        Err(_) => {
-            // Omit the key when the collection cannot be read so restore does not
-            // treat a failed fetch as "this object has no assignments".
-        }
-    }
+        Err(error) => Some(format!("Assignments were unavailable. {error}")),
+    };
     Ok(vec![PreparedExportFile {
         dir: "windows/endpoint-security".into(),
         stem: policy.name.clone(),
         ext: "json".into(),
         bytes: json_bytes(&document)?,
         catalog: false,
+        assignment_warning,
     }])
 }
 
 async fn prepare_windows_update(
-    access_token: &str,
+    reads: &SnapshotReads<'_>,
     policy: &WindowsUpdatePolicy,
     exported_at: &str,
 ) -> Result<Vec<PreparedExportFile>, PackExportError> {
     let graph_kind = format!("windowsUpdate:{}", policy.family);
-    let detail = fetch_graph_object_detail(access_token, &graph_kind, &policy.id).await?;
+    let detail = fetch_graph_object_detail(reads.token, &graph_kind, &policy.id).await?;
     let document =
         graph_object_document(&detail, &format!("windowsUpdate:{}", policy.family), exported_at);
+    reads.keep_for_report(&detail);
     Ok(vec![PreparedExportFile {
         dir: "windows/windows-update".into(),
         stem: policy.name.clone(),
         ext: "json".into(),
         bytes: json_bytes(&document)?,
         catalog: false,
+        assignment_warning: assignment_warning(&detail),
     }])
 }
 
 fn envelope(kind: &str, source_id: &str, exported_at: &str) -> Value {
     json!({
         "schema": AXIS_EXPORT_SCHEMA,
+        "completeCollections": true,
         "kind": kind,
         "sourceId": source_id,
         "exportedAt": exported_at,
@@ -967,6 +997,10 @@ fn strip_graph_noise(object: Option<&mut Map<String, Value>>) {
     }
 }
 
+fn assignment_warning(detail: &GraphObjectDetail) -> Option<String> {
+    detail.warnings.iter().find(|warning| warning.starts_with("Assignments:")).cloned()
+}
+
 fn attach_snapshot_assignments(document: &mut Value, detail: &GraphObjectDetail) {
     let Some(rows) = snapshot_assignment_rows(detail) else {
         return;
@@ -979,38 +1013,26 @@ fn attach_snapshot_assignments(document: &mut Value, detail: &GraphObjectDetail)
 /// `None` when the assignment collection could not be read. An empty vec means
 /// the object was exported and had no assignments.
 fn snapshot_assignment_rows(detail: &GraphObjectDetail) -> Option<Vec<Value>> {
-    if detail
-        .warnings
-        .iter()
-        .any(|warning| warning.starts_with("Assignments:"))
-    {
+    if assignment_warning(detail).is_some() {
         return None;
     }
     Some(clean_assignment_rows(&detail.assignments))
 }
 
 fn clean_assignment_rows(rows: &[Value]) -> Vec<Value> {
-    rows.iter()
-        .filter_map(|row| {
-            let mut row = row.clone();
-            let map = row.as_object_mut()?;
-            for key in [
-                "id",
-                "@odata.context",
-                "@odata.id",
-                "@odata.editLink",
-                "@odata.etag",
-                "source",
-                "sourceId",
-            ] {
+    // Keep unreadable rows so restore can reject a partial replacement, including a false clear.
+    rows.iter().cloned().map(|mut row| {
+        if let Some(map) = row.as_object_mut() {
+            if map.get("source").is_some_and(|source| source.is_null()
+                || source.as_str().is_some_and(|name| name.eq_ignore_ascii_case("direct"))) {
+                map.remove("source");
+            }
+            for key in ["id", "@odata.context", "@odata.id", "@odata.editLink", "@odata.etag", "sourceId"] {
                 map.remove(key);
             }
-            if map.get("target").is_none() {
-                return None;
-            }
-            Some(row)
-        })
-        .collect()
+        }
+        row
+    }).collect()
 }
 
 fn script_meta(
@@ -1022,8 +1044,10 @@ fn script_meta(
 ) -> Value {
     let mut meta = json!({
         "schema": AXIS_EXPORT_SCHEMA,
+        "completeCollections": true,
         "kind": kind,
         "sourceId": detail.id,
+        "hasRemediation": detail.remediation_script_text.as_deref().is_some_and(|text| !text.trim().is_empty()),
         "exportedAt": exported_at,
         "displayName": script.display_name,
         "description": script.description,

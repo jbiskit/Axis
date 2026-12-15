@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSessionRequest } from "../../hooks/useSessionRequest";
 import { fetchRemediationDeviceStatus } from "../../lib/tauri";
 import { readCachedRunStatus, writeCachedRunStatus } from "../../lib/inspectorCache";
 import type {
@@ -121,11 +122,15 @@ export function ScriptRunStatus({ kind, scriptId }: { kind: string; scriptId: st
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [pane, setPane] = useState<"devices" | "users">("devices");
 
+  const beginRead = useSessionRequest(`${kind}\0${scriptId}`);
   async function load(silent = false) {
+    const current = beginRead();
+    if (!current()) return;
     if (!silent) setLoading(true);
     setError(null);
     try {
       const response = await fetchRemediationDeviceStatus(scriptId, kind);
+      if (!current()) return;
       if (response.report) {
         writeCachedRunStatus(kind, scriptId, response.report);
         setReport(response.report);
@@ -135,12 +140,13 @@ export function ScriptRunStatus({ kind, scriptId }: { kind: string; scriptId: st
         setError(response.error);
       }
     } catch (err) {
+      if (!current()) return;
       if (!readCachedRunStatus(kind, scriptId)) {
         setReport(null);
         setError(err instanceof Error ? err.message : "Failed to load run status.");
       }
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }
 

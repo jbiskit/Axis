@@ -1,115 +1,148 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { currentSessionGeneration } from "./useSessionRequest";
 import type { InventoryResponse } from "../types/inventory";
 
-/** Loaded inventories stay fresh for an hour before a revisit refetches them. */
 export const INVENTORY_TTL_MS = 60 * 60 * 1000;
+const MAX_CACHED_LISTS = 48;
 
-type CacheEntry = {
+type Loader = () => Promise<InventoryResponse<unknown>>;
+type Key = Loader | string;
+type Snapshot = {
   items: unknown[];
   truncated: boolean;
   fetchedAt: string | null;
   error: string | null;
-  loadedAt: number;
+  loading: boolean;
+};
+type Entry = {
+  loader: Loader;
+  snapshot: Snapshot;
+  freshUntil: number;
+  pending?: Promise<void>;
+  refreshQueued: boolean;
+  listeners: Set<() => void>;
 };
 
-/**
- * Module-level cache so an inventory survives unmount/remount — the workspace
- * mounts and unmounts each view as you navigate, and refetching every list on
- * every visit is wasteful. Keyed by the loader function identity, which is a
- * stable `useCallback` per inventory.
- */
-const cache = new Map<() => Promise<InventoryResponse<unknown>>, CacheEntry>();
+const EMPTY: Snapshot = { items: [], truncated: false, fetchedAt: null, error: null, loading: false };
+const cache = new Map<Key, Entry>();
 
-/** Drops every cached inventory. Called on sign-out so a new tenant starts clean. */
+/** Called immediately after the session generation changes. Old jobs cannot publish into a new entry. */
 export function clearInventoryCache(): void {
   cache.clear();
 }
 
-function isFresh(entry: CacheEntry, now: number): boolean {
-  return now - entry.loadedAt < INVENTORY_TTL_MS;
+function trimCache() {
+  const now = Date.now();
+  for (const [key, entry] of cache) {
+    if (entry.pending || entry.listeners.size) continue;
+    if (entry.freshUntil <= now || cache.size > MAX_CACHED_LISTS) cache.delete(key);
+  }
 }
 
+function entryFor(key: Key, loader: Loader): Entry {
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = { loader, snapshot: EMPTY, freshUntil: 0, refreshQueued: false, listeners: new Set() };
+  } else {
+    cache.delete(key); // Most recently used lists go last.
+  }
+  cache.set(key, entry);
+  return entry;
+}
+
+function publish(entry: Entry, snapshot: Snapshot) {
+  entry.snapshot = snapshot;
+  entry.listeners.forEach((listener) => listener());
+}
+
+/** Discard unused lists and revalidate only visible ones, including reads that started before a write. */
+export function invalidateInventories(matches: (key: Key) => boolean = () => true): void {
+  for (const [key, entry] of [...cache]) {
+    if (!matches(key)) continue;
+    if (!entry.listeners.size) {
+      cache.delete(key);
+    } else if (entry.pending) {
+      entry.refreshQueued = true;
+    } else {
+      entry.freshUntil = 0;
+      void loadInventory(key, entry.loader, false, currentSessionGeneration());
+    }
+  }
+}
+
+async function loadInventory(key: Key, loader: Loader, force: boolean, session: number) {
+  if (session !== currentSessionGeneration()) return;
+  const entry = entryFor(key, loader);
+  if (force && typeof key === "string") {
+    const family = key.split(":")[0];
+    invalidateInventories((other) => other !== key && typeof other === "string" && other.startsWith(family + ":"));
+  }
+  if (entry.pending) {
+    // A post-write refresh must see data newer than an already running read.
+    if (force) entry.refreshQueued = true;
+    return entry.pending;
+  }
+  if (!force && entry.freshUntil > Date.now()) return;
+
+  const current = () => session === currentSessionGeneration() && cache.get(key) === entry;
+  entry.pending = Promise.resolve().then(async () => {
+    while (current()) {
+      entry.refreshQueued = false;
+      let next: Snapshot;
+      try {
+        const { list, error } = await loader();
+        next = { ...list, error, loading: false };
+      } catch (error) {
+        next = { ...EMPTY, error: error instanceof Error ? error.message : "Failed to load inventory" };
+      }
+      if (!current()) return;
+      if (entry.refreshQueued) continue;
+      delete entry.pending;
+      entry.freshUntil = next.error ? 0 : Date.now() + INVENTORY_TTL_MS;
+      publish(entry, next);
+      trimCache();
+      return;
+    }
+  });
+  publish(entry, { ...entry.snapshot, loading: true });
+  return entry.pending;
+}
+
+/** Use module-level loaders for unfiltered lists. Filtered lists also supply a stable family:query key. */
 export function useInventory<T>(
   loader: () => Promise<InventoryResponse<T>>,
   enabled: boolean,
   signedIn: boolean,
+  queryKey?: string,
 ) {
-  const key = loader as () => Promise<InventoryResponse<unknown>>;
-  const cached = cache.get(key);
-  const [items, setItems] = useState<T[]>(() => (cached?.items as T[]) ?? []);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(cached?.error ?? null);
-  const [truncated, setTruncated] = useState(cached?.truncated ?? false);
-  const [fetchedAt, setFetchedAt] = useState<string | null>(cached?.fetchedAt ?? null);
-  const loadGen = useRef(0);
-
-  const load = useCallback(
-    async (force = false) => {
-      const existing = cache.get(key);
-      if (!force && existing && isFresh(existing, Date.now())) {
-        setItems(existing.items as T[]);
-        setTruncated(existing.truncated);
-        setFetchedAt(existing.fetchedAt);
-        setError(existing.error);
-        return;
-      }
-      const gen = ++loadGen.current;
-      setLoading(true);
-      try {
-        const response = await loader();
-        if (gen !== loadGen.current) return;
-        const entry: CacheEntry = {
-          items: response.list.items,
-          truncated: response.list.truncated,
-          fetchedAt: response.list.fetchedAt,
-          error: response.error,
-          loadedAt: Date.now(),
-        };
-        cache.set(key, entry);
-        setItems(response.list.items);
-        setTruncated(response.list.truncated);
-        setFetchedAt(response.list.fetchedAt);
-        setError(response.error);
-      } catch (err) {
-        if (gen !== loadGen.current) return;
-        const message = err instanceof Error ? err.message : "Failed to load inventory";
-        cache.set(key, {
-          items: [],
-          truncated: false,
-          fetchedAt: null,
-          error: message,
-          loadedAt: Date.now(),
-        });
-        setError(message);
-        setItems([]);
-      } finally {
-        if (gen === loadGen.current) setLoading(false);
-      }
-    },
-    [key, loader],
+  const [session] = useState(currentSessionGeneration);
+  const key: Key = queryKey ?? loader;
+  const active = enabled && signedIn;
+  const subscribe = useCallback((listener: () => void) => {
+    if (!active || session !== currentSessionGeneration()) return () => {};
+    const entry = entryFor(key, loader);
+    entry.listeners.add(listener);
+    trimCache();
+    return () => {
+      entry.listeners.delete(listener);
+      trimCache();
+    };
+  }, [active, key, loader, session]);
+  const snapshot = useSyncExternalStore(subscribe, () =>
+    active && session === currentSessionGeneration() ? cache.get(key)?.snapshot ?? EMPTY : EMPTY,
   );
+  const load = useCallback(async (force: boolean) => {
+    if (signedIn) await loadInventory(key, loader, force, session);
+  }, [key, loader, session, signedIn]);
 
   useEffect(() => {
-    if (!signedIn) {
-      setItems([]);
-      setError(null);
-    }
-  }, [signedIn]);
+    if (active) void load(false);
+  }, [active, load]);
 
-  useEffect(() => {
-    if (!enabled) return;
-    void load();
-  }, [enabled, load]);
-
-  return useMemo(
-    () => ({
-      items,
-      loading,
-      error,
-      truncated,
-      fetchedAt,
-      reload: () => load(true),
-    }),
-    [error, fetchedAt, items, load, loading, truncated],
-  );
+  return useMemo(() => ({
+    ...snapshot,
+    items: snapshot.items as T[],
+    loading: active && (snapshot === EMPTY || snapshot.loading),
+    reload: () => load(true),
+  }), [active, load, snapshot]);
 }

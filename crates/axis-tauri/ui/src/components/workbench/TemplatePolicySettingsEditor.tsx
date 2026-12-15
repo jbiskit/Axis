@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CatalogSettingDetail } from "../../types/inventory";
 import {
-  buildGroupCollectionInstance,
   buildSettingInstance,
   bundleFromCategoryMap,
   catalogSettingGroup,
@@ -12,8 +11,8 @@ import {
   diffSettingDrafts,
   draftMatchesGraphDefault,
   draftValueSummary,
-  groupInstanceChildren,
   isGroupCollectionDetail,
+  groupRowEdits,
   instancesReadyForGraph,
   parseConfigurationPolicyTemplate,
   settingDraftSaveError,
@@ -24,7 +23,6 @@ import {
 import {
   addSettingsToPolicy,
   fetchConfigurationPolicyTemplate,
-  removeSettingsFromPolicy,
 } from "../../lib/tauri";
 import { SettingValueWithDefaultCue } from "./SettingDefaultCue";
 import { SettingDescription } from "./SettingDescription";
@@ -32,6 +30,7 @@ import { SettingDraftEditor } from "./SettingDraftEditor";
 import { SettingValueDiff } from "./SettingValueDiff";
 import { settingEditIsDirty, usePersistedPolicySettingsDraft } from "../../lib/inspectorDrafts";
 import { useInspectorSaveAction } from "./inspectorSave";
+import { useConfiguredSearch } from "./useConfiguredSearch";
 import { useDebugTools } from "../../lib/debugTools";
 
 function templateIdFromObject(object: Record<string, unknown>): string | null {
@@ -72,7 +71,9 @@ export function TemplatePolicySettingsEditor({
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [confirmSave, setConfirmSave] = useState(false);
-  const [showUnconfigured, setShowUnconfigured] = useState(false);
+  const { needle, searchField } = useConfiguredSearch(policyId);
+  const [includeUnconfigured, setShowUnconfigured] = useState(false);
+  const showUnconfigured = includeUnconfigured && !needle;
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -234,62 +235,25 @@ export function TemplatePolicySettingsEditor({
     setError(null);
     setMessage(null);
     try {
-      if (pending.length > 0) {
-        const instances = instancesReadyForGraph(
-          pending.map((edit) => ({
-            instance: buildSettingInstance(
-              edit.detail,
-              edit.draft,
-              edit.dependents,
-              templateRefByDefinition,
-              rowTemplateRefsByDefinition[edit.detail.id],
-            ),
-            detail: edit.detail,
-            byId,
-          })),
-          templateRefByDefinition,
-        );
-        if (instances.length === 0) throw new Error("Could not build a Graph payload for these settings.");
-        const response = await addSettingsToPolicy(policyId, instances);
-        if (response.error) throw new Error(response.error);
-      }
-      if (removedList.length > 0) {
-        const topLevel: string[] = [];
-        const groupRebuilds: Array<{ groupId: string; children: Record<string, unknown>[] }> = [];
-        for (const item of removedList) {
-          const detail = byId[item.definitionId];
-          const parentId = detail?.rootDefinitionId?.trim();
-          const parent = parentId ? byId[parentId] : null;
-          const parentIsGroup = parent
-            ? /settingGroup/i.test(parent.kind) || /SettingGroup/i.test(parent["@odata.type"] ?? "")
-            : false;
-          if (parentId && parent && parentIsGroup && parentId !== item.definitionId) {
-            const groupInstance = instancesByDefinition.get(parentId);
-            const children = groupInstance ? groupInstanceChildren(groupInstance) : [];
-            const kept = children.filter(
-              (child) => (child.settingDefinitionId ?? "") !== item.definitionId,
-            );
-            groupRebuilds.push({ groupId: parentId, children: kept });
-          } else {
-            topLevel.push(item.definitionId);
-          }
-        }
-        for (const rebuild of groupRebuilds) {
-          const groupDetail = byId[rebuild.groupId];
-          if (!groupDetail) continue;
-          const instance = buildGroupCollectionInstance(
-            groupDetail,
-            rebuild.children,
-            templateRefByDefinition[rebuild.groupId],
-          );
-          const response = await addSettingsToPolicy(policyId, [instance]);
-          if (response.error) throw new Error(response.error);
-        }
-        if (topLevel.length > 0) {
-          const response = await removeSettingsFromPolicy(policyId, topLevel);
-          if (response.error) throw new Error(response.error);
-        }
-      }
+      const instances = instancesReadyForGraph(
+        pending.map((edit) => ({
+          instance: buildSettingInstance(
+            edit.detail,
+            edit.draft,
+            edit.dependents,
+            templateRefByDefinition,
+            rowTemplateRefsByDefinition[edit.detail.id],
+          ),
+          detail: edit.detail,
+          byId,
+        })),
+        templateRefByDefinition,
+        true,
+      );
+      const response = await addSettingsToPolicy(
+        policyId, instances, removedList.map((item) => item.definitionId), groupRowEdits(pending),
+      );
+      if (response.error) throw new Error(response.error);
       const parts: string[] = [];
       if (pending.length === 1) parts.push(`saved “${pending[0].detail.displayName}”`);
       else if (pending.length > 1) parts.push(`saved ${pending.length} settings`);
@@ -306,7 +270,7 @@ export function TemplatePolicySettingsEditor({
     } finally {
       setBusy(false);
     }
-  }, [byId, edits, instancesByDefinition, onSaved, pendingCount, policyId, removedList, templateRefByDefinition]);
+  }, [byId, edits, stagedRemoves, rowTemplateRefsByDefinition, onSaved, pendingCount, policyId, removedList, templateRefByDefinition]);
 
   useInspectorSaveAction({
     onSave: () => setConfirmSave(true),
@@ -331,10 +295,31 @@ export function TemplatePolicySettingsEditor({
       totalCount: number;
       visibleCount: number;
     }> = [];
+    function matches(id: string, detail?: CatalogSettingDetail | null) {
+      if (id.toLowerCase().includes(needle) || detail?.displayName?.toLowerCase().includes(needle)) return true;
+      const instance = instancesByDefinition.get(id);
+      if (!instance || !detail) return false;
+      const draft = draftFromSettingInstance(instance, detail, {});
+      return draftValueSummary(detail, draft, {}).toLowerCase().includes(needle);
+    }
     const byGroup = new Map<string, (typeof sections)[number]>();
     for (const node of nodes ?? []) {
       const detail = node.definitions[node.definitionId];
       const group = detail ? catalogSettingGroup(detail) : null;
+      let visible = node;
+      if (needle) {
+        const parentMatch = group?.toLowerCase().includes(needle) || matches(node.definitionId, detail);
+        if (node.children.length && !(detail && isGroupCollectionDetail(detail))) {
+          const children = node.children.filter((child) =>
+            instancesByDefinition.has(child.definitionId) && (parentMatch || matches(child.definitionId, child.definition)),
+          );
+          if (!children.length) continue;
+          visible = { ...node, children };
+        } else if (!instancesByDefinition.has(node.definitionId) || !(parentMatch ||
+          node.children.some((child) => matches(child.definitionId, child.definition)))) {
+          continue;
+        }
+      }
       const key = group ?? "\u0000ungrouped";
       let section = byGroup.get(key);
       if (!section) {
@@ -342,10 +327,10 @@ export function TemplatePolicySettingsEditor({
         byGroup.set(key, section);
         sections.push(section);
       }
-      section.nodes.push(node);
+      section.nodes.push(visible);
       const total = node.children.length > 0 ? node.children.length : 1;
       section.totalCount += total;
-      section.visibleCount += configuredCount(node);
+      section.visibleCount += needle && detail && isGroupCollectionDetail(detail) ? 1 : configuredCount(visible);
     }
     // Ungrouped settings last; the rest keep Graph's ordering.
     return sections.sort((left, right) => {
@@ -353,7 +338,7 @@ export function TemplatePolicySettingsEditor({
       if (right.group == null) return -1;
       return 0;
     });
-  }, [existingIds, nodes]);
+  }, [existingIds, nodes, instancesByDefinition, needle]);
 
   const notConfiguredCount = useMemo(() => {
     let count = 0;
@@ -563,7 +548,7 @@ export function TemplatePolicySettingsEditor({
             <p className="setting-instance-name">
               {detail?.displayName ?? node.definitionId}
               <span className="axis-pill">
-                {count} of {node.children.length} configured
+                {needle ? `${count} matched` : `${count} of ${node.children.length} configured`}
               </span>
             </p>
             {detail?.description ? <SettingDescription text={detail.description} /> : null}
@@ -591,7 +576,7 @@ export function TemplatePolicySettingsEditor({
             ? `${pendingCount} unsaved change${pendingCount === 1 ? "" : "s"}. Save from the object header.`
             : "Template-backed policy — edit a configured value, add a setting from this template, or mark one back as not configured."}
         </p>
-        {notConfiguredCount > 0 ? (
+        {!needle && notConfiguredCount > 0 ? (
           <button
             type="button"
             className="axis-btn"
@@ -624,14 +609,18 @@ export function TemplatePolicySettingsEditor({
           </details>
         </>
       ) : null}
-      {nodes != null && nodes.length > 0 && anyVisible ? (
+      {nodes?.length && settings.length > 0 ? searchField : null}
+      {needle && nodes?.length && !groupedNodes.length ? (
+        <p role="status" className="muted">No configured settings match your search.</p>
+      ) : nodes != null && nodes.length > 0 && (needle || anyVisible) ? (
         <div className="setting-group-sections">
           {groupedNodes.map((section) => (
             <details
               key={section.group ?? "__ungrouped"}
               className="setting-group-section"
-              open={openGroups[section.group ?? "__ungrouped"] ?? true}
+              open={needle ? true : (openGroups[section.group ?? "__ungrouped"] ?? true)}
               onToggle={(event) => {
+                if (needle) return;
                 const key = section.group ?? "__ungrouped";
                 const next = event.currentTarget.open;
                 setOpenGroups((current) =>
@@ -644,7 +633,7 @@ export function TemplatePolicySettingsEditor({
                   {section.group ?? "Other settings"}
                 </span>
                 <span className="axis-pill">
-                  {section.visibleCount} of {section.totalCount}
+                  {needle ? `${section.visibleCount} matched` : `${section.visibleCount} of ${section.totalCount}`}
                 </span>
               </summary>
               <ul className="setting-instance-list">

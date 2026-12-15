@@ -17,6 +17,8 @@ export function useClientContainer(enabled: boolean) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createPath, setCreatePath] = useState<string | null>(null);
+  const [snapshotIssues, setSnapshotIssues] = useState<string[]>([]);
+  useEffect(() => setSnapshotIssues([]), [status?.root]);
 
   const refresh = useCallback(async () => {
     if (!enabled) {
@@ -122,12 +124,20 @@ export function useClientContainer(enabled: boolean) {
   const exportSnapshot = useCallback(async () => {
     setBusy(true);
     setError(null);
+    setSnapshotIssues([]);
     try {
       const result = await clientContainerExportSnapshot();
       setStatus(result.status);
+      setSnapshotIssues([
+        ...result.pack.warnings,
+        ...result.pack.skipped.map((reason) => `Skipped ${reason}`),
+        ...result.reportWarnings,
+      ]);
       return result;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const reason = err instanceof Error ? err.message : String(err);
+      setError(reason);
+      setSnapshotIssues([`Snapshot export failed. ${reason}`]);
       return null;
     } finally {
       setBusy(false);
@@ -148,6 +158,8 @@ export function useClientContainer(enabled: boolean) {
     clear,
     snooze,
     exportSnapshot,
+    snapshotIssues,
+    dismissSnapshotIssues: () => setSnapshotIssues([]),
   };
 }
 

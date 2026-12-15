@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { applyPackKit, planPackKitApply } from "../lib/tauri";
 import { WriteActionButton } from "../lib/readOnly";
+import { mergeRetry, reviewedIds } from "../lib/restore";
 import { CloseButton } from "./ui/CloseButton";
 import type { KitApplyMode, KitApplyPlan, KitApplyPlanItem, KitApplyResult } from "../types/packs";
 
@@ -145,6 +146,7 @@ export function ApplyKitDialog({
         kitRelPath,
         mode,
         keys: actionableKeys,
+        expectedLiveIds: reviewedIds(plan?.items ?? []),
       });
       setResult(next);
       setPlan(null);
@@ -153,6 +155,23 @@ export function ApplyKitDialog({
     } finally {
       setBusy(false);
       setProgress(null);
+    }
+  }
+
+  async function retry(item: KitApplyPlanItem) {
+    if (!item.liveId || !item.retryStep || !result || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await applyPackKit({
+        packRoot, kitRelPath, mode: "add", keys: [item.key],
+        expectedLiveIds: reviewedIds([item]), retryStep: item.retryStep,
+      });
+      setResult(mergeRetry(result, next));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -308,6 +327,11 @@ export function ApplyKitDialog({
                         {item.message ? <span className="muted"> — {item.message}</span> : null}
                       </span>
                     </label>
+                    {result && item.retryStep && item.liveId ? (
+                      <WriteActionButton type="button" className="axis-btn" disabled={busy} onClick={() => void retry(item)}>
+                        Retry {item.retryStep}
+                      </WriteActionButton>
+                    ) : null}
                   </li>
                 );
               })}

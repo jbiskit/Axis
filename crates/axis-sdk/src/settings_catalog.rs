@@ -982,89 +982,47 @@ fn group_instance_children(instance: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn group_setting_value(children: Vec<Value>) -> Value {
-    json!({
-        "@odata.type": "#microsoft.graph.deviceManagementConfigurationGroupSettingValue",
-        "children": children
-    })
+fn merge_group_value(base: &Value, next: &Value) -> Value {
+    let mut merged = base.clone();
+    if let (Some(row), Some(edits)) = (merged.as_object_mut(), next.as_object()) {
+        row.extend(edits.clone());
+    }
+    merged["children"] = Value::Array(merge_children_by_id(base, next));
+    merged
 }
 
-fn merge_setting_instances(existing: Option<Value>, incoming: Value) -> Value {
-    let Some(existing) = existing else {
-        return incoming;
-    };
+fn merge_setting_instances(existing: Option<Value>, mut incoming: Value) -> Value {
+    let Some(mut existing) = existing else { return incoming };
+    if incoming["settingInstanceTemplateReference"].is_null() {
+        if let Some(reference) = existing.get("settingInstanceTemplateReference") {
+            incoming["settingInstanceTemplateReference"] = reference.clone();
+        }
+    }
     if !is_group_setting_instance(&existing) || !is_group_setting_instance(&incoming) {
         return incoming;
     }
 
-    let definition_id = setting_definition_id(&incoming)
-        .or_else(|| setting_definition_id(&existing))
-        .unwrap_or_default();
-    let reference = incoming
-        .get("settingInstanceTemplateReference")
-        .cloned()
-        .or_else(|| existing.get("settingInstanceTemplateReference").cloned());
-
-    // A group *collection* holds repeating rows whose children share definition
-    // ids (e.g. `..._item_$type`). Deduping children across the whole collection
-    // would collapse the rows into one, so merge row-by-row instead: row N of
-    // the incoming instance updates row N of the existing one, and extra rows
-    // are appended. Children *within* a row still merge by definition id.
-    if existing.get("groupSettingCollectionValue").is_some()
-        || incoming.get("groupSettingCollectionValue").is_some()
-    {
-        let rows_of = |value: &Value| -> Vec<Value> {
-            value
-                .get("groupSettingCollectionValue")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let existing_rows = rows_of(&existing);
-        let incoming_rows = rows_of(&incoming);
-        let mut rows: Vec<Value> = Vec::new();
-        for index in 0..existing_rows.len().max(incoming_rows.len()) {
-            match (existing_rows.get(index), incoming_rows.get(index)) {
-                (Some(base), Some(next)) => {
-                    let children = merge_children_by_id(base, next);
-                    rows.push(group_setting_value(children));
-                }
-                (Some(base), None) => {
-                    let children = row_children(base);
-                    rows.push(group_setting_value(children));
-                }
-                (None, Some(next)) => {
-                    let children = row_children(next);
-                    rows.push(group_setting_value(children));
-                }
-                (None, None) => {}
+    // Repeating rows share definition IDs. Merge within each row and preserve
+    // the row's template references, metadata and untouched trailing rows.
+    if let (Some(rows), Some(edits)) = (
+        existing.get_mut("groupSettingCollectionValue").and_then(Value::as_array_mut),
+        incoming.get("groupSettingCollectionValue").and_then(Value::as_array),
+    ) {
+        for (index, edit) in edits.iter().enumerate() {
+            if let Some(row) = rows.get_mut(index) {
+                *row = merge_group_value(row, edit);
+            } else {
+                rows.push(edit.clone());
             }
         }
-        let mut merged = json!({
-            "@odata.type": "#microsoft.graph.deviceManagementConfigurationGroupSettingCollectionInstance",
-            "settingDefinitionId": definition_id,
-            "groupSettingCollectionValue": rows,
-        });
-        if let Some(reference) = reference {
-            if !reference.is_null() {
-                merged["settingInstanceTemplateReference"] = reference;
-            }
-        }
-        return merged;
+        incoming["groupSettingCollectionValue"] = existing["groupSettingCollectionValue"].take();
+    } else if let (Some(row), Some(edit)) = (existing.get("groupSettingValue"), incoming.get("groupSettingValue")) {
+        incoming["groupSettingValue"] = merge_group_value(row, edit);
     }
-
-    let children = merge_children_by_id(&existing, &incoming);
-    let mut merged = json!({
-        "@odata.type": "#microsoft.graph.deviceManagementConfigurationGroupSettingInstance",
-        "settingDefinitionId": definition_id,
-        "groupSettingValue": group_setting_value(children),
-    });
-    if let Some(reference) = reference {
-        if !reference.is_null() {
-            merged["settingInstanceTemplateReference"] = reference;
-        }
+    if let (Some(base), Some(edits)) = (existing.as_object_mut(), incoming.as_object()) {
+        base.extend(edits.clone());
     }
-    merged
+    existing
 }
 
 /// Merge two instances' children by definition id: incoming wins, existing order
@@ -1082,7 +1040,8 @@ fn merge_children_by_id(existing: &Value, incoming: &Value) -> Vec<Value> {
         if !by_id.contains_key(&id) {
             order.push(id.clone());
         }
-        by_id.insert(id, child);
+        let previous = by_id.remove(&id);
+        by_id.insert(id, merge_setting_instances(previous, child));
     }
     order
         .into_iter()
@@ -1107,6 +1066,8 @@ fn setting_definition_id(instance: &Value) -> Option<String> {
     instance
         .get("settingDefinitionId")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
         .map(str::to_string)
 }
 
@@ -1262,72 +1223,109 @@ pub async fn create_policy_with_template(
     map_created_policy(&created, name)
 }
 
+fn settings_error(message: impl Into<String>) -> GraphError {
+    GraphError::Request { status: 400, code: None, message: message.into(), permission_related: false }
+}
+
+/// Validate before indexing. Siblings must be unambiguous within one row,
+/// but definition IDs can repeat in separate collection rows.
+pub(crate) fn validate_setting_collection(rows: &[Value]) -> Result<(), GraphError> {
+    let mut seen = HashSet::new();
+    for row in rows {
+        let instance = row.get("settingInstance").unwrap_or(row);
+        let id = setting_definition_id(instance)
+            .ok_or_else(|| settings_error("Incomplete setting. Refresh the policy before saving."))?;
+        if !seen.insert(id.clone()) {
+            return Err(settings_error(format!("Duplicate setting {id}. Cannot safely replace this policy.")));
+        }
+        for (field, collection) in [
+            ("choiceSettingValue", "choiceSettingCollectionValue"),
+            ("groupSettingValue", "groupSettingCollectionValue"),
+            ("simpleSettingValue", "simpleSettingCollectionValue"),
+        ] {
+            let one = instance.get(field);
+            let many = instance.get(collection);
+            if (one.is_some() && many.is_some())
+                || instance.get(format!("{collection}@odata.nextLink")).is_some()
+                || many.is_some_and(|values| !values.is_array())
+            {
+                return Err(settings_error(format!("Incomplete setting collection {id}.")));
+            }
+            let values = many.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            if instance.get(format!("{collection}@odata.count"))
+                .is_some_and(|count| count.as_u64() != Some(values.len() as u64))
+            {
+                return Err(settings_error(format!("Incomplete setting collection {id}.")));
+            }
+            for value in one.into_iter().chain(values.iter()) {
+                if !value.is_object() || value.get("children@odata.nextLink").is_some() {
+                    return Err(settings_error(format!("Incomplete setting value {id}.")));
+                }
+                if field == "groupSettingValue" || value.get("children").is_some()
+                    || value.get("children@odata.count").is_some()
+                {
+                    let children = value["children"].as_array()
+                        .ok_or_else(|| settings_error(format!("Incomplete children for {id}.")))?;
+                    if value.get("children@odata.count")
+                        .is_some_and(|count| count.as_u64() != Some(children.len() as u64))
+                    {
+                        return Err(settings_error(format!("Incomplete children for {id}.")));
+                    }
+                    validate_setting_collection(children)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_group_children(instance: &mut Value, remove: &HashSet<String>, removed: &mut HashSet<String>) {
+    fn prune(group: &mut Value, remove: &HashSet<String>, removed: &mut HashSet<String>) {
+        let Some(children) = group.get_mut("children").and_then(Value::as_array_mut) else { return };
+        children.retain_mut(|row| {
+            let child = if row.get("settingInstance").is_some() { &mut row["settingInstance"] } else { row };
+            let id = setting_definition_id(child).expect("validated group child");
+            if remove.contains(&id) {
+                removed.insert(id);
+                return false;
+            }
+            remove_group_children(child, remove, removed);
+            true
+        });
+    }
+    if let Some(group) = instance.get_mut("groupSettingValue") {
+        prune(group, remove, removed);
+    }
+    if let Some(groups) = instance.get_mut("groupSettingCollectionValue").and_then(Value::as_array_mut) {
+        for group in groups { prune(group, remove, removed); }
+    }
+}
+
+async fn policy_for_replacement(
+    client: &GraphClient,
+    access_token: &str,
+    policy_id: &str,
+) -> Result<Value, GraphError> {
+    let policy: Value = client.fetch_plain(
+        access_token,
+        &format!("/deviceManagement/configurationPolicies/{policy_id}?$select=id,name,description,platforms,technologies,roleScopeTagIds,templateReference,settingCount"),
+        "beta",
+    ).await?;
+    if policy["id"].as_str() != Some(policy_id)
+        || !policy["name"].is_string() || !policy["platforms"].is_string()
+        || !policy["technologies"].is_string() || !policy["roleScopeTagIds"].is_array()
+    {
+        return Err(settings_error("Incomplete policy metadata. Refresh the policy before saving."));
+    }
+    Ok(policy)
+}
+
 pub async fn add_settings_to_policy(
     access_token: &str,
     policy_id: &str,
     settings: &[Value],
 ) -> Result<(), GraphError> {
-    if settings.is_empty() {
-        return Ok(());
-    }
-    let client = GraphClient::new();
-    let policy: Value = client
-        .fetch_plain(
-            access_token,
-            &format!(
-                "/deviceManagement/configurationPolicies/{policy_id}?$select=id,name,description,platforms,technologies,roleScopeTagIds,templateReference"
-            ),
-            "beta",
-        )
-        .await?;
-
-    let existing = list_values(
-        &client,
-        access_token,
-        &format!("/deviceManagement/configurationPolicies/{policy_id}/settings"),
-    )
-    .await?;
-
-    let mut by_definition: HashMap<String, Value> = HashMap::new();
-    let mut order = Vec::new();
-    for row in existing {
-        let Some(instance) = row.get("settingInstance") else {
-            continue;
-        };
-        let Some(id) = setting_definition_id(instance) else {
-            continue;
-        };
-        if !by_definition.contains_key(&id) {
-            order.push(id.clone());
-        }
-        by_definition.insert(id, instance.clone());
-    }
-
-    for setting in settings {
-        let instance = setting
-            .get("settingInstance")
-            .cloned()
-            .unwrap_or_else(|| setting.clone());
-        let Some(id) = setting_definition_id(&instance) else {
-            return Err(GraphError::Request {
-                status: 400,
-                code: None,
-                message: "Each setting instance requires a settingDefinitionId.".into(),
-                permission_related: false,
-            });
-        };
-        if !by_definition.contains_key(&id) {
-            order.push(id.clone());
-        }
-        let merged = merge_setting_instances(by_definition.get(&id).cloned(), instance);
-        by_definition.insert(id, merged);
-    }
-
-    let merged: Vec<Value> = order
-        .into_iter()
-        .filter_map(|id| by_definition.remove(&id))
-        .collect();
-    replace_configuration_policy_settings(&client, access_token, policy_id, &policy, merged).await
+    edit_policy_settings(access_token, policy_id, settings, &[], &[]).await
 }
 
 pub async fn remove_settings_from_policy(
@@ -1335,46 +1333,121 @@ pub async fn remove_settings_from_policy(
     policy_id: &str,
     definition_ids: &[String],
 ) -> Result<(), GraphError> {
-    let remove: HashSet<String> = definition_ids
-        .iter()
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
-        .collect();
-    if remove.is_empty() {
-        return Err(GraphError::Request {
-            status: 400,
-            code: None,
-            message: "Select at least one setting to remove.".into(),
-            permission_related: false,
-        });
+    if definition_ids.is_empty() {
+        return Err(settings_error("Select at least one setting to remove."));
+    }
+    edit_policy_settings(access_token, policy_id, &[], definition_ids, &[]).await
+}
+
+/// Repeated group rows share definition IDs. Keep the original row index
+/// so removing the first row does not merge the second into the first.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingGroupRows {
+    pub definition_id: String,
+    pub original_count: usize,
+    pub sources: Vec<Option<usize>>,
+}
+
+fn align_group_rows(
+    previous: &mut Value,
+    incoming: &Value,
+    edit: &SettingGroupRows,
+) -> Result<(), GraphError> {
+    let invalid = || settings_error(format!(
+        "Cannot match every row of {}. Refresh the policy before saving.", edit.definition_id
+    ));
+    let rows = previous.get_mut("groupSettingCollectionValue")
+        .and_then(Value::as_array_mut).ok_or_else(invalid)?;
+    let next = incoming["groupSettingCollectionValue"].as_array().ok_or_else(invalid)?;
+    if rows.len() != edit.original_count || next.len() != edit.sources.len() {
+        return Err(invalid());
+    }
+    let mut used = HashSet::new();
+    let mut aligned = Vec::with_capacity(next.len());
+    for source in &edit.sources {
+        match *source {
+            Some(index) if index < rows.len() && used.insert(index) => aligned.push(rows[index].take()),
+            None => aligned.push(json!({ "children": [] })),
+            _ => return Err(invalid()),
+        }
+    }
+    *rows = aligned;
+    Ok(())
+}
+
+/// Apply all staged changes to one complete live collection and issue one PUT.
+pub async fn edit_policy_settings(
+    access_token: &str,
+    policy_id: &str,
+    settings: &[Value],
+    definition_ids: &[String],
+    group_rows: &[SettingGroupRows],
+) -> Result<(), GraphError> {
+    if settings.is_empty() && definition_ids.is_empty() {
+        return Ok(());
+    }
+    validate_setting_collection(settings)?;
+    let remove: HashSet<String> = definition_ids.iter().map(|id| id.trim().to_string()).collect();
+    if remove.contains("") {
+        return Err(settings_error("Missing setting definition ID for removal."));
     }
     let client = GraphClient::new();
-    let policy: Value = client
-        .fetch_plain(
-            access_token,
-            &format!(
-                "/deviceManagement/configurationPolicies/{policy_id}?$select=id,name,description,platforms,technologies,roleScopeTagIds,templateReference"
-            ),
-            "beta",
-        )
-        .await?;
-
-    let existing = list_values(
-        &client,
-        access_token,
-        &format!("/deviceManagement/configurationPolicies/{policy_id}/settings"),
-    )
-    .await?;
-    let (kept, removed) = instances_without_definitions(&existing, &remove);
-    if removed == 0 {
-        return Err(GraphError::Request {
-            status: 404,
-            code: None,
-            message: "That setting is not on this policy.".into(),
-            permission_related: false,
-        });
+    let policy = policy_for_replacement(&client, access_token, policy_id).await?;
+    let setting_count = policy["settingCount"].as_u64()
+        .ok_or_else(|| settings_error("Missing policy setting count. Refresh before saving."))?;
+    let existing = client.fetch_policy_settings(access_token, policy_id, setting_count).await?;
+    if existing.iter().any(|row| !row["settingInstance"].is_object()) {
+        return Err(settings_error("Incomplete or changed settings collection. Refresh before saving."));
     }
-    replace_configuration_policy_settings(&client, access_token, policy_id, &policy, kept).await
+    validate_setting_collection(&existing)?;
+    let mut removed = HashSet::new();
+    for row in &existing {
+        let id = setting_definition_id(&row["settingInstance"]).expect("validated setting");
+        if remove.contains(&id) { removed.insert(id); }
+    }
+    let (mut merged, _) = instances_without_definitions(&existing, &remove);
+    let positions: HashMap<_, _> = merged.iter().enumerate()
+        .map(|(index, row)| (setting_definition_id(row).expect("validated setting"), index))
+        .collect();
+    let mut group_edits: HashMap<_, _> = group_rows.iter()
+        .map(|edit| (edit.definition_id.as_str(), edit)).collect();
+    if group_edits.len() != group_rows.len() {
+        return Err(settings_error("Duplicate group edits. Refresh before saving."));
+    }
+    for setting in settings {
+        let instance = setting.get("settingInstance").unwrap_or(setting);
+        let id = setting_definition_id(instance).expect("validated draft");
+        if remove.contains(&id) {
+            return Err(settings_error(format!("Cannot both edit and remove {id}.")));
+        }
+        if let Some(&index) = positions.get(&id) {
+            let mut previous = merged[index].take();
+            if let Some(edit) = group_edits.remove(id.as_str()) {
+                align_group_rows(&mut previous, instance, edit)?;
+            }
+            if ["groupSettingValue", "groupSettingCollectionValue"].iter().any(|key| {
+                previous.get(*key).is_some() != instance.get(*key).is_some()
+            }) {
+                return Err(settings_error(format!("The setting group {id} changed shape. Refresh before saving.")));
+            }
+            merged[index] = merge_setting_instances(Some(previous), instance.clone());
+        } else {
+            merged.push(instance.clone());
+        }
+    }
+    if !group_edits.is_empty() {
+        return Err(settings_error("A group selected for editing could not be matched. Refresh before saving."));
+    }
+    if removed.len() < remove.len() {
+        for instance in &mut merged {
+            remove_group_children(instance, &remove, &mut removed);
+        }
+        if let Some(missing) = remove.difference(&removed).next() {
+            return Err(settings_error(format!("Setting {missing} is no longer on this policy. Refresh before saving.")));
+        }
+    }
+    replace_configuration_policy_settings(&client, access_token, policy_id, &policy, merged).await
 }
 
 fn instances_without_definitions(
@@ -1415,26 +1488,15 @@ async fn replace_configuration_policy_settings(
         });
     }
 
+    validate_setting_collection(&instances)?;
     let mut payload = json!({
-        "name": policy.get("name").and_then(Value::as_str).unwrap_or("Settings Catalog policy"),
+        "name": policy["name"],
         "description": policy.get("description").and_then(Value::as_str).unwrap_or(""),
-        "platforms": policy.get("platforms").cloned().unwrap_or(json!("windows10")),
-        "technologies": policy.get("technologies").cloned().unwrap_or(json!("mdm")),
-        "roleScopeTagIds": policy.get("roleScopeTagIds").cloned().unwrap_or(json!(["0"])),
+        "platforms": policy["platforms"],
+        "technologies": policy["technologies"],
+        "roleScopeTagIds": policy["roleScopeTagIds"],
         "settings": instances.iter().map(setting_envelope).collect::<Vec<_>>(),
     });
-    // PUT replaces the whole policy — carry the template reference back so a
-    // template-backed policy (Endpoint Security etc.) keeps its template and
-    // does not silently become freeform (which drops it from template blades).
-    if let Some(reference) = policy.get("templateReference").cloned() {
-        if !reference.is_null() {
-            let cleaned = strip_keys(&reference, &["id"]);
-            payload
-                .as_object_mut()
-                .expect("object")
-                .insert("templateReference".into(), cleaned);
-        }
-    }
     // PUT replaces the whole policy — carry the template reference back so a
     // template-backed policy (Endpoint Security etc.) keeps its template and
     // does not silently become freeform (which drops it from template blades).
@@ -1466,15 +1528,7 @@ pub async fn replace_catalog_policy_settings(
     settings: &[Value],
 ) -> Result<(), GraphError> {
     let client = GraphClient::new();
-    let policy: Value = client
-        .fetch_plain(
-            access_token,
-            &format!(
-                "/deviceManagement/configurationPolicies/{policy_id}?$select=id,name,description,platforms,technologies,roleScopeTagIds,templateReference"
-            ),
-            "beta",
-        )
-        .await?;
+    let policy = policy_for_replacement(&client, access_token, policy_id).await?;
     let instances: Vec<Value> = settings
         .iter()
         .map(|setting| {
