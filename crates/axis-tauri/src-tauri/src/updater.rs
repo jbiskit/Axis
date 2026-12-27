@@ -1,4 +1,6 @@
 use crate::AppState;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -24,8 +26,8 @@ impl UpdaterRuntime {
     }
 }
 
-#[derive(Clone)]
 struct PendingUpdate {
+    signature: Vec<u8>,
     version: String,
     notes: Option<String>,
     url: String,
@@ -111,6 +113,7 @@ pub async fn check_for_update(
         return Err("Updates are disabled in this build.".into());
     }
 
+    publisher_key()?;
     let remote = match fetch_remote_release().await {
         Ok(Some(remote)) => remote,
         Ok(None) => return Err("No published Axis release was found.".into()),
@@ -118,8 +121,9 @@ pub async fn check_for_update(
     };
 
     if !is_newer(&remote.version, &current_version) {
+        let mut slot = state.updater.pending.lock().await;
         let _ = clear_staged();
-        *state.updater.pending.lock().await = None;
+        *slot = None;
         return Ok(UpdateCheck {
             current_version,
             available: false,
@@ -129,13 +133,32 @@ pub async fn check_for_update(
         });
     }
 
-    let downloaded = staged_matches(&remote.version);
-    *state.updater.pending.lock().await = Some(PendingUpdate {
+    assert_https_url(&remote.url)?;
+    let mut url = reqwest::Url::parse(&remote.url).map_err(|e| e.to_string())?;
+    url.set_path(&format!("{}.sig", url.path()));
+    let mut response = http_client()?.get(url).send().await
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "Could not fetch the Axis publisher signature.".to_string())?;
+    let mut signature = Vec::with_capacity(64);
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if signature.len() + chunk.len() > 64 {
+            return Err("Invalid Axis signature length.".into());
+        }
+        signature.extend_from_slice(&chunk);
+    }
+    if signature.len() != 64 {
+        return Err("Missing or incomplete Axis signature.".into());
+    }
+    let pending = PendingUpdate {
+        signature,
         version: remote.version.clone(),
         notes: remote.notes.clone(),
         url: remote.url,
         sha256: remote.sha256,
-    });
+    };
+    let mut slot = state.updater.pending.lock().await;
+    let downloaded = staged_matches(&pending);
+    *slot = Some(pending);
 
     Ok(UpdateCheck {
         current_version,
@@ -155,24 +178,20 @@ pub async fn download_update(
         return Err("Updates are disabled in this build.".into());
     }
 
-    let pending = state
-        .updater
-        .pending
-        .lock()
-        .await
-        .clone()
+    let slot = state.updater.pending.lock().await;
+    let pending = slot.as_ref()
         .ok_or_else(|| "No update is ready to download. Check for updates first.".to_string())?;
 
     let (_, staged, _, partial) = exe_paths()?;
     assert_https_url(&pending.url)?;
 
-    if staged_matches(&pending.version) {
+    if staged_matches(pending) {
         return Ok(UpdateCheck {
             current_version: app_version(&app),
             available: true,
             downloaded: true,
-            version: Some(pending.version),
-            notes: pending.notes,
+            version: Some(pending.version.clone()),
+            notes: pending.notes.clone(),
         });
     }
 
@@ -229,6 +248,10 @@ pub async fn download_update(
     emit_progress(&app, downloaded, total);
 
     let digest = hasher.finalize();
+    if let Err(error) = verify_digest(pending, &digest) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
     if let Some(expected) = pending.sha256.as_deref() {
         let actual = sha256_hex(&digest);
         let expected = normalize_sha256(expected);
@@ -252,31 +275,38 @@ pub async fn download_update(
         current_version: app_version(&app),
         available: true,
         downloaded: true,
-        version: Some(pending.version),
-        notes: pending.notes,
+        version: Some(pending.version.clone()),
+        notes: pending.notes.clone(),
     })
 }
 
 #[tauri::command]
-pub async fn apply_update_and_relaunch() -> Result<(), String> {
+pub async fn apply_update_and_relaunch(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if !updater_enabled() {
         return Err("Updates are disabled in this build.".into());
     }
 
+    let slot = state.updater.pending.lock().await;
+    let pending = slot.as_ref().filter(|p| is_newer(&p.version, &app_version(&app)))
+        .ok_or("Check for a newer signed release first.")?;
     let (current, staged, backup, _) = exe_paths()?;
     if !staged.exists() {
         return Err("The update file is missing. Download it again.".into());
     }
 
+    verify_file(pending, &staged)?;
     let mut last_error = None;
     for attempt in 0..6 {
-        match swap_and_spawn(&current, &staged, &backup) {
+        match swap_and_spawn(&current, &staged, &backup, pending) {
             Ok(()) => {
                 let _ = clear_staged();
                 std::thread::sleep(Duration::from_millis(250));
                 std::process::exit(0);
             }
             Err(error) => {
+                if !current.exists() || !staged.exists() {
+                    return Err(error);
+                }
                 last_error = Some(error);
                 std::thread::sleep(Duration::from_millis(200 + attempt * 150));
             }
@@ -301,6 +331,7 @@ fn updater_enabled() -> bool {
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("Axis")
+        .https_only(!cfg!(debug_assertions))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .map_err(|error| error.to_string())
@@ -422,12 +453,9 @@ fn is_newer(remote: &str, current: &str) -> bool {
 
 fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
     let trimmed = strip_v_prefix(value.trim());
-    let numeric = trimmed.split('-').next().unwrap_or(trimmed);
-    let mut parts = numeric.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let patch = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    Some((major, minor, patch))
+    let mut parts = trimmed.split('.');
+    let version = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    parts.next().is_none().then_some(version)
 }
 
 fn strip_v_prefix(value: &str) -> &str {
@@ -482,11 +510,39 @@ fn normalize_exe_path(path: PathBuf) -> PathBuf {
     }
 }
 
-fn staged_matches(version: &str) -> bool {
+fn publisher_key() -> Result<Vec<u8>, String> {
+    URL_SAFE_NO_PAD.decode(include_str!("../update-public-key.txt").trim()).ok()
+        .filter(|key| key.len() == 32 && cfg!(all(windows, target_arch = "x86_64")))
+        .ok_or_else(|| "Signed updates are unavailable for this build. Install a trusted release manually.".into())
+}
+
+fn verify_digest(pending: &PendingUpdate, digest: &[u8]) -> Result<(), String> {
+    let message = format!("Axis\nwindows-x86_64\n{}\n{}", pending.version, sha256_hex(digest));
+    UnparsedPublicKey::new(&ED25519, publisher_key()?)
+        .verify(message.as_bytes(), &pending.signature)
+        .map_err(|_| "Axis publisher signature verification failed.".into())
+}
+
+fn verify_file(pending: &PendingUpdate, path: &Path) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // Keep the verified executable read-only through process creation.
+    }
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+    verify_digest(pending, &hash.finalize())?;
+    Ok(file)
+}
+
+fn staged_matches(pending: &PendingUpdate) -> bool {
     let Ok((_, staged, _, _)) = exe_paths() else {
         return false;
     };
-    staged.exists() && read_staged_marker().as_deref() == Some(version)
+    read_staged_marker().as_deref() == Some(pending.version.as_str()) && verify_file(pending, &staged).is_ok()
 }
 
 fn staged_marker_path() -> Result<PathBuf, String> {
@@ -533,7 +589,7 @@ fn read_mz_header(path: &Path) -> Result<[u8; 2], String> {
     Ok(buf)
 }
 
-fn swap_and_spawn(current: &Path, staged: &Path, backup: &Path) -> Result<(), String> {
+fn swap_and_spawn(current: &Path, staged: &Path, backup: &Path, pending: &PendingUpdate) -> Result<(), String> {
     if backup.exists() {
         std::fs::remove_file(backup).map_err(|error| {
             format!("Could not remove the previous backup of Axis.exe: {error}")
@@ -549,11 +605,12 @@ fn swap_and_spawn(current: &Path, staged: &Path, backup: &Path) -> Result<(), St
         return Err(format!("Could not put the new Axis.exe in place: {error}"));
     }
 
-    spawn_replacement(current).map_err(|error| {
-        format!(
-            "The new Axis.exe is in place, but it could not be started ({error}). Quit Axis and open it again."
-        )
-    })
+    if let Err(error) = verify_file(pending, current).and_then(|_file| spawn_replacement(current)) {
+        std::fs::rename(current, staged).and_then(|_| std::fs::rename(backup, current))
+            .map_err(|e| format!("Update failed ({error}). Restore {} manually: {e}", backup.display()))?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn spawn_replacement(exe: &Path) -> Result<(), String> {

@@ -84,7 +84,11 @@ To build Windows installers instead, set `"bundle": { "active": true, "targets":
 
 Release `axis.exe` checks GitHub Releases for `jbiskit/Axis` on launch (`cargo tauri dev` does not). If a newer tag is published with an `axis.exe` asset, Axis prompts to download, then to quit and relaunch into that file. Sign-in stays in Windows Credential Manager.
 
-Publish a release whose tag is newer than `version` in `src-tauri/tauri.conf.json` (that value is the Windows file version and what the updater compares). Attach the portable `axis.exe` from `target/release/axis.exe`. Optional: `sha256:` digest on the GitHub asset is verified when present.
+Windows x64 builds embed the Ed25519 public key in [update-public-key.txt](src-tauri/update-public-key.txt). Distribute the first trusted build manually. Older installations cannot authenticate that first update.
+
+- GitHub Actions uses the repository secret `AXIS_UPDATE_PRIVATE_KEY` (PKCS#8 PEM) only for the signing step. The variable `AXIS_UPDATE_PUBLIC_KEY` must match the pinned public JWK `x` value. A push to main with subject `release: X.Y.Z` builds, checks, signs and publishes. Manual dispatch builds without signing or publishing.
+- Local Windows publishing uses the current user's DPAPI-protected key at `%USERPROFILE%\.axis-release\jbiskit-Axis-ed25519.dpapi`. An explicit `AXIS_UPDATE_KEY_FILE` can point to a protected PEM outside the checkout. Keep a secure recovery copy in the team's secret store. GitHub cannot return the secret and copying the encrypted file alone to another account is insufficient.
+- Publish a newer X.Y.Z release with `axis.exe`, `axis.exe.sha256` and `axis.exe.sig`. Both publishing paths call `node scripts/sign-update.mjs X.Y.Z` and refuse mismatched keys. The signature covers the product, Windows x64 target, version and SHA-256 digest. Custom feeds must serve the binary signature at the executable URL with `.sig` appended to its path. Axis rechecks the installed bytes before launch.
 
 | Variable | Purpose |
 |----------|---------|

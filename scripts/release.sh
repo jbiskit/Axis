@@ -268,6 +268,7 @@ if [[ "$publish_local" == true ]]; then
   notes_file="$backup_directory/release-notes.md"
   node scripts/extract-release-notes.mjs "$version" "$notes_file"
   (cd target/release && sha256sum axis.exe > axis.exe.sha256)
+  node scripts/sign-update.mjs "$version"
 fi
 
 git diff --check
@@ -280,9 +281,9 @@ if [[ "$publish_local" == true ]]; then
   git commit -m "release: $version" -m "[skip ci] Built and published locally."
   git push origin "$branch"
   commit="$(git rev-parse HEAD)"
-  if ! gh release create "v$version" target/release/axis.exe target/release/axis.exe.sha256 \
+  if ! gh release create "v$version" target/release/axis.exe target/release/axis.exe.sha256 target/release/axis.exe.sig \
     --title "Axis $version" --notes-file "$notes_file" --target "$commit"; then
-    printf '\nThe release commit is pushed but the GitHub release failed. Retry with:\n  gh release create v%s target/release/axis.exe target/release/axis.exe.sha256 --title "Axis %s" --target %s --notes-file <notes>\n' \
+    printf '\nThe release commit is pushed but the GitHub release failed. Retry with:\n  gh release create v%s target/release/axis.exe target/release/axis.exe.sha256 target/release/axis.exe.sig --title "Axis %s" --target %s --notes-file <notes>\n' \
       "$version" "$version" "$commit" >&2
     rm -rf "$backup_directory"
     exit 1

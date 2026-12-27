@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Existing version to build without publishing
-        required: true
-        default: "0.1.3"
+        description: Existing version to build without publishing (defaults to the checked-out version)
+        required: false
 
 permissions:
   contents: write
@@ -27,6 +26,7 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
+      AXIS_UPDATE_PUBLIC_KEY: ${{ vars.AXIS_UPDATE_PUBLIC_KEY }}
 
     steps:
       - name: Check out repository
@@ -48,6 +48,9 @@ jobs:
             publish=true
           else
             version="${DISPATCH_VERSION#v}"
+            if [[ -z "$version" ]]; then
+              version="$(node -p "require('./crates/axis-tauri/src-tauri/tauri.conf.json').version")"
+            fi
             publish=false
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -79,6 +82,15 @@ jobs:
       - name: Verify version consistency
         run: node scripts/verify-release-version.mjs "${{ steps.release.outputs.version }}"
 
+      - name: Check pinned update key
+        if: steps.release.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          $key = (Get-Content -Raw crates/axis-tauri/src-tauri/update-public-key.txt).Trim()
+          if ($key -cnotmatch '^[A-Za-z0-9_-]{43}$' -or $key -cne $env:AXIS_UPDATE_PUBLIC_KEY) {
+            throw 'AXIS_UPDATE_PUBLIC_KEY must match the public key pinned in Axis.'
+          }
+
       - name: Extract release notes
         run: node scripts/extract-release-notes.mjs "${{ steps.release.outputs.version }}" "${{ runner.temp }}/axis-release-notes.md"
 
@@ -99,6 +111,12 @@ jobs:
           cd target/release
           sha256sum axis.exe > axis.exe.sha256
 
+      - name: Sign portable update
+        if: steps.release.outputs.publish == 'true'
+        env:
+          AXIS_UPDATE_PRIVATE_KEY: ${{ secrets.AXIS_UPDATE_PRIVATE_KEY }}
+        run: node scripts/sign-update.mjs "${{ steps.release.outputs.version }}"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v6
         with:
@@ -106,6 +124,7 @@ jobs:
           path: |
             target/release/axis.exe
             target/release/axis.exe.sha256
+            target/release/axis.exe.sig
           if-no-files-found: error
 
       - name: Publish GitHub release
@@ -120,3 +139,4 @@ jobs:
           files: |
             target/release/axis.exe
             target/release/axis.exe.sha256
+            target/release/axis.exe.sig

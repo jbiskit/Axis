@@ -271,8 +271,10 @@ name = "axis"
 version = "0.1.15"
 dependencies = [
  "axis-sdk",
+ "base64 0.22.1",
  "reqwest 0.12.28",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
