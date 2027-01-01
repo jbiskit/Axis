@@ -41,6 +41,7 @@ export function PolicySetCreateDialog({ helpers, onClose }: { helpers: ReviewHel
   return (
     <Modal
       kicker="New"
+      draft={draft}
       title="Create policy set"
       busy={busy}
       error={error}

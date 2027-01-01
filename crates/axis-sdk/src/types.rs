@@ -7,10 +7,15 @@ pub const MANAGED_DEVICE_LIST_MAX: usize = 500;
 /// Graph can still return smaller pages, in which case the reader follows nextLink.
 pub const MANAGED_DEVICE_LIST_PAGE_SIZE: u32 = MANAGED_DEVICE_LIST_MAX as u32 + 1;
 
+fn device_name<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(value)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ManagedDeviceSummary {
     pub id: String,
+    #[serde(default, deserialize_with = "device_name")]
     pub device_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_principal_name: Option<String>,
@@ -56,9 +61,20 @@ impl ManagedDeviceList {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedDevice {
+    #[serde(flatten)]
+    pub device: ManagedDeviceSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_at_collection: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSummary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<ObservedDevice>,
     #[serde(default)]
     pub complete: bool,
     pub total: u32,
@@ -119,10 +135,21 @@ pub struct InventoryCount {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GlanceConflictPolicy {
+    pub id: Option<String>,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GlanceConflictItem {
     pub id: String,
     pub label: String,
     pub setting_count: u32,
+    #[serde(default)]
+    pub contributing_settings: Vec<String>,
+    #[serde(default)]
+    pub policies: Vec<GlanceConflictPolicy>,
     pub policy_count: u32,
     pub device_checkins_impacted: Option<u32>,
 }
@@ -141,9 +168,8 @@ pub struct GlanceConflicts {
 #[serde(rename_all = "camelCase")]
 pub struct GlanceFailures {
     pub app_failed_device_count: Option<u32>,
-    pub app_failure_sample_size: Option<u32>,
-    pub config_noncompliant_devices: u32,
-    pub config_error_devices: u32,
+    #[serde(alias = "configErrorDevices")]
+    pub compliance_error_devices: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
 }
@@ -221,8 +247,18 @@ pub struct GlanceDrift {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SecureScoreSnapshot {
+    pub current_score: f64,
+    pub max_score: f64,
+    pub created_date_time: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TenantGlance {
     pub organization_name: Option<String>,
+    pub secure_score: Option<SecureScoreSnapshot>,
+    pub secure_score_warning: Option<String>,
     pub devices: DeviceSummary,
     pub policies: PolicyCounts,
     pub inventory: Vec<InventoryCount>,
@@ -247,6 +283,8 @@ impl TenantGlance {
     pub fn empty_with_now() -> Self {
         Self {
             organization_name: None,
+            secure_score: None,
+            secure_score_warning: None,
             devices: DeviceSummary::default(),
             policies: PolicyCounts {
                 compliance_policies: 0,
@@ -264,9 +302,7 @@ impl TenantGlance {
             },
             failures: GlanceFailures {
                 app_failed_device_count: None,
-                app_failure_sample_size: None,
-                config_noncompliant_devices: 0,
-                config_error_devices: 0,
+                compliance_error_devices: 0,
                 warning: None,
             },
             compliance: GlanceCompliance {

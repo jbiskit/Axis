@@ -2,21 +2,7 @@ import { useRef, useState, type DragEvent, type ReactNode } from "react";
 import { requestObjectRefresh } from "../../lib/inspectorCache";
 import { useDocumentTabs, type DocumentTab, type TabDropPlace } from "../../hooks/useDocumentTabs";
 import { ContextMenu, type ContextMenuState } from "../ui/ContextMenu";
-
-function RefreshIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <path
-        d="M20 12a8 8 0 1 1-2.2-5.4M20 4v5h-5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
+import { RefreshIcon } from "../ui/PageChrome";
 
 export function DocumentTabs({
   tabs,

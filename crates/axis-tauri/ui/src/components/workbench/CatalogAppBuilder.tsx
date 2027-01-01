@@ -1,3 +1,4 @@
+import { useInspectorDirty } from "../../lib/inspectorDrafts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -37,16 +38,19 @@ import {
 } from "../../lib/win32App";
 import { ScriptCodeEditor } from "../ui/ScriptCodeEditor";
 import { MarkdownField } from "./MarkdownField";
-import { finishUpload, trackUpload } from "../../lib/uploadTasks";
+import { finishTask, startTask } from "../../lib/tasks";
 import { BooleanToggle } from "./BooleanToggle";
 import { DetectionRuleFields, Field, SelectOptions, ToggleRow } from "./Win32AppEditor";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export function CatalogAppBuilder({
+  localOnly = false,
   app,
   sourceRoot,
   catalogApps,
   onSaved,
 }: {
+  localOnly?: boolean;
   app: CatalogAppSummary;
   sourceRoot: string;
   catalogApps: CatalogAppSummary[];
@@ -127,6 +131,7 @@ export function CatalogAppBuilder({
   }, [app.localPath, sourceRoot]);
 
   useEffect(() => {
+    if (localOnly) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void listen<Win32UploadProgress>("axis-intunewin-upload-progress", (event) => {
@@ -139,12 +144,13 @@ export function CatalogAppBuilder({
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [localOnly]);
 
   const dirty = useMemo(
     () => Boolean(draft && baseline && JSON.stringify(draft) !== JSON.stringify(baseline)),
     [baseline, draft],
   );
+  useInspectorDirty("portfolio-package", localOnly && dirty);
 
   function patch(next: Partial<CatalogPackageDraft>) {
     setDraft((current) => (current ? { ...current, ...next } : current));
@@ -397,7 +403,7 @@ export function CatalogAppBuilder({
     const plan = planRef.current;
     const total = plan ? plan.steps.length + 1 : 1;
     const step = plan ? (plan.phase === "root" ? plan.steps.length : plan.cursor) : 0;
-    const taskId = trackUpload({ label: target.label, step, total });
+    const taskId = startTask("upload_catalog_intunewin_cmd", `Upload ${target.label}`, { step, total });
     setMatches(null);
     setBusy(true);
     setUploading(true);
@@ -414,7 +420,7 @@ export function CatalogAppBuilder({
         existingAppId,
         contentOnly,
       });
-      finishUpload(taskId, { ok: true, message: result.warning ?? "Upload complete." });
+      finishTask(taskId, "done", result.warning ?? "Upload complete.");
       setProgress(null);
       onSaved();
       if (!planRef.current) {
@@ -430,7 +436,7 @@ export function CatalogAppBuilder({
       }
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      finishUpload(taskId, { ok: false, message: detail });
+      finishTask(taskId, "failed", detail);
       planRef.current = null;
       setProgress(null);
       setError(detail);
@@ -954,7 +960,7 @@ export function CatalogAppBuilder({
           <button type="button" className="axis-btn" disabled={!dirty || busy} onClick={() => void save()}>
             {busy && !uploading ? "Saving…" : "Save"}
           </button>
-          <button
+          {!localOnly && <button
             type="button"
             className="axis-btn axis-btn-primary"
             disabled={busy || missingFile}
@@ -962,7 +968,7 @@ export function CatalogAppBuilder({
             onClick={() => void uploadPackage()}
           >
             {uploading ? "Uploading…" : "Upload to Intune"}
-          </button>
+          </button>}
         </div>
       </footer>
     </section>
@@ -1121,7 +1127,7 @@ function UploadMatchDialog({
 }) {
   const chosen = Boolean(selectedId);
   return (
-    <div className="axis-modal-backdrop" onClick={onCancel}>
+    <ModalBackdrop onDismiss={onCancel} draft={selectedId}>
       <div
         className="axis-modal"
         role="dialog"
@@ -1159,9 +1165,7 @@ function UploadMatchDialog({
             ))}
           </div>
           <div className="upload-match-actions">
-            <button type="button" className="axis-btn axis-btn-ghost" onClick={onCancel}>
-              Cancel
-            </button>
+            <ModalClose className="axis-btn axis-btn-ghost">Cancel</ModalClose>
             <span className="upload-match-action">
               <button type="button" className="axis-btn axis-btn-success" onClick={onUploadNew}>
                 Upload as new
@@ -1192,7 +1196,7 @@ function UploadMatchDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -1224,7 +1228,7 @@ function DependencyChainDialog({
   }
 
   return (
-    <div className="axis-modal-backdrop" onClick={onCancel}>
+    <ModalBackdrop onDismiss={onCancel} draft={choices}>
       <div
         className="axis-modal axis-modal-wide"
         role="dialog"
@@ -1300,16 +1304,14 @@ function DependencyChainDialog({
           </div>
           {chain.cycle ? <p className="axis-alert axis-alert-danger">{chain.cycle}</p> : null}
           <div className="upload-match-actions">
-            <button type="button" className="axis-btn axis-btn-ghost" onClick={onCancel}>
-              Cancel
-            </button>
+            <ModalClose className="axis-btn axis-btn-ghost">Cancel</ModalClose>
             <button type="button" className="axis-btn axis-btn-primary" onClick={() => onConfirm(choices)}>
               Continue
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

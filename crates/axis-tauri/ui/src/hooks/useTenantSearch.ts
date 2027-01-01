@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { ENROLLMENT_AUTOPILOT_DEVICES_PATH, ENROLLMENT_AUTOPILOT_PROFILES_PATH } from "../lib/enrollment";
+import { profileType, ringType } from "../lib/deviceConfiguration";
 import { parseSearchQuery, tokenMatches, type SearchSource } from "../lib/globalSearch";
 import { hrefWithParam } from "../lib/route";
 import { scriptWorkbenchPath } from "../lib/scriptKinds";
 import {
   fetchAppProtectionPolicies, fetchAutopilotDevices, fetchAutopilotProfiles, fetchCompliancePolicies,
-  fetchConfigurationPolicies, fetchMobileApps, fetchTenantScripts, fetchWindowsUpdatePolicies,
+  fetchConfigurationPolicies, fetchDeviceConfigurations, fetchMobileApps, fetchTenantScripts, fetchWindowsUpdatePolicies,
 } from "../lib/tauri";
 import { useDevices } from "./useDevices";
 import { useInventory } from "./useInventory";
@@ -14,6 +15,7 @@ const TYPES = {
   devices: ["type:device"],
   catalog: ["type:policy", "type:settings", "type:catalog"],
   compliance: ["type:compliance", "type:policy"],
+  configuration: ["type:configuration", "type:profile", "type:policy"],
   mobile: ["type:app", "type:application"],
   scripts: ["type:script", "type:remediation"],
   autopilotDevices: ["type:autopilot", "type:device"],
@@ -43,6 +45,7 @@ export function useTenantSearch(query: string) {
   const wants = (family: Family) => ready === filter && selected.includes(family);
   const devices = useDevices(wants("devices"), true);
   const catalog = useInventory(fetchConfigurationPolicies, wants("catalog"), true);
+  const configuration = useInventory(fetchDeviceConfigurations, wants("configuration"), true);
   const compliance = useInventory(fetchCompliancePolicies, wants("compliance"), true);
   const mobile = useInventory(fetchMobileApps, wants("mobile"), true, "mobile:all:all");
   const scripts = useInventory(fetchTenantScripts, wants("scripts"), true);
@@ -51,6 +54,7 @@ export function useTenantSearch(query: string) {
   const windowsUpdate = useInventory(fetchWindowsUpdatePolicies, wants("windowsUpdate"), true);
   const mam = useInventory(fetchAppProtectionPolicies, wants("mam"), true);
 
+  const includeUpdateRings = wants("windowsUpdate") && !windowsUpdate.error && !windowsUpdate.truncated;
   const searchSources = useMemo<SearchSource[]>(() => {
     const sources: SearchSource[] = [
       {
@@ -72,6 +76,14 @@ export function useTenantSearch(query: string) {
           id: policy.id,
           title: policy.name,
           meta: policy.platforms ?? null,
+        })),
+      },
+      {
+        group: "Device Configuration",
+        tokens: TYPES.configuration,
+        href: (id) => hrefWithParam("/intune/policies/device-configuration", new URLSearchParams(), "policy", id),
+        rows: configuration.items.filter((item) => item.odataType !== ringType || !includeUpdateRings).map((item) => ({
+          id: item.id, title: item.name, meta: profileType(item.odataType),
         })),
       },
       {
@@ -162,6 +174,8 @@ export function useTenantSearch(query: string) {
     autopilotProfiles.items,
     catalog.items,
     compliance.items,
+    configuration.items,
+    includeUpdateRings,
     devices.items,
     mam.items,
     mobile.items,
@@ -169,7 +183,7 @@ export function useTenantSearch(query: string) {
     windowsUpdate.items,
   ]);
 
-  const inventories = { devices, catalog, compliance, mobile, scripts, autopilotDevices, autopilotProfiles, windowsUpdate, mam };
+  const inventories = { devices, catalog, configuration, compliance, mobile, scripts, autopilotDevices, autopilotProfiles, windowsUpdate, mam };
   const loading = selected.some((key) => ready !== filter || inventories[key].loading);
   const partial = selected.some((key) => inventories[key].error || inventories[key].truncated);
   return { sources: searchSources, loading, partial };

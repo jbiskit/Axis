@@ -550,7 +550,7 @@ async fn invoke_write(
             Err(GraphError::Request { status, .. }) => Some(*status),
             Err(_) => None,
         },
-        error: outcome.as_ref().err().map(ToString::to_string),
+        failed: outcome.is_err(),
     });
     let pages = outcome.map_err(|error| error.to_string())?;
     Ok(pages

@@ -1,13 +1,17 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
+import { invokeWithTasks as invoke } from "./tasks";
+import type { ReportSource } from "./tenantReports";
 import { invalidateInventories } from "../hooks/useInventory";
 import { currentSessionGeneration } from "../hooks/useSessionRequest";
 import { clearInspectorCache } from "./inspectorCache";
+import { chatFamily, chatModelKey, EFFORT_KEY, selectedChatSource, type ChatSource, type SavedConnection } from "./tenantChat";
 import type {
   BrowserSignIn,
   StoredSignIn,
   StoredSignInOutcome,
   DevicesResponse,
   GlanceResponse,
+  TenantGlance,
   IntuneAuditLogResponse,
   PollResult,
   SessionMode,
@@ -36,6 +40,8 @@ import type {
   CreateEnrollmentPlatformRestrictionInput,
   CreateEnrollmentPlatformRestrictionResponse,
   CompliancePolicyStatusResponse,
+  ComplianceSettingStatusSummary,
+  ComplianceSettingsReportState,
   CompliancePropertyDocsResponse,
   CreateTenantScriptInput,
   CreateTenantScriptResponse,
@@ -95,6 +101,16 @@ export async function browserLoginCancel(flowId: string): Promise<void> {
   return invoke("browser_login_cancel", { flowId });
 }
 
+export type TenantConnectionPreview = StoredSignIn & { grantedScopes: string[] | null };
+
+export function previewTenantConnection(flowId: string, tenantId: string | null, editClientId: string | null): Promise<TenantConnectionPreview> {
+  return invoke("preview_tenant_connection", { flowId, tenantId, editClientId });
+}
+
+export function saveTenantConnection(flowId: string, replace: boolean): Promise<StoredSignIn> {
+  return invoke("save_tenant_connection", { flowId, replace });
+}
+
 export async function rememberTenantName(
   tenantId: string,
   tenantName: string,
@@ -102,12 +118,60 @@ export async function rememberTenantName(
   return invoke("remember_tenant_name", { tenantId, tenantName });
 }
 
+export type TenantInventory = { at: string; devices: number; noncompliant: number; rate: number | null };
+
+export type TenantOverviewData = Pick<TenantGlance, "devices" | "inventory" | "conflicts" | "failures" | "compliance" | "warnings" | "secureScore" | "secureScoreWarning"> & {
+  at: string;
+  health?: TenantHealth & { error?: string };
+};
+export type TenantSettingsData = {
+  index: SettingUsageIndex;
+  labels: Record<string, { title: string; choices: Record<string, string> }>;
+};
+type TenantSections = { overview: TenantOverviewData; health: TenantHealth; settings: TenantSettingsData; report: EnvironmentReport; insights: import("./tenantReports").ReportData };
+
+export function auditSearchRecords(tenantId: string, clientId: string | null, auditQueryId: string) {
+  return invoke<{ at: string; limited: boolean; records: {
+    id: string; createdDateTime: string; operation: string; service: string; userPrincipalName?: string;
+    userType?: string; objectId?: string; auditLogRecordType?: string;
+  }[] }>("tenant_insights_cmd", { tenantId, clientId, auditQueryId, section: "auditRecords" });
+}
+
+export function archiveUsage(tenantId: string, clientId: string | null, upn: string): Promise<Record<string, unknown>> {
+  return invoke("archive_usage_cmd", { tenantId, clientId, upn });
+}
+
+export function tenantInsights<K extends keyof TenantSections>(tenantId: string, clientId: string | null, section: K,
+  sources?: ReportSource[], onSource?: (source: ReportSource) => void): Promise<TenantSections[K]> {
+  return invoke("tenant_insights_cmd", { tenantId, clientId, section, sources, onProgress: onSource && new Channel(onSource) });
+}
+
+export function assessInventory(tenantId: string, clientId: string | null, checks: import("./assessment").InventoryCheck[],
+  onCount?: (done: number) => void) {
+  return invoke<import("./assessment").CheckInventory>("tenant_insights_cmd",
+    { tenantId, clientId, section: "checks", checks, onProgress: onCount && new Channel(onCount) });
+}
+
+async function packDependencies() {
+  const { fieldsForComplianceObject } = await import("./complianceSettings");
+  return Object.fromEntries(["windows", "macos", "android", "aosp", "ios"].map(platform =>
+    [platform, Object.fromEntries(fieldsForComplianceObject(platform).filter(f => f.dependsOn?.length).map(f => [f.key, f.dependsOn]))]));
+}
+
+export type PackSettingLabel = { title: string; choices: Record<string, string>; description?: string | null };
+
+export async function previewPackPolicy(packRoot: string, key: string) {
+  return invoke<{ kind: string; odataType?: string; definitions?: Record<string, PackSettingLabel>; rows: Array<{
+    condition: string; expected: unknown; operator: string; label?: PackSettingLabel;
+  }> }>("preview_pack_policy_cmd", { packRoot, key, dependencies: await packDependencies() });
+}
+
 export async function listStoredSignIns(): Promise<StoredSignIn[]> {
   return invoke<StoredSignIn[]>("list_stored_sign_ins");
 }
 
-export async function useStoredSignIn(clientId: string): Promise<StoredSignInOutcome> {
-  return invoke<StoredSignInOutcome>("use_stored_sign_in", { clientId });
+export async function useStoredSignIn(clientId: string, tenantId?: string | null): Promise<StoredSignInOutcome> {
+  return invoke<StoredSignInOutcome>("use_stored_sign_in", { clientId, tenantId: tenantId ?? null });
 }
 
 export async function forgetStoredSignIn(clientId: string): Promise<void> {
@@ -566,6 +630,14 @@ export async function fetchGroupPolicyConfigurations(): Promise<InventoryRespons
   return invoke("fetch_group_policy_configurations_cmd");
 }
 
+export function deviceConfigurationSchema(): Promise<string> {
+  return invoke("device_configuration_schema_cmd");
+}
+
+export function saveDeviceConfiguration(body: Record<string, unknown>, id?: string, lastModified?: string): Promise<string> {
+  return invoke("save_device_configuration_cmd", { body, id, lastModified });
+}
+
 export async function fetchDeviceConfigurations(): Promise<InventoryResponse<CatalogPolicySummary>> {
   return invoke("fetch_device_configurations_cmd");
 }
@@ -642,9 +714,23 @@ export function configurationPolicyImpact(): Promise<Record<string, number>> {
   return invoke("configuration_policy_impact_cmd");
 }
 
-/** Report rows (`DeviceName`, `UPN`, `ReportStatus_loc`, `PspdpuLastModifiedTimeUtc`, …) for a classic device configuration. */
-export async function fetchDeviceConfigurationDevices(policyId: string): Promise<Array<Record<string, unknown>>> {
-  return invoke("fetch_device_configuration_devices_cmd", { policyId });
+export type AppInstallHealth = {
+  appId: string; installed: number; failed: number; pending: number; notInstalled: number; notApplicable: number;
+};
+export type PolicyHealth = {
+  policyId: string; compliant: number; noncompliant: number; error: number; conflict: number; notApplicable: number;
+};
+
+export function fetchAppInstallHealth(): Promise<InventoryResponse<AppInstallHealth>> {
+  return invoke("fetch_app_install_health_cmd");
+}
+
+export function fetchPolicyHealth(compliance: boolean): Promise<InventoryResponse<PolicyHealth>> {
+  return invoke("fetch_policy_health_cmd", { compliance });
+}
+
+export function fetchDeploymentStatus(kind: string, id: string): Promise<InventoryResponse<Record<string, unknown>>> {
+  return invoke("fetch_deployment_status_cmd", { kind, id });
 }
 
 export type ReviewReferences =Partial<Record<"users" | "groups" | "roles" | "apps" | "locations", string[]>>;
@@ -1068,7 +1154,10 @@ export async function planPackKitApply(input: {
   });
 }
 
+export type PackTarget = { tenantId: string; clientId: string; revision?: string };
+
 export type PackComparePlan = {
+  revision?: string | null;
   items: import("../types/clientContainer").RestorePlanItem[];
   warnings: string[];
 };
@@ -1078,12 +1167,16 @@ export async function listPackItems(packRoot: string): Promise<import("../types/
   return invoke("list_pack_items_cmd", { packRoot });
 }
 
-/** Compare a local pack (or one kit) with the signed-in tenant. */
+/** Compare a local pack, a kit or an explicit set of policies against the current or a saved tenant. */
 export async function planPackCompare(input: {
+  target?: PackTarget;
+  selectedKeys?: string[];
   packRoot: string;
   kitRelPath?: string | null;
 }): Promise<PackComparePlan> {
   return invoke("plan_pack_compare_cmd", {
+    target: input.target ?? null,
+    selectedKeys: input.selectedKeys ?? null,
     packRoot: input.packRoot,
     kitRelPath: input.kitRelPath ?? null,
   });
@@ -1115,6 +1208,7 @@ async function invokePackWrite<T extends PackApplyChangesResult>(command: string
 
 /** Create missing items (`addKeys`) and update differing ones in place (`updateKeys`). */
 export async function applyPackChanges(input: {
+  target?: PackTarget;
   packRoot: string;
   kitRelPath?: string | null;
   addKeys: string[];
@@ -1123,6 +1217,7 @@ export async function applyPackChanges(input: {
   retryStep?: import("../types/clientContainer").RestorePlanItem["retryStep"];
 }): Promise<PackApplyChangesResult> {
   return invokePackWrite("apply_pack_changes_cmd", {
+    target: input.target ?? null,
     packRoot: input.packRoot,
     kitRelPath: input.kitRelPath ?? null,
     addKeys: input.addKeys,
@@ -1359,8 +1454,9 @@ export async function loadCategorySettings(
 export async function searchCatalogSettings(
   query: string,
   platform: string,
+  limit?: number,
 ): Promise<CatalogSearchResponse> {
-  return invoke("search_catalog_settings_cmd", { query, platform });
+  return invoke("search_catalog_settings_cmd", { query, platform, limit });
 }
 
 export async function ensureCatalogIndex(
@@ -1517,7 +1613,10 @@ export async function listConfigurationPolicyTemplates(
 }
 
 export async function updateScriptContent(input: UpdateScriptContentInput): Promise<ActionResponse> {
-  return invoke("update_script_content_cmd", { input });
+  const session = currentSessionGeneration();
+  const result = await invoke<ActionResponse>("update_script_content_cmd", { input });
+  if (result.ok && session === currentSessionGeneration()) invalidateInventories(key => key === fetchTenantScripts);
+  return result;
 }
 
 export async function createCompliancePolicy(
@@ -1861,6 +1960,16 @@ export async function savePolicySet(input: PolicySetInput): Promise<string> {
 }
 
 /** Apps, policies and profiles in this tenant a policy set can hold. */
+export function removePolicySetMember(input: {
+  setId: string;
+  payloadId: string;
+  itemId: string;
+  lastModified: string;
+  targets: unknown[];
+}): Promise<void> {
+  return invoke("remove_policy_set_member_cmd", input);
+}
+
 export function previewPolicySetImport(document: Record<string, unknown>): Promise<number> {
   return invoke("preview_policy_set_import_cmd", { document });
 }
@@ -1895,6 +2004,12 @@ export async function fetchCompliancePolicyStatus(
     policyId,
     generateSettings,
   });
+}
+
+export function fetchCompliancePolicySettings(policyId: string, generate: boolean) {
+  return invoke<[ComplianceSettingStatusSummary[], ComplianceSettingsReportState]>(
+    "fetch_compliance_policy_settings_cmd", { policyId, generate },
+  );
 }
 
 export async function createTenantScript(
@@ -2158,22 +2273,38 @@ export function isTauri(): boolean {
 // Tenant chat (Claude via Anthropic or Amazon Bedrock, read-only tools). Keys stay in the OS keychain and never come back.
 export type ChatMessage = { role: "user" | "assistant"; content: string | Array<Record<string, unknown>> };
 
-export type ChatSource = "key" | "bedrock" | "aws" | "ant";
-
-/** "key" = Anthropic API key, "bedrock" = Bedrock API key, "aws" = AWS CLI profile for Bedrock, "ant" = Console sign-in from `ant auth login`; `problem` says why none works. */
-export async function chatKeyStatus(): Promise<{ source: ChatSource | null; problem: string | null }> {
-  return invoke("chat_key_status_cmd");
+export async function chatKeyStatus(source = selectedChatSource()): Promise<{ source: ChatSource | null; problem: string | null }> {
+  return invoke("chat_key_status_cmd", { source });
 }
 
-/** With provider "aws", `key` is an AWS CLI profile name and `region` may be empty to use the profile's. */
-export async function chatKeySet(key: string, provider: "anthropic" | "bedrock" | "aws" = "anthropic", region?: string): Promise<void> {
-  return invoke("chat_key_set_cmd", { key, provider, region: region ?? null });
+/** "aws" takes a CLI profile name. "openai" applies only to policy explanations. */
+export async function chatKeySet(key: string, source: SavedConnection, region?: string): Promise<void> {
+  return invoke("chat_key_set_cmd", { key, provider: source === "key" ? "anthropic" : source, region: region ?? null });
 }
 
-export async function chatKeyClear(source: ChatSource): Promise<void> {
+export async function chatKeyClear(source: SavedConnection): Promise<void> {
   return invoke("chat_key_clear_cmd", { source });
 }
 
-export async function chatSend(messages: ChatMessage[], model?: string, effort?: string, requestId?: string): Promise<ChatMessage[]> {
-  return invoke("chat_send_cmd", { messages, model: model ?? null, effort: effort || null, requestId: requestId ?? null });
+export async function savedAiConnections(): Promise<SavedConnection[]> {
+  return invoke("saved_ai_connections_cmd");
+}
+
+export type PolicyExplanation = { provider: string; text: string };
+
+export async function explainPolicy(evidence: string): Promise<PolicyExplanation> {
+  return invoke("explain_policy_cmd", {
+    evidence,
+    source: selectedChatSource(),
+    anthropicModel: localStorage.getItem(chatModelKey("anthropic")),
+    bedrockModel: localStorage.getItem(chatModelKey("bedrock")),
+  });
+}
+
+export async function chatSend(messages: ChatMessage[], source: ChatSource, requestId: string): Promise<ChatMessage[]> {
+  return invoke("chat_send_cmd", {
+    messages, source, requestId,
+    model: localStorage.getItem(chatModelKey(chatFamily(source))),
+    effort: localStorage.getItem(EFFORT_KEY) || null,
+  });
 }

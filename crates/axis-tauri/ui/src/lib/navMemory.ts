@@ -15,6 +15,15 @@ function load(): Map<string, string> {
 
 const memory = load();
 
+export function clearNavMemory(): void {
+  memory.clear();
+  try {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* session storage unavailable */
+  }
+}
+
 export function rememberRoute(keys: string[], route: string): void {
   for (const key of keys) memory.set(key, route);
   try {

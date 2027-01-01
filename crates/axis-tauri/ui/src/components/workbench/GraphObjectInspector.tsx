@@ -1,7 +1,9 @@
 import { useSessionRequest } from "../../hooks/useSessionRequest";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { closeThisWindow, popOutObject } from "../../lib/popout";
 import {
+  assignmentFilterLabel,
+  fromPolicySet,
   graphHasAllDevicesTarget,
   graphHasAllUsersTarget,
   summarizeAssignmentDraft,
@@ -34,17 +36,21 @@ import { AutopilotAssignedDevices } from "./AutopilotAssignedDevices";
 import { ObjectDeleteButton, ObjectScopeTagsButton } from "./ObjectListMenu";
 import { ScriptCodeEditor } from "../ui/ScriptCodeEditor";
 import { ScriptRunSettingsFields } from "./ScriptRunSettingsFields";
-import { PageHeader } from "../ui/PageChrome";
+import { PageHeader, RefreshIcon } from "../ui/PageChrome";
+import { platformDisplayName } from "../../lib/platforms";
 import { CatalogSettingInstances } from "./CatalogSettingInstances";
 import { CompliancePolicyStatus } from "./CompliancePolicyStatus";
-import { DeviceConfigurationStatus } from "./DeviceConfigurationStatus";
+import { DeviceConfigurationEditor } from "./DeviceConfigurationEditor";
+import { ringType } from "../../lib/deviceConfiguration";
+import { DeploymentStatus, hasDeploymentStatus, refreshDeployment } from "./DeploymentStatus";
 import { ComplianceSettingsView } from "./ComplianceSettingsView";
 import { InspectorSaveButton, InspectorSaveProvider } from "./inspectorSave";
+import { ExplainPolicy } from "./ExplainPolicy";
 import { PolicySettingsEditor } from "./PolicySettingsEditor";
 import { TemplatePolicySettingsEditor } from "./TemplatePolicySettingsEditor";
 import { AssignmentsDialog } from "./PolicyBulkAssign";
 import { ScriptRunStatus } from "./RemediationDeviceStatus";
-import { IncompleteBanner, InspectorErrorBoundary } from "./shared";
+import { formatRelative, InspectorErrorBoundary } from "./shared";
 import {
   isEnrollmentPlatformRestrictionsObject,
 } from "../../lib/enrollmentRestrictions";
@@ -64,14 +70,15 @@ import { AutopilotProfileEditor } from "./AutopilotProfileEditor";
 import { Win32AppEditor } from "./Win32AppEditor";
 import { StoreAppEditor } from "./StoreAppEditor";
 import { TenantAppIcon } from "./TenantAppIcon";
-import { StoreInstallStatus } from "./StoreInstallStatus";
 import { graphLargeIcon } from "../../lib/appIcon";
 import { isWin32LobApp } from "../../lib/win32App";
 import { isWinGetApp } from "../../lib/storeApp";
 import { AutopilotOverviewSections } from "./AutopilotOverviewSections";
 import { CloseButton } from "../ui/CloseButton";
 import { AssignmentFilterEditor } from "./AssignmentFilterEditor";
+import { PolicySetAssignments } from "./PolicySetAssignments";
 import { PolicySetEditor } from "./PolicySetEditor";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 type InspectorTab = "overview" | "status" | "assignments" | "devices" | "payload";
 
@@ -98,21 +105,6 @@ function pretty(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-function RefreshIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width={14} height={14} aria-hidden="true">
-      <path
-        d="M20 12a8 8 0 1 1-2.2-5.4M20 4v5h-5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
 }
 
 function exportPayload(detail: GraphObjectDetail): Record<string, unknown> {
@@ -171,14 +163,8 @@ function ExportJsonDialog({
       setCopied(false);
       setSaved(false);
       setCopyError(null);
-      return;
     }
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   async function copyJson() {
     setCopyError(null);
@@ -210,12 +196,7 @@ function ExportJsonDialog({
   if (!open) return null;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose}>
       <div
         className="axis-modal axis-modal-export"
         role="dialog"
@@ -224,7 +205,7 @@ function ExportJsonDialog({
       >
         <div className="assignment-dialog-head">
           <div>
-            <p className="axis-kicker">Additional information</p>
+            <p className="axis-kicker">Raw JSON</p>
             <h2 id="export-json-title">{title}</h2>
             <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.75rem" }}>
               Everything Graph returned for this object, including fields the Overview does not
@@ -238,13 +219,13 @@ function ExportJsonDialog({
             <button type="button" className="axis-btn" onClick={() => void copyJson()}>
               {copied ? "Copied" : "Copy JSON"}
             </button>
-            <CloseButton onClick={onClose} />
+            <ModalClose />
           </div>
         </div>
         {copyError ? <div className="axis-alert axis-alert-danger">{copyError}</div> : null}
         <pre className="inspector-code export-json">{json}</pre>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -254,13 +235,7 @@ function hasScript(detail: GraphObjectDetail): boolean {
 
 function defaultInspectorTab(kind: string): InspectorTab {
   if (kind === "script:remediation" || kind.startsWith("script:platform-")) return "status";
-  if (
-    kind === "configurationPolicy" ||
-    kind === "policySet" ||
-    kind === "compliancePolicy" ||
-    kind === "groupPolicyConfiguration" ||
-    kind.startsWith("script:")
-  ) {
+  if (kind === "policySet" || kind.startsWith("script:")) {
     return "payload";
   }
   return "overview";
@@ -302,11 +277,20 @@ function scriptMetaFromDetail(detail: GraphObjectDetail | null): ScriptMetaState
   };
 }
 
+function scriptBaseline(detail: GraphObjectDetail) {
+  return JSON.stringify({
+    ...scriptMetaFromDetail(detail),
+    script: detail.scriptText ?? "",
+    detection: detail.detectionScriptText ?? "",
+    remediation: detail.remediationScriptText ?? "",
+  }, null, 2);
+}
+
 export function GraphObjectInspector({
   kind,
   id,
   fallbackTitle,
-  incomplete,
+  eyebrow,
   onClose,
   popout = false,
   tenantApps,
@@ -320,7 +304,7 @@ export function GraphObjectInspector({
   kind: string;
   id: string;
   fallbackTitle?: string;
-  incomplete?: string;
+  eyebrow?: string;
   onClose: () => void;
   /** Readable breakdown shown under the overview fields (review kinds). */
   summary?: ReactNode;
@@ -342,6 +326,7 @@ export function GraphObjectInspector({
   const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<InspectorTab>(() => defaultInspectorTab(kind));
+  const [complianceRevision, setComplianceRevision] = useState(0);
   const [assignOpen, setAssignOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [scriptText, setScriptText] = useState(cached?.scriptText ?? "");
@@ -357,65 +342,71 @@ export function GraphObjectInspector({
   const [assignmentsLoading, setAssignmentsLoading] = useState(false);
   const [headerMenu, setHeaderMenu] = useState<ContextMenuState>(null);
 
-  useEffect(() => {
+  const [incoming, setIncoming] = useState<GraphObjectDetail | null>(null);
+  const [assignmentError, setAssignmentError] = useState<string | null>(null);
+  const draft = useRef<GraphObjectDetail | null>(null);
+  const acceptDetail = useCallback((value: GraphObjectDetail | null, keepDraft = false) => {
+    setIncoming(null);
+    setDetail(value);
+    if (!keepDraft) applyDetailToEditor(value, setScriptText, setDetectionText, setRemediationText, setScriptMeta);
+  }, []);
+
+  const readDetail = useCallback(async () => {
     const current = beginDetail();
-    const hit = readCachedObjectDetail(kind, id);
+    if (!current()) return;
+    setLoading(true);
     setError(null);
+    try {
+      const response = await fetchGraphObjectDetail(kind, id);
+      if (!current()) return;
+      if (!response.detail || response.error) throw new Error(response.error || "Object unavailable.");
+      const latest = response.detail;
+      writeCachedObjectDetail(latest);
+      if (draft.current && scriptBaseline(draft.current) !== scriptBaseline(latest)) {
+        setIncoming(latest);
+      } else {
+        acceptDetail(latest, !!draft.current);
+      }
+    } catch (err) {
+      if (!current()) return;
+      clearCachedObject(kind, id);
+      setIncoming(null);
+      if (!draft.current) acceptDetail(null);
+      const reason = err instanceof Error ? err.message : String(err);
+      setError((draft.current ? "Refresh failed. Your draft is preserved. " : "") + reason);
+    } finally {
+      if (current()) setLoading(false);
+    }
+  }, [beginDetail, kind, id, acceptDetail]);
+
+  useEffect(() => {
     setAssignOpen(false);
     setExportOpen(false);
     setSaveMessage(null);
     setSaveError(null);
+    setSaveBusy(false);
     setTab(defaultInspectorTab(kind));
-    if (hit) {
-      setDetail(hit);
-      applyDetailToEditor(hit, setScriptText, setDetectionText, setRemediationText, setScriptMeta);
-      setLoading(false);
-      const cachedDrafts = readCachedAssignmentDrafts(kind, id);
-      if (cachedDrafts) setAssignmentDrafts(cachedDrafts);
-    } else {
-      setDetail(null);
-      setAssignmentDrafts([]);
-      applyDetailToEditor(null, setScriptText, setDetectionText, setRemediationText, setScriptMeta);
-      setLoading(true);
-    }
-    void fetchGraphObjectDetail(kind, id)
-      .then((response) => {
-        if (!current()) return;
-        if (response.detail) {
-          writeCachedObjectDetail(response.detail);
-          setDetail(response.detail);
-          applyDetailToEditor(response.detail, setScriptText, setDetectionText, setRemediationText, setScriptMeta);
-          setError(response.error);
-        } else if (!hit) {
-          setDetail(null);
-          setError(response.error);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!current()) return;
-        if (hit) return;
-        setDetail(null);
-        setError(err instanceof Error ? err.message : "Failed to load object");
-      })
-      .finally(() => {
-        if (current()) setLoading(false);
-      });
-  }, [kind, id, beginDetail]);
+    acceptDetail(readCachedObjectDetail(kind, id));
+    setAssignmentDrafts(readCachedAssignmentDrafts(kind, id) ?? []);
+    void readDetail();
+  }, [kind, id, acceptDetail, readDetail]);
 
   const assignments = useMemo(
     () => (Array.isArray(detail?.assignments) ? detail.assignments : []),
     [detail?.assignments],
   );
 
+  const directAssignments = useMemo(() => assignments.filter((row) => !fromPolicySet(row)), [assignments]);
   useEffect(() => {
     const current = beginAssignments();
+    setAssignmentError(null);
     if (detail && (detail.kind !== kind || detail.id !== id)) return;
     const cachedDrafts = readCachedAssignmentDrafts(kind, id);
     if (cachedDrafts) {
       setAssignmentDrafts(cachedDrafts);
       setAssignmentsLoading(false);
     }
-    if (!detail || assignments.length === 0) {
+    if (!detail || directAssignments.length === 0) {
       if (detail || !cachedDrafts) {
         setAssignmentDrafts([]);
         setAssignmentsLoading(false);
@@ -426,7 +417,7 @@ export function GraphObjectInspector({
     if (!cachedDrafts) setAssignmentsLoading(true);
     void loadAssignmentWorkspace(
       kind,
-      assignments,
+      directAssignments,
       text(asRecord(detail.object)?.["@odata.type"]),
     )
       .then((response) => {
@@ -434,39 +425,22 @@ export function GraphObjectInspector({
         setAssignmentDrafts(response.drafts);
         writeCachedAssignmentDrafts(kind, id, response.drafts);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!current()) return;
-        if (!cachedDrafts) setAssignmentDrafts([]);
+        setAssignmentDrafts([]);
+        setAssignmentError("Assignment refresh failed. " + (err instanceof Error ? err.message : String(err)));
       })
       .finally(() => {
         if (current()) setAssignmentsLoading(false);
       });
-  }, [kind, id, detail?.id, detail?.kind, assignments, beginAssignments]);
+  }, [kind, id, detail?.id, detail?.kind, directAssignments, beginAssignments]);
 
-  const reloadDetail = useCallback(async () => {
-    const current = beginDetail();
-    if (!current()) return;
+  const reloadDetail = useCallback(() => {
     clearCachedObject(kind, id);
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetchGraphObjectDetail(kind, id);
-      if (!current()) return;
-      if (response.detail) {
-        writeCachedObjectDetail(response.detail);
-        setDetail(response.detail);
-        applyDetailToEditor(response.detail, setScriptText, setDetectionText, setRemediationText, setScriptMeta);
-      } else {
-        setDetail(null);
-      }
-      setError(response.error);
-    } catch (err: unknown) {
-      if (!current()) return;
-      setError(err instanceof Error ? err.message : "Failed to load object");
-    } finally {
-      if (current()) setLoading(false);
-    }
-  }, [id, kind, beginDetail]);
+    refreshDeployment(kind, id);
+    if (kind === "compliancePolicy") setComplianceRevision(value => value + 1);
+    return readDetail();
+  }, [id, kind, readDetail]);
 
   useEffect(() => {
     function onRefresh(event: Event) {
@@ -518,14 +492,24 @@ export function GraphObjectInspector({
   const appIcon = kind === "mobileApp" ? graphLargeIcon(asRecord(detail?.object)) : null;
   const showWin32Editor = kind === "mobileApp" && isWin32LobApp(asRecord(detail?.object));
   const showStoreEditor = kind === "mobileApp" && isWinGetApp(asRecord(detail?.object));
+  const deployment = hasDeploymentStatus(kind);
+  const deploymentInspector = deployment || kind === "compliancePolicy";
+  const showFacts = !summary && !showWin32Editor && !showStoreEditor && !showAutopilotDeviceOverview &&
+    !showAutopilotProfileOverview && !showRestrictionEditor && !showLimitEditor &&
+    !showDefenderEditor && !showPurviewEditor && !showRingEditor && !showFeatureUpdateEditor;
+  const modified = text(objectRecord?.lastModifiedDateTime);
+  const description = text(objectRecord?.description)?.trim();
+  const platforms = platformDisplayName(text(objectRecord?.platforms) || text(objectRecord?.platform));
+  const assignmentIssue = detail?.warnings.some(warning => warning.startsWith("Assignments:"));
   // No tab without content: kinds whose editor lives on Overview (rings, feature updates) and objects
-  // with no settings, scripts or related data. Additional information still has the raw payload.
+  // with no settings, scripts or related data. Raw JSON still exposes the payload.
   const hideEmptySettingsTab =
     kind === "autopilotProfile" ||
     kind === "autopilotDevice" ||
     kind === "mobileApp" ||
     (detail != null &&
       kind !== "configurationPolicy" &&
+      kind !== "deviceConfiguration" &&
       kind !== "compliancePolicy" &&
       kind !== "policySet" &&
       !scriptInfo &&
@@ -560,12 +544,11 @@ export function GraphObjectInspector({
     />
   ) : null;
   const inspectorTabs: Array<[InspectorTab, string]> = [
-    ["overview", "Overview"],
-    ...(kind === "compliancePolicy" ||
-    kind === "windowsUpdate:rings" ||
+    ["overview", showWin32Editor || showStoreEditor ? "App editor" : "Overview"],
+    ...(deploymentInspector ||
     kind === "script:remediation" ||
     kind.startsWith("script:platform-")
-      ? ([["status", "Device status"]] as Array<[InspectorTab, string]>)
+      ? ([["status", kind === "mobileApp" ? "Install status" : "Device status"]] as Array<[InspectorTab, string]>)
       : []),
     ...(isReviewKind(kind)
       ? []
@@ -574,7 +557,7 @@ export function GraphObjectInspector({
             "assignments",
             `Assignments (${
               kind === "enrollmentConfiguration" && !assignmentsLoading
-                ? assignmentDrafts.length
+                ? assignmentDrafts.length + assignments.length - directAssignments.length
                 : assignments.length
             })`,
           ],
@@ -615,15 +598,23 @@ export function GraphObjectInspector({
       scriptMeta.runAsUser !== savedMeta.runAsUser ||
       scriptMeta.enforceSignatureCheck !== savedMeta.enforceSignatureCheck ||
       scriptMeta.runAs64Bit !== savedMeta.runAs64Bit);
+  draft.current = dirty && detail?.id === id && detail.kind === kind ? detail : null;
   useInspectorDirty(`script:${kind}:${id}`, dirty);
 
   const saveScripts = useCallback(async () => {
     const current = beginScriptSave();
-    if (!detail || !current()) return;
+    if (!detail || !current() || incoming || loading || saveBusy || readOnly || !dirty) return;
     setSaveBusy(true);
     setSaveError(null);
     setSaveMessage(null);
     try {
+      const live = await fetchGraphObjectDetail(kind, id);
+      if (!current()) return;
+      if (!live.detail || live.error) throw new Error(live.error || "Could not verify the current script.");
+      if (scriptBaseline(live.detail) !== scriptBaseline(detail)) {
+        setIncoming(live.detail);
+        return;
+      }
       const response = await updateScriptContent({
         kind: detail.kind,
         id: detail.id,
@@ -677,7 +668,7 @@ export function GraphObjectInspector({
       if (current()) setSaveBusy(false);
     }
   }, [
-    beginScriptSave,
+    beginScriptSave, kind, id, incoming, loading, saveBusy, readOnly, dirty,
     detectionText,
     detail,
     remediationText,
@@ -694,10 +685,10 @@ export function GraphObjectInspector({
     if (!canEditScripts || !detail) return null;
     return {
       onSave: () => void saveScripts(),
-      disabled: saveBusy || !dirty,
+      disabled: saveBusy || loading || !!incoming || !dirty,
       busy: saveBusy,
     };
-  }, [canEditScripts, detail, dirty, saveBusy, saveScripts]);
+  }, [canEditScripts, detail, dirty, saveBusy, saveScripts, loading, incoming]);
 
   function handleClose() {
     requestLeave(() => {
@@ -711,10 +702,10 @@ export function GraphObjectInspector({
 
   return (
     <InspectorSaveProvider action={scriptSaveAction}>
-    <div className="stack inspector-body">
+    <div className={"stack inspector-body" + (deploymentInspector ? " deployment-inspector" : "")}>
       <div className="inspector-chrome">
       <PageHeader
-        eyebrow={popout ? "Popout" : "Inspector"}
+        eyebrow={popout ? "Popout" : eyebrow ?? (deploymentInspector ? undefined : "Inspector")}
         platformChips={false}
         title={detail?.title ?? fallbackTitle ?? "Object"}
         onContextMenu={(event) => {
@@ -733,69 +724,42 @@ export function GraphObjectInspector({
           });
         }}
         actions={
-          <div className="device-actions">
-            <InspectorSaveButton />
-            <button
-              type="button"
-              className="axis-btn axis-btn-icon"
-              disabled={loading}
-              title="Refresh this object"
-              aria-label="Refresh"
-              onClick={() => void reloadDetail()}
-            >
-              <RefreshIcon />
-            </button>
-            {canAssign && detail && !readOnly ? (
-              <button
-                type="button"
-                className="axis-btn"
-                title="Update assignments without leaving this inspector"
-                onClick={() => setAssignOpen(true)}
-              >
-                Update assignments
+          <div className="device-actions object-actions">
+            <InspectorSaveButton hideWhenDisabled={deploymentInspector && tab !== "payload" && (tab !== "overview" || showFacts)} />
+            {detail && detail.id === id && detail.kind === kind && !loading && !error &&
+              <ExplainPolicy key={identity} detail={detail} />}
+            {canAssign && detail && !readOnly && (
+              <button type="button" className="axis-btn" onClick={() => setAssignOpen(true)}>
+                Edit assignments
               </button>
-            ) : null}
-            {detail ? (
-              <button
-                type="button"
-                className="axis-btn"
-                title="Additional information — the full Graph payload for this object"
-                onClick={() => setExportOpen(true)}
-              >
-                Additional information
+            )}
+            <ObjectScopeTagsButton target={{ id, kind, title: detail?.title ?? fallbackTitle ?? "this object" }} />
+            {detail && (
+              <button type="button" className="axis-btn" title="View and export the Graph payload"
+                onClick={() => setExportOpen(true)}>
+                Raw JSON
               </button>
-            ) : null}
-            {!popout ? (
-              <button
-                type="button"
-                className="axis-btn"
-                onClick={() =>
-                  void popOutObject(kind, id, detail?.title ?? fallbackTitle)
-                }
-              >
-                Pop out
+            )}
+            <div className="device-actions object-tools">
+              <button type="button" className="axis-btn axis-btn-icon" disabled={loading}
+                title="Refresh this object" aria-label="Refresh" onClick={() => void reloadDetail()}>
+                <RefreshIcon />
               </button>
-            ) : null}
-            {portalHref ? (
-              <OpenInIntune href={portalHref} label={detail?.title ?? fallbackTitle} />
-            ) : null}
-            <ObjectScopeTagsButton
-              target={{
-                id,
-                kind,
-                title: detail?.title ?? fallbackTitle ?? "this object",
-              }}
-            />
-            {!showDefenderEditor || mdoCanDelete(kind, asRecord(detail?.object) ?? {}) ? (
-              <ObjectDeleteButton
-                target={{
-                  id,
-                  kind,
-                  title: detail?.title ?? fallbackTitle ?? "this object",
-                }}
-                onDeleted={() => handleClose()}
-              />
-            ) : null}
+              {!popout && (
+                <button type="button" className="axis-btn axis-btn-icon" title="Pop out" aria-label="Pop out"
+                  onClick={() => void popOutObject(kind, id, detail?.title ?? fallbackTitle)}>
+                  <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
+                    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 4H3v13h13v-5M11 3h6v6M17 3 9 11" />
+                  </svg>
+                </button>
+              )}
+              {portalHref && <OpenInIntune href={portalHref} label={detail?.title ?? fallbackTitle} />}
+              {(!showDefenderEditor || mdoCanDelete(kind, asRecord(detail?.object) ?? {})) && (
+                <ObjectDeleteButton target={{ id, kind, title: detail?.title ?? fallbackTitle ?? "this object" }}
+                  onDeleted={() => handleClose()} />
+              )}
+            </div>
             {popout ? (
               <button type="button" className="axis-btn" onClick={handleClose}>
                 Close window
@@ -807,11 +771,19 @@ export function GraphObjectInspector({
         }
       />
       <ContextMenu state={headerMenu} onClose={() => setHeaderMenu(null)} />
-      {incomplete ? <IncompleteBanner>{incomplete}</IncompleteBanner> : null}
       {loading && !detail ? <p className="muted">Loading Graph object…</p> : null}
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+      {assignmentError && <div role="alert" className="axis-alert axis-alert-warning">{assignmentError}</div>}
+      {incoming && <div role="alert" className="axis-alert axis-alert-warning">
+        Graph has a different script. Saving is paused until you choose a version.
+        <details><summary>Compare Graph values with your draft</summary>
+          <pre>{scriptBaseline(incoming)}</pre>
+        </details>
+        <button className="axis-btn" onClick={() => acceptDetail(incoming, true)}>Keep my draft for the next save</button>
+        <button className="axis-btn" onClick={() => acceptDetail(incoming)}>Discard draft and load Graph</button>
+      </div>}
       {saveError ? <div className="axis-alert axis-alert-danger">{saveError}</div> : null}
-      {saveMessage ? <div className="axis-alert axis-alert-info">{saveMessage}</div> : null}
+      {saveMessage && <small className="muted" role="status">{saveMessage}</small>}
       {detail?.warnings?.length ? (
         <div className="axis-alert axis-alert-warning">{detail.warnings.join(" · ")}</div>
       ) : null}
@@ -822,9 +794,13 @@ export function GraphObjectInspector({
               key={tabId}
               type="button"
               className={`tab-btn${tab === tabId ? " active" : ""}`}
+              aria-current={tab === tabId ? "page" : undefined}
+              aria-label={label}
               onClick={() => setTab(tabId)}
             >
-              {label}
+              {deploymentInspector && tabId === "status"
+                ? <><span className="status-prefix">{kind === "mobileApp" ? "Install" : "Device"} </span>status</>
+                : label}
             </button>
           ))}
         </div>
@@ -833,8 +809,17 @@ export function GraphObjectInspector({
       <div className="inspector-scroll">
       {detail ? (
         <>
-          {tab === "overview" ? (
-            <section className="axis-panel" style={{ padding: "0.85rem" }}>
+          {deployment && (tab === "overview" || tab === "status") && detail.id === id && (
+            <DeploymentStatus key={identity} kind={kind} id={id}
+              details={tab === "status"} open={() => setTab("status")} />
+          )}
+          {kind === "compliancePolicy" && (tab === "overview" || tab === "status") && detail.id === id && (
+            <CompliancePolicyStatus key={identity + complianceRevision} policyId={id}
+              summary={asRecord(extrasRecord?.deviceStatusOverview)} overviewOnly={tab === "overview"} open={() => setTab("status")} />
+          )}
+          {tab === "overview" || showWin32Editor || showStoreEditor || showRingEditor ? (
+            <section className={"axis-panel" + (showFacts ? " object-facts" : "")} hidden={tab !== "overview"}
+              style={showFacts ? undefined : { padding: "0.85rem" }}>
               {appIcon && !showWin32Editor && !showStoreEditor ? (
                 <div className="device-field" style={{ marginBottom: "0.85rem" }}>
                   <span>Icon</span>
@@ -842,6 +827,47 @@ export function GraphObjectInspector({
                 </div>
               ) : null}
               {summary}
+              {showFacts && <div className="object-overview">
+                <div className="overview-heading">
+                  <h2>{kind === "mobileApp" ? "App details" : deploymentInspector ? "Policy details" : "Details"}</h2>
+                  {!hideEmptySettingsTab && (
+                    <button type="button" className="overview-link" onClick={() => setTab("payload")}>
+                      View {payloadLabel.toLowerCase()}{kind === "policySet" ? " (" + policySetItems.length + ")" : settings.length ? " (" + settings.length + ")" : ""}
+                    </button>
+                  )}
+                </div>
+                {description && <p>{description}</p>}
+                <dl>
+                  {platforms && <div><dt>Platform</dt><dd>{platforms}</dd></div>}
+                  {kind === "mobileApp" && text(objectRecord?.publisher) && <div><dt>Publisher</dt><dd>{text(objectRecord?.publisher)}</dd></div>}
+                  {modified && <div><dt>Last modified</dt><dd title={new Date(modified).toLocaleString()}>{formatRelative(modified)}</dd></div>}
+                  <div className="overview-id"><dt>Object ID</dt><dd>{detail.id}</dd></div>
+                </dl>
+                {!isReviewKind(kind) && <div className="overview-assignments">
+                  <div className="overview-heading">
+                    <h2>Assignments{!assignmentIssue && assignments.length > 0 ? " (" + assignments.length + ")" : ""}</h2>
+                    <button type="button" className="overview-link" onClick={() => setTab("assignments")}>
+                      {assignmentIssue ? "Check assignments" : "View assignments"}
+                    </button>
+                  </div>
+                  {assignmentsLoading && !assignmentDrafts.length ? <p className="muted">Reading assignments…</p>
+                    : !assignmentIssue && !assignments.length && <p className="muted">No assignments</p>}
+                  {assignmentDrafts.slice(0, 3).map((draft, i) => {
+                    const group = draft.targetKind === "group" || draft.targetKind === "exclusionGroup";
+                    const filter = assignmentFilterLabel(draft);
+                    return <div className="overview-target" key={i}>
+                      {group && kind !== "mobileApp" ? <>
+                        <span>{draft.targetKind === "exclusionGroup" ? "Exclude" : "Include"}</span>
+                        <div>{draft.groupName || draft.groupId || "Group"}
+                          {filter && <small>{filter}</small>}
+                        </div>
+                      </> : summarizeAssignmentDraft(draft, { supportsIntent: kind === "mobileApp" })}
+                    </div>;
+                  })}
+                  {assignmentDrafts.length > 3 && <p className="muted">+{assignmentDrafts.length - 3} more</p>}
+                  {assignments.length > directAssignments.length && <p className="muted">{assignments.length - directAssignments.length} from policy sets</p>}
+                </div>}
+              </div>}
               {showRingEditor ? (
                 <WindowsUpdateRingEditor ringId={detail.id} onSaved={() => void reloadDetail()} />
               ) : null}
@@ -895,12 +921,6 @@ export function GraphObjectInspector({
               ) : null}
             </section>
           ) : null}
-          {tab === "status" && kind === "compliancePolicy" ? (
-            <CompliancePolicyStatus policyId={detail.id} />
-          ) : null}
-          {tab === "status" && kind === "windowsUpdate:rings" ? (
-            <DeviceConfigurationStatus policyId={detail.id} />
-          ) : null}
           {tab === "status" &&
           (kind === "script:remediation" || kind.startsWith("script:platform-")) ? (
             <ScriptRunStatus kind={kind} scriptId={detail.id} />
@@ -912,7 +932,7 @@ export function GraphObjectInspector({
             <section className="axis-panel" style={{ padding: "0.85rem" }}>
               {kind === "enrollmentConfiguration" &&
               showLimitEditor &&
-              (graphHasAllUsersTarget(assignments) || graphHasAllDevicesTarget(assignments)) &&
+              (graphHasAllUsersTarget(directAssignments) || graphHasAllDevicesTarget(directAssignments)) &&
               assignmentDrafts.length === 0 ? (
                 <div className="axis-alert axis-alert-info" style={{ marginBottom: "0.75rem" }}>
                   Graph reports an All users or All devices assignment (often the tenant default).
@@ -922,7 +942,7 @@ export function GraphObjectInspector({
               ) : null}
               {kind === "enrollmentConfiguration" &&
               !showLimitEditor &&
-              graphHasAllDevicesTarget(assignments) &&
+              graphHasAllDevicesTarget(directAssignments) &&
               assignmentDrafts.length === 0 ? (
                 <div className="axis-alert axis-alert-info" style={{ marginBottom: "0.75rem" }}>
                   Graph reports an All devices assignment (often the tenant default). Enrollment
@@ -930,13 +950,7 @@ export function GraphObjectInspector({
                 </div>
               ) : null}
               <div className="device-toolbar">
-                <p className="muted" style={{ margin: 0 }}>
-                  {assignmentDrafts.length === 0
-                    ? showLimitEditor
-                      ? "No group assignments on this object."
-                      : "No user or group assignments on this object."
-                    : `${assignmentDrafts.length} assignment${assignmentDrafts.length === 1 ? "" : "s"}.`}
-                </p>
+                <strong>Direct assignments ({directAssignments.length})</strong>
                 {canAssign && !readOnly ? (
                   <button
                     type="button"
@@ -944,7 +958,7 @@ export function GraphObjectInspector({
                     title={readOnly ? READ_ONLY_WRITE_HINT : undefined}
                     onClick={() => setAssignOpen(true)}
                   >
-                    Update assignments
+                    Update direct assignments
                   </button>
                 ) : null}
               </div>
@@ -953,10 +967,13 @@ export function GraphObjectInspector({
                   Resolving group names…
                 </p>
               ) : null}
-              {!assignmentsLoading && assignments.length > 0 ? (
+              {!assignmentsLoading && directAssignments.length !== assignmentDrafts.length && (
+                <p className="muted">Some targets could not be displayed. Export JSON to view all assignments.</p>
+              )}
+              {!assignmentsLoading && assignmentDrafts.length > 0 ? (
                 <ul className="assignment-rows" style={{ marginTop: "0.75rem" }}>
                   {assignmentDrafts.map((draft, index) => (
-                    <li key={`${draft.targetKind}:${draft.groupId ?? index}`} className="assignment-row">
+                    <li key={`${draft.targetKind}:${draft.groupId}:${index}`} className="assignment-row">
                       {summarizeAssignmentDraft(draft, {
                         supportsIntent: kind === "mobileApp",
                         objectOdataType: text(asRecord(detail?.object)?.["@odata.type"]),
@@ -966,6 +983,7 @@ export function GraphObjectInspector({
                   ))}
                 </ul>
               ) : null}
+              <PolicySetAssignments kind={kind} id={detail.id} title={detail.title} assignments={assignments} />
             </section>
           ) : null}
           <div className="stack" hidden={tab !== "payload" || hideEmptySettingsTab}>
@@ -1067,7 +1085,7 @@ export function GraphObjectInspector({
                     language={language}
                     ariaLabel="Script body"
                     lintRole="platform"
-                    readOnly={readOnly}
+                    readOnly={readOnly || saveBusy}
                   />
                 </section>
               ) : null}
@@ -1080,7 +1098,7 @@ export function GraphObjectInspector({
                     language={language}
                     ariaLabel="Detection script"
                     lintRole="detection"
-                    readOnly={readOnly}
+                    readOnly={readOnly || saveBusy}
                   />
                 </section>
               ) : null}
@@ -1093,11 +1111,15 @@ export function GraphObjectInspector({
                     language={language}
                     ariaLabel="Remediation script"
                     lintRole="remediation"
-                    readOnly={readOnly}
+                    readOnly={readOnly || saveBusy}
                   />
                 </section>
               ) : null}
-              {kind === "configurationPolicy" ? (
+              {kind === "deviceConfiguration" ? (
+                detail.object["@odata.type"] === ringType
+                  ? <WindowsUpdateRingEditor ringId={detail.id} onSaved={() => void reloadDetail()} />
+                  : <DeviceConfigurationEditor key={detail.id} object={detail.object} onSaved={() => void reloadDetail()} />
+              ) : kind === "configurationPolicy" ? (
                 <section className="axis-panel" style={{ padding: "0.85rem" }}>
                   <InspectorErrorBoundary>
                     {templateBacked ? (
@@ -1139,12 +1161,7 @@ export function GraphObjectInspector({
                   extras={extras}
                   onSaved={() => void reloadDetail()}
                 />
-              ) : extrasRecord?.deviceInstallStatus || extrasRecord?.userInstallStatus ? (
-                <StoreInstallStatus
-                  devices={extrasRecord.deviceInstallStatus}
-                  users={extrasRecord.userInstallStatus}
-                />
-              ) : extras ? (
+              ) : extras && kind !== "mobileApp" ? (
                 <section className="axis-panel" style={{ padding: "0.85rem" }}>
                   <h2 style={{ margin: "0 0 0.5rem", fontSize: "0.85rem" }}>Related Graph data</h2>
                   <pre className="inspector-code">{pretty(extras)}</pre>

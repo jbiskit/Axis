@@ -13,6 +13,7 @@ import {
 } from "../../lib/tauri";
 import type { TenantScriptSummary } from "../../types/inventory";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 type ConfirmKind = "reboot" | "lock" | "retire" | "wipe" | "delete" | null;
 
 export function DeviceActionsBar({
@@ -21,19 +22,20 @@ export function DeviceActionsBar({
   disabled,
   onActionMessage,
   onDeleted,
+  onRecovery,
 }: {
   deviceId: string;
   deviceName: string;
   disabled?: boolean;
   onActionMessage?: (message: string | null, error?: string | null) => void;
   onDeleted?: () => void;
+  onRecovery?: (section: "laps" | "bitlocker") => void;
 }) {
   const readOnly = useReadOnly();
   const actionsDisabled = disabled || readOnly;
   const actionsHint = readOnly ? READ_ONLY_WRITE_HINT : undefined;
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [remoteOpen, setRemoteOpen] = useState(false);
-  const [removeOpen, setRemoveOpen] = useState(false);
+  const [menu, setMenu] = useState<"actions" | "remove" | null>(null);
   const [confirmKind, setConfirmKind] = useState<ConfirmKind>(null);
   const [remediationOpen, setRemediationOpen] = useState(false);
   const [remediations, setRemediations] = useState<TenantScriptSummary[]>([]);
@@ -59,8 +61,7 @@ export function DeviceActionsBar({
       onActionMessage?.(null, err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
-      setRemoteOpen(false);
-      setRemoveOpen(false);
+      setMenu(null);
     }
   }
 
@@ -91,7 +92,7 @@ export function DeviceActionsBar({
   }, [remediationOpen]);
 
   async function confirmPending() {
-    if (!confirmKind) return;
+    if (!confirmKind || actionsDisabled || busyAction) return;
     const kind = confirmKind;
     setConfirmKind(null);
     if (kind === "reboot") {
@@ -124,7 +125,7 @@ export function DeviceActionsBar({
       onActionMessage?.(null, err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
-      setRemoveOpen(false);
+      setMenu(null);
     }
   }
 
@@ -191,99 +192,53 @@ export function DeviceActionsBar({
 
   return (
     <>
-      <div className="device-actions">
-        <button
-          type="button"
-          className="axis-btn"
-          disabled={busy}
-          title={actionsHint}
-          onClick={() => void runAction("sync", "Sync", () => syncManagedDevice(deviceId))}
-        >
+      <div className="device-actions device-commands"
+        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null); }}
+        onKeyDown={(event) => { if (event.key === "Escape") setMenu(null); }}>
+        <button type="button" className="axis-btn axis-btn-primary" disabled={busy} title={actionsHint}
+          onClick={() => { setMenu(null); void runAction("sync", "Sync", () => syncManagedDevice(deviceId)); }}>
           {busyAction === "sync" ? "Syncing…" : "Sync"}
         </button>
-        <button
-          type="button"
-          className="axis-btn"
-          disabled={busy}
-          title={actionsHint}
-          onClick={() => setRemediationOpen(true)}
-        >
-          Run remediation
-        </button>
-        <button
-          type="button"
-          className="axis-btn"
-          disabled={busy}
-          title={actionsHint}
-          onClick={() =>
-            void runAction("diagnostics", "Diagnostics collection", () =>
-              collectDeviceDiagnostics(deviceId),
-            )
-          }
-        >
-          {busyAction === "diagnostics" ? "Collecting…" : "Collect diagnostics"}
-        </button>
+        {onRecovery && <>
+          <button type="button" className="axis-btn" onClick={() => { setMenu(null); onRecovery("laps"); }}>LAPS</button>
+          <button type="button" className="axis-btn" onClick={() => { setMenu(null); onRecovery("bitlocker"); }}>BitLocker</button>
+        </>}
         <div className="device-menu">
-          <button
-            type="button"
-            className="axis-btn"
-            disabled={busy}
-            title={actionsHint}
-            onClick={() => {
-              setRemoteOpen((open) => !open);
-              setRemoveOpen(false);
-            }}
-          >
-            Remote actions ▾
+          <button type="button" className="axis-btn" disabled={busy} title={actionsHint}
+            aria-expanded={menu === "actions"} onClick={() => setMenu(menu === "actions" ? null : "actions")}>
+            {busyAction === "diagnostics" ? "Collecting…" : "Actions ▾"}
           </button>
-          {remoteOpen && !readOnly ? (
-            <div className="device-menu-panel">
-              <button type="button" onClick={() => setConfirmKind("reboot")}>
-                Reboot
-              </button>
-              <button type="button" onClick={() => setConfirmKind("lock")}>
-                Remote lock
-              </button>
+          {menu === "actions" && !busy && (
+            <div className="device-menu-panel" onClick={() => setMenu(null)}>
+              <button type="button" onClick={() => setRemediationOpen(true)}>Run remediation</button>
+              <button type="button" onClick={() =>
+                void runAction("diagnostics", "Diagnostics collection", () => collectDeviceDiagnostics(deviceId))
+              }>Collect diagnostics</button>
+              <button type="button" onClick={() => setConfirmKind("reboot")}>Reboot</button>
+              <button type="button" onClick={() => setConfirmKind("lock")}>Remote lock</button>
             </div>
-          ) : null}
+          )}
         </div>
         <div className="device-menu">
-          <button
-            type="button"
-            className="axis-btn"
-            disabled={busy}
-            title={actionsHint}
-            onClick={() => {
-              setRemoveOpen((open) => !open);
-              setRemoteOpen(false);
-            }}
-          >
-            Remove data ▾
+          <button type="button" className="axis-btn axis-btn-danger" disabled={busy} title={actionsHint}
+            aria-expanded={menu === "remove"} onClick={() => setMenu(menu === "remove" ? null : "remove")}>
+            Reset / Wipe ▾
           </button>
-          {removeOpen && !readOnly ? (
-            <div className="device-menu-panel">
-              <button type="button" onClick={() => setConfirmKind("retire")}>
-                Retire
-              </button>
-              <button type="button" className="danger" onClick={() => setConfirmKind("wipe")}>
-                Wipe
-              </button>
+          {menu === "remove" && !busy && (
+            <div className="device-menu-panel" onClick={() => setMenu(null)}>
+              <button type="button" onClick={() => setConfirmKind("retire")}>Retire</button>
+              <button type="button" className="danger" onClick={() => setConfirmKind("wipe")}>Factory wipe</button>
             </div>
-          ) : null}
+          )}
         </div>
-        <button
-          type="button"
-          className="axis-btn axis-btn-danger"
-          disabled={busy}
-          title={actionsHint}
-          onClick={() => setConfirmKind("delete")}
-        >
+        <button type="button" className="axis-btn axis-btn-danger" disabled={busy} title={actionsHint}
+          onClick={() => { setMenu(null); setConfirmKind("delete"); }}>
           Delete
         </button>
       </div>
 
       <ConfirmActionDialog
-        open={Boolean(confirmKind)}
+        open={Boolean(confirmKind) && !actionsDisabled}
         title={confirmKind ? confirmCopy[confirmKind].title : ""}
         message={confirmKind ? confirmCopy[confirmKind].message : ""}
         confirmLabel={confirmKind ? confirmCopy[confirmKind].label : "Confirm"}
@@ -293,8 +248,11 @@ export function DeviceActionsBar({
         onConfirm={() => void confirmPending()}
       />
 
-      {remediationOpen ? (
-        <div className="axis-modal-backdrop">
+      {remediationOpen && !actionsDisabled ? (
+        <ModalBackdrop
+          onDismiss={() => setRemediationOpen(false)}
+          disabled={busyAction === "remediation"} dirty={remediationId !== (remediations[0]?.id ?? "")}
+        >
           <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="run-remediation-title">
             <h2 id="run-remediation-title">Run remediation</h2>
             <p className="muted">
@@ -320,14 +278,7 @@ export function DeviceActionsBar({
             </label>
             {remediationError ? <div className="axis-alert axis-alert-danger">{remediationError}</div> : null}
             <div className="axis-modal-actions">
-              <button
-                type="button"
-                className="axis-btn"
-                disabled={busyAction === "remediation"}
-                onClick={() => setRemediationOpen(false)}
-              >
-                Cancel
-              </button>
+              <ModalClose>Cancel</ModalClose>
               <button
                 type="button"
                 className="axis-btn axis-btn-primary"
@@ -338,7 +289,7 @@ export function DeviceActionsBar({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       ) : null}
     </>
   );

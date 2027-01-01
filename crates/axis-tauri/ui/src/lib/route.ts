@@ -1,5 +1,9 @@
 import { requestLeave } from "./inspectorDrafts";
 
+export const PORTFOLIO_PATH = "/portfolio";
+export const PORTFOLIO_TENANTS = PORTFOLIO_PATH + "?view=tenants";
+export const PORTFOLIO_SETTINGS = PORTFOLIO_PATH + "/settings";
+
 export type AppRoute = {
   pathname: string;
   search: URLSearchParams;
@@ -7,12 +11,13 @@ export type AppRoute = {
 };
 
 function normalizePath(pathname: string): string {
-  if (!pathname || pathname === "/") return "/intune";
-  return pathname.replace(/\/+$/, "") || "/intune";
+  const path = pathname.replace(/\/+$/, "");
+  // Old shortcuts and saved links open the same Portfolio tab outside Intune.
+  return !path || path === "/intune/tenants" ? PORTFOLIO_PATH : path;
 }
 
 export function parseHash(hash = window.location.hash): AppRoute {
-  const raw = hash.replace(/^#/, "") || "/intune";
+  const raw = hash.replace(/^#/, "") || PORTFOLIO_PATH;
   const url = new URL(raw, "https://axis.local");
   const pathname = normalizePath(url.pathname);
   const search = url.searchParams;

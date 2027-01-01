@@ -1032,7 +1032,7 @@ async fn load_mdm_policy(access_token: &str) -> Result<MdmPolicy, GraphError> {
             "beta",
         )
         .await?;
-    let policy = page
+    let mut policy = page
         .value
         .iter()
         .filter(|row| is_intune_mdm(row))
@@ -1042,18 +1042,17 @@ async fn load_mdm_policy(access_token: &str) -> Result<MdmPolicy, GraphError> {
     let applies_to = text(&policy, "appliesTo")
         .unwrap_or_else(|| "none".into())
         .to_ascii_lowercase();
+    let id = text(&policy, "id").ok_or_else(|| input_error("Missing enrollment policy ID."))?;
+    GraphClient::new().complete_expansion(access_token, &mut policy, "includedGroups").await?;
     let mut groups = included_groups(&policy);
-    if applies_to == "selected" && groups.is_empty() {
-        if let Some(id) = text(&policy, "id") {
-            if let Ok(extra) = load_included_groups(access_token, &id).await {
-                groups = extra;
-            }
-        }
+    if policy["includedGroups"].as_array().is_none_or(|rows| rows.len() != groups.len())
+        || (scope_key(&applies_to) == "some" && groups.is_empty()) {
+        groups = load_included_groups(access_token, &id).await?;
     }
     let prompt_during_registration =
         policy.get("isMdmEnrollmentDuringRegistrationDisabled").and_then(Value::as_bool) != Some(true);
     Ok(MdmPolicy {
-        id: text(&policy, "id").unwrap_or_default(),
+        id,
         applies_to,
         groups,
         prompt_during_registration,
@@ -1141,7 +1140,21 @@ pub async fn update_mdm_user_scope(
     );
 
     let mut body = serde_json::Map::new();
+    let mut patch = patch;
+    if let Some(ids) = &mut patch.group_ids {
+        for id in ids.iter_mut() {
+            *id = Uuid::parse_str(id).map_err(|_| input_error("Invalid enrollment group ID."))?.to_string();
+        }
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() && scope_key(patch.applies_to.as_deref().unwrap_or(&policy.applies_to)) == "some" {
+            return Err(input_error("Select at least one enrollment group."));
+        }
+    }
     if let Some(applies_to) = patch.applies_to.as_deref() {
+        if !matches!(applies_to, "all" | "none" | "some" | "selected") {
+            return Err(input_error("Invalid enrollment scope."));
+        }
         let scope = scope_key(applies_to);
         if scope == "some" {
             // Graph only accepts `all` or `none` on this property. Entering
@@ -1177,7 +1190,16 @@ pub async fn update_mdm_user_scope(
         );
     }
 
-    if !body.is_empty() {
+    body.retain(|key, value| match key.as_str() {
+        "appliesTo" => value.as_str() != Some(scope_key(&policy.applies_to)),
+        "termsOfUseUrl" => value.as_str() != Some(policy.terms_of_use_url.as_deref().unwrap_or_default()),
+        "discoveryUrl" => value.as_str() != Some(policy.discovery_url.as_deref().unwrap_or_default()),
+        "complianceUrl" => value.as_str() != Some(policy.compliance_url.as_deref().unwrap_or_default()),
+        "isMdmEnrollmentDuringRegistrationDisabled" => value.as_bool() != Some(policy.enrollment_during_registration_disabled),
+        _ => true,
+    });
+    let policy_changed = !body.is_empty();
+    if policy_changed {
         // The portal writes this object through `$batch`; a direct PATCH is
         // rejected with "This API is not supported for AAD accounts".
         client
@@ -1234,7 +1256,18 @@ pub async fn update_mdm_user_scope(
         client
             .post_batch(access_token, &batch)
             .await
-            .map_err(|error| annotate_scope(error, "Policy.ReadWrite.MobilityManagement"))?;
+            .map_err(|mut error| {
+                if let GraphError::Request { message, .. } = &mut error {
+                    let prefix = if policy_changed { "Policy fields saved. " } else { "" };
+                    *message = format!("{prefix}Group changes: {message}");
+                }
+                annotate_scope(error, "Policy.ReadWrite.MobilityManagement")
+            })?;
+        let actual = load_included_groups(access_token, &policy.id).await
+            .map_err(|_| input_error("Changes submitted. Membership could not be verified. Refresh before retrying."))?;
+        if actual.iter().map(|(id, _)| id.as_str()).collect::<HashSet<_>>() != desired {
+            return Err(input_error("Changes submitted. Membership differs from the selection. Refresh before retrying."));
+        }
     }
     Ok(())
 }
@@ -1243,25 +1276,18 @@ async fn load_included_groups(
     access_token: &str,
     policy_id: &str,
 ) -> Result<Vec<(String, String)>, GraphError> {
-    let page: GraphCollection<Value> = GraphClient::new()
-        .fetch_plain(
+    let rows = GraphClient::new()
+        .fetch_all_pages::<Value>(
             access_token,
-            &format!(
-                "/policies/mobileDeviceManagementPolicies/{}/includedGroups?$select=id,displayName",
-                urlencoding::encode(policy_id)
-            ),
-            "beta",
-        )
-        .await?;
-    Ok(page
-        .value
-        .iter()
-        .filter_map(|row| {
-            let id = text(row, "id")?;
-            let name = text(row, "displayName").unwrap_or_else(|| id.clone());
-            Some((id, name))
-        })
-        .collect())
+            &format!("/policies/mobileDeviceManagementPolicies/{}/includedGroups?$select=id,displayName",
+                urlencoding::encode(policy_id)),
+            "beta", usize::MAX,
+        ).await?;
+    rows.iter().map(|row| {
+        let id = text(row, "id").ok_or_else(|| input_error("Incomplete enrollment group."))?;
+        let name = text(row, "displayName").unwrap_or_else(|| id.clone());
+        Ok((id, name))
+    }).collect()
 }
 
 struct VerifiedDomain {

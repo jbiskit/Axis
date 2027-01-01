@@ -10,6 +10,7 @@ import { CaPolicyWizard, parsePolicies, templatePolicy } from "./CaPolicyBuilder
 import { policyLink } from "./EntraWorkspace";
 import { asRecord, loaderFor, rowTitle, type ReviewRow } from "./ReviewWorkbench";
 import "../../styles/ca-viewer.css";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 type Policy = Record<string, unknown>;
 /** `targetId` marks an edit of an existing tenant policy (PATCH); `original` is its body as loaded, for the change list. */
@@ -741,7 +742,7 @@ export function CaCreateView({ signedIn, search }: { signedIn: boolean; search: 
       ) : null}
 
       {confirm ? (
-        <div className="axis-modal-backdrop">
+        <ModalBackdrop onDismiss={() => setConfirm(null)} disabled={busy}>
           <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="ca-confirm-title">
             <h2 id="ca-confirm-title">
               Save {confirm.length} polic{confirm.length === 1 ? "y" : "ies"}?
@@ -763,9 +764,7 @@ export function CaCreateView({ signedIn, search }: { signedIn: boolean; search: 
               })}
             </ul>
             <div className="axis-modal-actions">
-              <button type="button" className="axis-btn" disabled={busy} onClick={() => setConfirm(null)}>
-                Cancel
-              </button>
+              <ModalClose>Cancel</ModalClose>
               <button
                 type="button"
                 className="axis-btn axis-btn-primary"
@@ -780,7 +779,7 @@ export function CaCreateView({ signedIn, search }: { signedIn: boolean; search: 
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       ) : null}
     </div>
   );

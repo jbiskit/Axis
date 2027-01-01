@@ -36,6 +36,7 @@ export function AssignmentFilterCreateDialog({ helpers, onClose }: { helpers: Re
   return (
     <Modal
       kicker="New"
+      draft={draft}
       title="Assignment filter"
       busy={busy}
       error={error}

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { READ_ONLY_WRITE_HINT, useReadOnly } from "../../lib/readOnly";
 import {
   getLapsInfo,
   listBitlockerKeys,
@@ -18,11 +19,15 @@ export function DeviceRecoveryPanel({
   managedDeviceId,
   entraDeviceId,
   deviceName,
+  focusSection,
 }: {
   managedDeviceId: string;
   entraDeviceId: string | null | undefined;
   deviceName: string;
+  focusSection?: "laps" | "bitlocker";
 }) {
+  const readOnly = useReadOnly();
+  const target = useRef<HTMLElement>(null);
   const [laps, setLaps] = useState<LapsCredentialInfo | null>(null);
   const [bitlockerKeys, setBitlockerKeys] = useState<BitLockerRecoveryKeySummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -87,6 +92,12 @@ export function DeviceRecoveryPanel({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (loading || !focusSection || !target.current) return;
+    target.current.focus({ preventScroll: true });
+    target.current.scrollIntoView({ block: "nearest" });
+  }, [loading, focusSection]);
 
   async function onRevealLaps() {
     if (!entraDeviceId?.trim()) return;
@@ -174,7 +185,8 @@ export function DeviceRecoveryPanel({
         </p>
       ) : (
         <div className="recovery-grid">
-          <section className="axis-panel" style={{ padding: "0.85rem" }}>
+          <section className="axis-panel" tabIndex={-1} ref={focusSection === "laps" ? target : null}
+            aria-label="Local admin password" style={{ padding: "0.85rem" }}>
             <div className="device-toolbar">
               <div>
                 <h3 style={{ margin: 0 }}>Local admin password (LAPS)</h3>
@@ -195,7 +207,8 @@ export function DeviceRecoveryPanel({
                 <button
                   type="button"
                   className="axis-btn"
-                  disabled={loading || Boolean(busy)}
+                  disabled={readOnly || loading || Boolean(busy)}
+                  title={readOnly ? READ_ONLY_WRITE_HINT : undefined}
                   onClick={() => setRotateConfirm(true)}
                 >
                   Rotate
@@ -236,7 +249,8 @@ export function DeviceRecoveryPanel({
             )}
           </section>
 
-          <section className="axis-panel" style={{ padding: "0.85rem" }}>
+          <section className="axis-panel" tabIndex={-1} ref={focusSection === "bitlocker" ? target : null}
+            aria-label="BitLocker recovery keys" style={{ padding: "0.85rem" }}>
             <h3 style={{ margin: 0 }}>BitLocker recovery keys</h3>
             <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.6875rem" }}>
               Keys backed up to Entra for this device ({bitlockerKeys.length}).
@@ -311,7 +325,7 @@ export function DeviceRecoveryPanel({
         }}
       />
       <ConfirmActionDialog
-        open={rotateConfirm}
+        open={rotateConfirm && !readOnly}
         title="Rotate LAPS password?"
         message={`Queue a Windows LAPS password rotation for “${deviceName}”? The device must check in to apply the new password.`}
         confirmLabel="Rotate"

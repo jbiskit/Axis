@@ -6,7 +6,7 @@ import { INTUNE_PLATFORM_LABELS, platformFromSearchParam } from "../../lib/platf
 import { hrefWithParam, navigate } from "../../lib/route";
 
 /** All · Windows · macOS · iOS · Android, on pages whose list honours `?platform=`. */
-function PlatformChips() {
+function PlatformChips({ responsive }: { responsive: boolean }) {
   const { pathname, search } = useHashRoute();
   const platforms = platformsForPath(pathname);
   if (!platforms) return null;
@@ -23,10 +23,34 @@ function PlatformChips() {
     </button>
   );
   return (
-    <div className="platform-chips" role="group" aria-label="Platform">
-      {chip(null, "All platforms")}
-      {platforms.map((platform) => chip(platform, INTUNE_PLATFORM_LABELS[platform]))}
-    </div>
+    <>
+      {responsive && (
+        <select className="axis-input platform-select" aria-label="Platform" value={current ?? ""}
+          onChange={(event) => navigate(hrefWithParam(pathname, search, "platform", event.target.value || null))}>
+          <option value="">All platforms</option>
+          {platforms.map((platform) => <option key={platform} value={platform}>{INTUNE_PLATFORM_LABELS[platform]}</option>)}
+        </select>
+      )}
+      <div className="platform-chips" role="group" aria-label="Platform">
+        {chip(null, "All platforms")}
+        {platforms.map((platform) => chip(platform, INTUNE_PLATFORM_LABELS[platform]))}
+      </div>
+    </>
+  );
+}
+
+export function RefreshIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width={14} height={14} aria-hidden="true">
+      <path
+        d="M20 12a8 8 0 1 1-2.2-5.4M20 4v5h-5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 
@@ -70,7 +94,7 @@ export function PageHeader({
   onRefresh?: () => void;
   refreshing?: boolean;
   /** List page headers only; an inspector on the same route must not filter the list. */
-  platformChips?: boolean;
+  platformChips?: boolean | "responsive";
 }) {
   const refreshMenu = useHeaderRefreshMenu(onRefresh, refreshing);
   return (
@@ -83,7 +107,7 @@ export function PageHeader({
         {eyebrow ? <div className="axis-kicker">{eyebrow}</div> : null}
         <h1>{title}</h1>
         {description ? <div className="page-header-desc">{description}</div> : null}
-        {platformChips ? <PlatformChips /> : null}
+        {platformChips ? <PlatformChips responsive={platformChips === "responsive"} /> : null}
       </div>
       {actions ? <div className="page-header-actions">{actions}</div> : null}
       {refreshMenu.menuNode}

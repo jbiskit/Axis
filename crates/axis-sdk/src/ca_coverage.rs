@@ -345,7 +345,7 @@ pub async fn update_conditional_access_policy(access_token: &str, id: &str, mut 
 }
 
 /// Drop read-only fields an export carries; require a name.
-fn sanitize_policy(policy: &mut Value) -> Result<(), GraphError> {
+pub(crate) fn sanitize_policy(policy: &mut Value) -> Result<(), GraphError> {
     let Some(fields) = policy.as_object_mut() else {
         return Err(input_error("A policy must be a JSON object."));
     };

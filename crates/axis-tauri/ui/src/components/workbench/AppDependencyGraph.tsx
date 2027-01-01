@@ -11,7 +11,7 @@ import {
 } from "../../lib/tauri";
 import { BooleanToggle } from "./BooleanToggle";
 import { Pane } from "./Win32AppEditor";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 const NODE_W = 176;
 const NODE_H = 52;
@@ -827,19 +827,14 @@ export function AppDependencyGraphDialog({
   const placed = new Map(layout.placed.map((node) => [node.id.toLowerCase(), node]));
   const focusName = focusId ? names.get(focusId.toLowerCase()) : null;
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose}>
       <div className="axis-modal axis-modal-graph" role="dialog" aria-modal="true" aria-labelledby="app-dep-graph-title">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Dependencies</p>
             <h2 id="app-dep-graph-title">{focusName ? `${focusName} dependencies` : title}</h2>
           </div>
-          <CloseButton onClick={onClose} />
+          <ModalClose />
         </div>
         {visible.length === 0 ? (
           <p className="muted">No dependency or supersedence links in this view.</p>
@@ -932,6 +927,6 @@ export function AppDependencyGraphDialog({
           </>
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

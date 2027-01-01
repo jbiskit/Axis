@@ -117,8 +117,8 @@ pub async fn fetch_review_objects(
         "defenderDevice" => defender_devices(access_token).await?,
         "assignmentFailure" => assignment_failures(access_token).await?,
         "updateAlert" => update_alerts(access_token).await?,
-        "appCredential" => app_credentials(access_token).await?,
-        "roleAssignment" => role_assignments(access_token).await?,
+        "appCredential" => app_credentials(access_token, 5000).await?,
+        "roleAssignment" => return role_assignments(access_token).await,
         "pimRoleSetting" => pim_role_settings(access_token).await?,
         "tenantSetting" => tenant_settings(access_token).await,
         "caTemplate" => ca_templates(access_token).await?,
@@ -284,20 +284,23 @@ pub async fn fetch_review_row(access_token: &str, kind: &str, id: &str) -> Resul
 }
 
 /// Control profiles with this tenant's latest score for each, under `current`.
-/// Only controls in the latest `controlScores` count toward the tenant's maximum
-/// (others are deprecated or for services the tenant doesn't have), so the rest are left out.
-async fn secure_score_controls(access_token: &str) -> Result<Vec<Value>, GraphError> {
+/// Keep the official snapshot totals independent of how many profiles resolve.
+pub(crate) async fn secure_score_controls(access_token: &str) -> Result<Vec<Value>, GraphError> {
     let client = GraphClient::new();
     let profiles: Vec<Value> = client
-        .fetch_all_pages(access_token, "/security/secureScoreControlProfiles", "beta", 2000)
+        .fetch_all_pages(access_token, "/security/secureScoreControlProfiles", "beta", usize::MAX)
         .await?;
     let latest: Vec<Value> = client
-        .fetch_plain::<crate::graph::GraphCollection<Value>>(access_token, "/security/secureScores?$top=1", "beta")
+        .fetch_plain::<crate::graph::GraphCollection<Value>>(access_token, "/security/secureScores?$top=1", "v1.0")
         .await?
         .value;
-    let mut current: HashMap<String, Value> = latest
-        .first()
-        .and_then(|score| score["controlScores"].as_array())
+    let Some(snapshot) = latest.first() else { return Ok(Vec::new()) };
+    let totals = serde_json::json!({
+        "currentScore": snapshot["currentScore"],
+        "maxScore": snapshot["maxScore"],
+        "createdDateTime": snapshot["createdDateTime"],
+    });
+    let mut current: HashMap<String, Value> = snapshot["controlScores"].as_array()
         .into_iter()
         .flatten()
         .filter_map(|control| Some((field(control, "controlName")?, control.clone())))
@@ -306,7 +309,9 @@ async fn secure_score_controls(access_token: &str) -> Result<Vec<Value>, GraphEr
         .into_iter()
         .filter_map(|mut profile| {
             let score = current.remove(&field(&profile, "id")?)?;
-            profile.as_object_mut()?.insert("current".into(), score);
+            let fields = profile.as_object_mut()?;
+            fields.insert("current".into(), score);
+            fields.insert("secureScore".into(), totals.clone());
             Some(profile)
         })
         .collect())
@@ -358,7 +363,7 @@ async fn assignment_failures(access_token: &str) -> Result<Vec<Value>, GraphErro
 
 /// Feature, quality and driver update alert summaries (Reports > Windows updates), one row per
 /// policy with the number of devices reporting errors. `id` is `{type}:{PolicyId}`.
-async fn update_alerts(access_token: &str) -> Result<Vec<Value>, GraphError> {
+pub(crate) async fn update_alerts(access_token: &str) -> Result<Vec<Value>, GraphError> {
     let mut out = Vec::new();
     for (update_type, report) in [
         ("Feature", "getWindowsUpdateAlertSummaryReport"),
@@ -380,17 +385,17 @@ async fn update_alerts(access_token: &str) -> Result<Vec<Value>, GraphError> {
 
 /// One row per client secret or certificate on app registrations, plus the signing certificates on
 /// SAML enterprise apps (those live on the service principal). `id` is `{objectId}:{keyId}`.
-async fn app_credentials(access_token: &str) -> Result<Vec<Value>, GraphError> {
+pub(crate) async fn app_credentials(access_token: &str, limit: usize) -> Result<Vec<Value>, GraphError> {
     let client = GraphClient::new();
     let apps: Vec<Value> = client
-        .fetch_all_pages(access_token, "/applications?$select=id,appId,displayName,passwordCredentials,keyCredentials", "beta", 5000)
+        .fetch_all_pages(access_token, "/applications?$select=id,appId,displayName,passwordCredentials,keyCredentials", "beta", limit)
         .await?;
     let saml: Vec<Value> = client
         .fetch_all_pages(
             access_token,
             "/servicePrincipals?$filter=preferredSingleSignOnMode eq 'saml'&$select=id,appId,displayName,keyCredentials,passwordCredentials",
             "beta",
-            5000,
+            limit,
         )
         .await?;
     let mut out = Vec::new();
@@ -420,18 +425,19 @@ async fn app_credentials(access_token: &str) -> Result<Vec<Value>, GraphError> {
 /// Active and eligible directory role assignments (PIM schedules), with principal and role trimmed
 /// to what the list needs. Without Entra ID P2 the schedule APIs fail; active assignments then come
 /// from `roleAssignments` and eligibility is unknown.
-async fn role_assignments(access_token: &str) -> Result<Vec<Value>, GraphError> {
+async fn role_assignments(access_token: &str) -> Result<InventoryList<Value>, GraphError> {
     let client = GraphClient::new();
     let base = "/roleManagement/directory";
     let active: Result<Vec<Value>, GraphError> = client
         .fetch_all_pages(access_token, &format!("{base}/roleAssignmentSchedules?$expand=principal,roleDefinition"), "beta", 5000)
         .await;
+    let schedules = active.is_ok();
     let mut rows: Vec<(String, Value)> = match active {
         Ok(rows) => rows.into_iter().map(|row| ("Active".to_string(), row)).collect(),
         Err(_) => {
             // shortcut: only one $expand is allowed here, so role names come from a second call.
             let roles: Vec<Value> = client
-                .fetch_all_pages(access_token, &format!("{base}/roleDefinitions?$select=id,displayName,isBuiltIn,isPrivileged"), "beta", 5000)
+                .fetch_all_pages(access_token, &format!("{base}/roleDefinitions?$select=id,templateId,displayName,isBuiltIn,isPrivileged"), "beta", usize::MAX)
                 .await?;
             let roles: HashMap<String, Value> =
                 roles.into_iter().filter_map(|role| Some((field(&role, "id")?, role))).collect();
@@ -448,13 +454,14 @@ async fn role_assignments(access_token: &str) -> Result<Vec<Value>, GraphError> 
                 .collect()
         }
     };
-    if let Ok(eligible) = client
+    let eligibility = client
         .fetch_all_pages::<Value>(access_token, &format!("{base}/roleEligibilitySchedules?$expand=principal,roleDefinition"), "beta", 5000)
-        .await
-    {
+        .await;
+    let coverage = crate::inventory::RoleCoverage { schedules, eligibility: eligibility.is_ok() };
+    if let Ok(eligible) = eligibility {
         rows.extend(eligible.into_iter().map(|row| ("Eligible".to_string(), row)));
     }
-    Ok(rows
+    let mut list = InventoryList::from_items(rows
         .into_iter()
         .map(|(state, mut row)| {
             let principal = &row["principal"];
@@ -469,6 +476,7 @@ async fn role_assignments(access_token: &str) -> Result<Vec<Value>, GraphError> 
             let role = &row["roleDefinition"];
             let trimmed_role = serde_json::json!({
                 "id": role["id"],
+                "templateId": role["templateId"],
                 "displayName": role["displayName"],
                 "isBuiltIn": role["isBuiltIn"],
                 "isPrivileged": role["isPrivileged"],
@@ -480,7 +488,13 @@ async fn role_assignments(access_token: &str) -> Result<Vec<Value>, GraphError> 
             }
             row
         })
-        .collect())
+        .collect());
+    let mut warnings = Vec::new();
+    if !coverage.schedules { warnings.push("Active schedules unavailable. Assignment duration is unknown."); }
+    if !coverage.eligibility { warnings.push("Eligible assignments unavailable."); }
+    if !warnings.is_empty() { list.warning = Some(warnings.join(" ")); }
+    list.role_coverage = Some(coverage);
+    Ok(list)
 }
 
 /// PIM settings for each directory role: the role's policy with its rules, plus the role's name.
@@ -668,7 +682,7 @@ async fn has_service_plan(access_token: &str, prefixes: &[&str]) -> Result<bool,
 
 /// Latest DeviceInfo row per Defender for Endpoint device, through advanced hunting
 /// (a Graph token, unlike the WindowsDefenderATP API). Hunting keeps 30 days.
-async fn defender_devices(access_token: &str) -> Result<Vec<Value>, GraphError> {
+pub(crate) async fn defender_devices(access_token: &str) -> Result<Vec<Value>, GraphError> {
     // Without Defender for Endpoint the DeviceInfo table doesn't exist and hunting answers a bare 400.
     if !has_service_plan(access_token, &["WINDEFATP", "MDE_"]).await? {
         return Err(GraphError::Request {

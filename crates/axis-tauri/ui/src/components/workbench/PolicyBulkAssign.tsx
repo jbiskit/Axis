@@ -9,7 +9,7 @@ import { READ_ONLY_WRITE_HINT, useReadOnly } from "../../lib/readOnly";
 import { readAssignmentsForEdit } from "../../lib/tauri";
 import type { CatalogPolicySummary } from "../../types/inventory";
 import { AssignmentsEditor } from "./AssignmentsEditor";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export function useCheckedIds(visibleIds: readonly string[]) {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
@@ -182,15 +182,6 @@ export function AssignmentsDialog({
   const odataType = mixedApps ? null : seed?.appType ?? policies[0]?.odataType ?? null;
 
   useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  useEffect(() => {
     if (!open) {
       setSeed(null);
       setLoadError(null);
@@ -227,12 +218,7 @@ export function AssignmentsDialog({
   if (!open || policies.length === 0) return null;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose}>
       <div
         className="axis-modal axis-modal-wide"
         role="dialog"
@@ -250,7 +236,7 @@ export function AssignmentsDialog({
             <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.75rem" }}>
               {policies.length > 1
                 ? "Review changes for each selection before saving."
-                : "Save writes this assignment list to Graph."}
+                : "Save updates direct assignments. Inherited assignments are shown separately."}
             </p>
             <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.75rem" }} title={names}>
               {policies.length <= 8
@@ -261,7 +247,7 @@ export function AssignmentsDialog({
                     .join(", ")} +${policies.length - 8} more`}
             </p>
           </div>
-          <CloseButton onClick={onClose} />
+          <ModalClose />
         </div>
         {loadError ? (
           <div className="axis-alert axis-alert-danger">{loadError} Close and retry before editing.</div>
@@ -278,7 +264,7 @@ export function AssignmentsDialog({
           />
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

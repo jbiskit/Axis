@@ -1,13 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getPreferences, setPreferences, type Preferences } from "../lib/tauri";
-import { navigate } from "../lib/route";
+import { AiSettings } from "./AiSettings";
 import { saveDebugTools, useDebugTools } from "../lib/debugTools";
 import { saveTenantChat, useTenantChat } from "../lib/tenantChat";
 import type { Density, Theme } from "../lib/theme";
 import { PageHeader, Panel, PanelHead } from "./ui/PageChrome";
 import { BooleanToggle } from "./workbench/BooleanToggle";
-
-const LINK_BUTTON = { background: "none", border: 0, padding: 0, font: "inherit", cursor: "pointer" } as const;
 
 function SettingRow({
   label,
@@ -48,6 +46,7 @@ export function AppSettingsView({
   updateStatus,
   onAutoCheckChange,
   onCheckForUpdate,
+  onViewActivity,
 }: {
   theme: Theme;
   onToggleTheme: () => void;
@@ -59,6 +58,7 @@ export function AppSettingsView({
   updateStatus: string | null;
   onAutoCheckChange: (value: boolean) => void;
   onCheckForUpdate: () => void;
+  onViewActivity?: () => void;
 }) {
   const [preferences, setLocal] = useState<Preferences | null>(null);
   const [saving, setSaving] = useState(false);
@@ -138,15 +138,15 @@ export function AppSettingsView({
       <Panel padded>
         <PanelHead
           title="Write safety"
-          hint={
+          hint={onViewActivity ? (
             <>
               Every create, update, and delete Axis sends to Graph is recorded in{" "}
-              <button type="button" className="axis-link" style={LINK_BUTTON} onClick={() => navigate("/intune/activity")}>
+              <button type="button" className="axis-link" onClick={onViewActivity}>
                 Write activity
               </button>
               . That record is always kept.
             </>
-          }
+          ) : "Axis records every create, update and delete sent to Graph. Open a tenant to review its Write activity."}
         />
         <div className="stack" style={{ marginTop: "0.75rem" }}>
           <SettingRow
@@ -159,17 +159,14 @@ export function AppSettingsView({
         </div>
       </Panel>
 
-      <Panel padded>
-        <PanelHead title="Tenant chat" />
-        <div className="stack" style={{ marginTop: "0.75rem" }}>
-          <SettingRow
-            label="Tenant chat"
-            checked={tenantChat}
-            onChange={saveTenantChat}
-            hint="Adds a chat button to the title bar. Claude answers questions about the signed-in tenant with read-only lookups, through the Anthropic API or Amazon Bedrock. Choose one in the chat panel: an Anthropic or Bedrock API key, an AWS profile or SSO sign-in, or an ant auth login sign-in. Your questions and the tenant data those lookups read are sent to that provider."
-          />
-        </div>
-      </Panel>
+      <AiSettings enabled={tenantChat}>
+        <SettingRow
+          label="Enable AI"
+          checked={tenantChat}
+          onChange={saveTenantChat}
+          hint="Tenant chat sends questions and read-only tenant results to the selected provider. Explain policy shares filtered settings and anonymous assignment counts."
+        />
+      </AiSettings>
 
       <Panel padded>
         <PanelHead title="Troubleshooting" />

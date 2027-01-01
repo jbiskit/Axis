@@ -1,8 +1,18 @@
+export type SecureScoreSnapshot = { currentScore: number; maxScore: number; createdDateTime: string | null };
+
+export function scorePercent(score?: SecureScoreSnapshot | null) {
+  return score && Number.isFinite(score.maxScore) && score.maxScore > 0 &&
+    Number.isFinite(score.currentScore) && score.currentScore >= 0 ? (100 * score.currentScore) / score.maxScore : null;
+}
+
 export type TenantGlance = {
   organizationName: string | null;
+  secureScore?: SecureScoreSnapshot | null;
+  secureScoreWarning?: string | null;
   devices: {
     complete: boolean;
     total: number;
+    records?: ManagedDeviceSummary[];
     byOs: Record<string, number>;
     byCompliance: Record<string, number>;
     active: number;
@@ -42,6 +52,8 @@ export type TenantGlance = {
       id: string;
       label: string;
       settingCount: number;
+      contributingSettings?: string[];
+      policies?: Array<{ id: string | null; displayName: string | null }>;
       policyCount: number;
       deviceCheckinsImpacted: number | null;
     }>;
@@ -49,9 +61,7 @@ export type TenantGlance = {
   };
   failures: {
     appFailedDeviceCount: number | null;
-    appFailureSampleSize: number | null;
-    configNoncompliantDevices: number;
-    configErrorDevices: number;
+    complianceErrorDevices: number;
     warning?: string;
   };
   compliance: {
@@ -123,7 +133,7 @@ export type StoredSignInOutcome =
   | { status: "signedIn"; accountName?: string | null; mode: SessionMode }
   | { status: "needsBrowser"; clientId: string; mode: SessionMode; extraScopes: string[] };
 
-export type SessionMode = "admin" | "read";
+export type SessionMode = "admin" | "read" | "discovery";
 
 export type PollResult =
   | { status: "pending" }
@@ -148,12 +158,22 @@ export type SessionStatus = {
 };
 
 export type GlanceResponse = {
+  tenantId: string | null;
   glance: TenantGlance;
   error: string | null;
   mode: "live";
 };
 
 export type IntuneAuditEvent = TenantGlance["recentActivity"][number];
+
+// Graph can omit IDs. The SDK's positional fallback alone may point to a different event after refresh.
+export function auditEventKey(event: Pick<IntuneAuditEvent, "id" | "activityDateTime">) {
+  return /^audit-\d+$/.test(event.id) ? event.id + "@" + event.activityDateTime : event.id;
+}
+
+export function auditActor(event: IntuneAuditEvent) {
+  return event.actor.displayName || event.actor.userPrincipalName || event.actor.appDisplayName || "Unknown actor";
+}
 
 export type IntuneAuditLogResponse = {
   events: IntuneAuditEvent[];
@@ -178,6 +198,9 @@ export type WriteLogEntry = {
   undoes: string | null;
   /** Why undo is not offered; null when it is. */
   undoBlocked: string | null;
+  recovery: { kind: "settings"; rows: Record<string, unknown>[] }
+    | { kind: "recreate"; collection: string; body: Record<string, unknown> }
+    | null;
   undoneBy: string | null;
   status: number | null;
   ok: boolean;
@@ -203,6 +226,7 @@ export type WriteLogResponse = {
 export type ManagedDeviceSummary = {
   id: string;
   deviceName: string;
+  staleAtCollection?: boolean;
   userPrincipalName?: string | null;
   operatingSystem?: string | null;
   osVersion?: string | null;

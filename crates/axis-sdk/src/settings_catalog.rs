@@ -1376,6 +1376,18 @@ fn align_group_rows(
     Ok(())
 }
 
+async fn settings_for_edit(client: &GraphClient, access_token: &str, policy_id: &str) -> Result<(Value, Vec<Value>), GraphError> {
+    let policy = policy_for_replacement(client, access_token, policy_id).await?;
+    let count = policy["settingCount"].as_u64()
+        .ok_or_else(|| settings_error("Missing policy setting count. Refresh before saving."))?;
+    let rows = client.fetch_policy_settings(access_token, policy_id, count).await?;
+    if rows.iter().any(|row| !row["settingInstance"].is_object()) {
+        return Err(settings_error("Incomplete or changed settings collection. Refresh before saving."));
+    }
+    validate_setting_collection(&rows)?;
+    Ok((policy, rows))
+}
+
 /// Apply all staged changes to one complete live collection and issue one PUT.
 pub async fn edit_policy_settings(
     access_token: &str,
@@ -1393,14 +1405,7 @@ pub async fn edit_policy_settings(
         return Err(settings_error("Missing setting definition ID for removal."));
     }
     let client = GraphClient::new();
-    let policy = policy_for_replacement(&client, access_token, policy_id).await?;
-    let setting_count = policy["settingCount"].as_u64()
-        .ok_or_else(|| settings_error("Missing policy setting count. Refresh before saving."))?;
-    let existing = client.fetch_policy_settings(access_token, policy_id, setting_count).await?;
-    if existing.iter().any(|row| !row["settingInstance"].is_object()) {
-        return Err(settings_error("Incomplete or changed settings collection. Refresh before saving."));
-    }
-    validate_setting_collection(&existing)?;
+    let (policy, existing) = settings_for_edit(&client, access_token, policy_id).await?;
     let mut removed = HashSet::new();
     for row in &existing {
         let id = setting_definition_id(&row["settingInstance"]).expect("validated setting");
@@ -1472,13 +1477,7 @@ fn instances_without_definitions(
     (kept, removed)
 }
 
-async fn replace_configuration_policy_settings(
-    client: &GraphClient,
-    access_token: &str,
-    policy_id: &str,
-    policy: &Value,
-    instances: Vec<Value>,
-) -> Result<(), GraphError> {
+pub(crate) fn policy_settings_body(policy: &Value, instances: &[Value]) -> Result<Value, GraphError> {
     if instances.is_empty() {
         return Err(GraphError::Request {
             status: 400,
@@ -1488,7 +1487,7 @@ async fn replace_configuration_policy_settings(
         });
     }
 
-    validate_setting_collection(&instances)?;
+    validate_setting_collection(instances)?;
     let mut payload = json!({
         "name": policy["name"],
         "description": policy.get("description").and_then(Value::as_str).unwrap_or(""),
@@ -1510,6 +1509,17 @@ async fn replace_configuration_policy_settings(
         }
     }
 
+    Ok(payload)
+}
+
+async fn replace_configuration_policy_settings(
+    client: &GraphClient,
+    access_token: &str,
+    policy_id: &str,
+    policy: &Value,
+    instances: Vec<Value>,
+) -> Result<(), GraphError> {
+    let payload = policy_settings_body(policy, &instances)?;
     client
         .put_empty(
             access_token,
@@ -1518,6 +1528,18 @@ async fn replace_configuration_policy_settings(
             &payload,
         )
         .await
+}
+
+/// Merge only removed rows into the live policy. Validation rejects any reintroduced definition.
+pub(crate) async fn restore_removed_settings(
+    access_token: &str,
+    policy_id: &str,
+    removed: Vec<Value>,
+) -> Result<(), GraphError> {
+    let client = GraphClient::new();
+    let (policy, mut rows) = settings_for_edit(&client, access_token, policy_id).await?;
+    rows.extend(removed);
+    replace_configuration_policy_settings(&client, access_token, policy_id, &policy, rows).await
 }
 
 /// Replace every setting on an existing Settings Catalog policy with the given instances.

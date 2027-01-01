@@ -1,11 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
+import { refreshDeployment, useDeploymentSummary } from "./workbench/DeploymentStatus";
 import type { CatalogPolicySummary } from "../types/inventory";
 import { BrowseCatalogPanel } from "./BrowseCatalogPanel";
+import { useSettingUsage } from "../hooks/useSettingUsage";
 import { GraphObjectInspector } from "./workbench/GraphObjectInspector";
-import { PageHeader } from "./ui/PageChrome";
+import { PageHeader, RefreshIcon } from "./ui/PageChrome";
 import { settingsCatalogPlatformFromScope } from "../lib/catalog";
-import { matchesCatalogPolicyFilters, platformFilterOptionsFromList, compareCatalogPolicy, sortRows, type AssignedFilter, type CatalogPolicySortKey, type ColumnSort, type ListFilterOption } from "../lib/listSelection";
-import { INTUNE_PLATFORM_LABELS, type IntunePlatform } from "../lib/platforms";
+import { matchesCatalogPolicyFilters, compareCatalogPolicy, sortRows, type AssignedFilter, type CatalogPolicySortKey, type ColumnSort } from "../lib/listSelection";
+import { INTUNE_PLATFORM_LABELS, SETTINGS_CATALOG_PLATFORMS, matchesIntunePlatform, platformDisplayName, type IntunePlatform } from "../lib/platforms";
 import { hrefWithParam, navigate } from "../lib/route";
 import { WriteActionButton } from "../lib/readOnly";
 import { withTransientItem } from "../lib/duplicateObject";
@@ -46,30 +48,28 @@ export function SettingsCatalogWorkbench({
   onRefresh: () => void;
 }) {
   const catalogPlatform = settingsCatalogPlatformFromScope(platform);
-  const { query, setQuery, assignedFilter, setAssignedFilter, platformFilter, setPlatformFilter } =
-    useListSearchState();
+  const searching = pathname === "/intune/settings";
+  const browsing = pathname.endsWith("browse") || searching;
+  const scope = browsing ? catalogPlatform : platform;
+  function refreshPolicies() {
+    refreshDeployment("configurationPolicy");
+    onRefresh();
+  }
+  const usage = useSettingUsage("current", searching);
+  const { query, setQuery, assignedFilter, setAssignedFilter } = useListSearchState();
   const { sort, toggle: toggleSort } = useColumnSort<CatalogPolicySortKey>("name");
-  const scoped = useMemo(() => {
-    if (!catalogPlatform) return policies;
-    return policies.filter((item) => {
-      const value = (item.platforms ?? "").toLowerCase();
-      return catalogPlatform === "macos"
-        ? value.includes("macos") || value === "mac"
-        : value.includes("windows");
-    });
-  }, [catalogPlatform, policies]);
+  const scoped = useMemo(() => policies.filter(item => scope
+    ? matchesIntunePlatform(item.platforms, scope)
+    : SETTINGS_CATALOG_PLATFORMS.some(os => matchesIntunePlatform(item.platforms, os))
+  ), [policies, scope]);
   const [overlay, setOverlay] = useState<CatalogPolicySummary | null>(null);
   const listed = useMemo(() => withTransientItem(scoped, overlay), [overlay, scoped]);
-  const platformOptions = useMemo(
-    () => platformFilterOptionsFromList(listed.map((item) => item.platforms)),
-    [listed],
-  );
   const filtered = useMemo(() => {
     const rows = listed.filter((item) =>
-      matchesCatalogPolicyFilters(item, query, assignedFilter, platformFilter),
+      matchesCatalogPolicyFilters(item, query, assignedFilter, "all"),
     );
     return sortRows(rows, sort.dir, (a, b) => compareCatalogPolicy(a, b, sort.key));
-  }, [assignedFilter, listed, platformFilter, query, sort]);
+  }, [assignedFilter, listed, query, sort]);
 
   const selected = filtered.find((item) => item.id === selectedId) ?? listed.find((item) => item.id === selectedId) ?? policies.find((item) => item.id === selectedId);
   const filteredIds = useMemo(() => filtered.map((item) => item.id), [filtered]);
@@ -129,25 +129,13 @@ export function SettingsCatalogWorkbench({
     navigate(hrefWithParam(pathname, search, "platform", next));
   }
 
-  if (platform && !catalogPlatform) {
-    return (
-      <div className="stack">
-        <PageHeader
-          title="Settings Catalog"
-          description="Settings Catalog is Windows and macOS only."
-        />
-        <IncompleteBanner>iOS / Android do not have a Settings Catalog surface. Switch platform to Windows or macOS.</IncompleteBanner>
-      </div>
-    );
-  }
-
   const platformSwitcher = (
     <div className="tab-row">
-      {(["windows", "macos"] as const).map((slug) => (
+      {SETTINGS_CATALOG_PLATFORMS.map((slug) => (
         <button
           key={slug}
           type="button"
-          className={`tab-btn${(catalogPlatform ?? "windows") === slug ? " active" : ""}`}
+          className={`tab-btn${catalogPlatform === slug ? " active" : ""}`}
           onClick={() => setPlatform(slug)}
         >
           {INTUNE_PLATFORM_LABELS[slug]}
@@ -156,20 +144,36 @@ export function SettingsCatalogWorkbench({
     </div>
   );
 
-  if (pathname.endsWith("browse")) {
+  if (!catalogPlatform) {
+    return (
+      <PageHeader title={searching ? "Settings search" : browsing ? "Add settings" : "Settings Catalog"}
+        platformChips={!browsing} actions={browsing ? platformSwitcher : undefined}
+        description="Choose Windows or macOS to browse settings." />
+    );
+  }
+
+  if (browsing) {
+    const refresh = () => {
+      onRefresh();
+      if (searching) usage.refresh();
+    };
+    const refreshing = loading || (searching && usage.loading);
     return (
       <div className="catalog-workbench">
         <div className="catalog-workbench-head">
           <PageHeader
-            title="Add settings"
-            description="Add settings from the Intune catalog to a new or existing freeform policy. One policy cannot mix Windows and macOS."
-            onRefresh={onRefresh}
-            refreshing={loading}
+            title={searching ? "Settings search" : "Add settings"}
+            platformChips={false}
+            description={searching
+              ? "Search the Settings Catalog, see which tenant policies configure a setting, or queue values for a new or existing policy."
+              : "Add settings from the Intune catalog to a new or existing freeform policy. One policy cannot mix Windows and macOS."}
+            onRefresh={refresh}
+            refreshing={refreshing}
             actions={
               <div className="device-actions">
                 {platformSwitcher}
-                <button type="button" className="axis-btn" onClick={onRefresh} disabled={loading}>
-                  {loading ? "Refreshing…" : "Refresh"}
+                <button type="button" className="axis-btn" onClick={refresh} disabled={refreshing}>
+                  {refreshing ? "Refreshing…" : "Refresh"}
                 </button>
               </div>
             }
@@ -177,9 +181,11 @@ export function SettingsCatalogWorkbench({
           {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         </div>
         <BrowseCatalogPanel
-          platform={catalogPlatform ?? "windows"}
+          key={`${pathname}:${catalogPlatform}`}
+          usage={searching ? usage : undefined}
+          platform={catalogPlatform}
           policies={scoped}
-          focusSettingId={search.get("setting")}
+          focusSettingId={searching ? null : search.get("setting")}
           focusCategoryId={search.get("category")}
           focusQuery={search.get("q")}
           onFocusHandled={() => {
@@ -193,7 +199,7 @@ export function SettingsCatalogWorkbench({
           onPolicyCreated={(id) => {
             onRefresh();
             const next = new URLSearchParams(search);
-            next.set("platform", catalogPlatform ?? "windows");
+            next.set("platform", catalogPlatform);
             next.set("policy", id);
             navigate(`/intune/policies/settings-catalog?${next.toString()}`);
           }}
@@ -231,18 +237,21 @@ export function SettingsCatalogWorkbench({
             onRefresh();
           }}
         >
-          <div className="stack">
+          <div className="stack catalog-policy-list">
             <PageHeader
-              title="Settings Catalog"
-              description="Live configurationPolicies for this platform. Select a row to edit settings and assignments; checkboxes bulk-edit assignments."
-              onRefresh={onRefresh}
+              title={<>Settings Catalog{!error && (!loading || listed.length > 0) && (
+                <span className="catalog-count">
+                  {filtered.length === listed.length ? listed.length : filtered.length + " of " + listed.length}
+                </span>
+              )}</>}
+              onRefresh={refreshPolicies}
               refreshing={loading}
               actions={
                 <div className="device-actions">
-                  {platformSwitcher}
                   {importButton}
-                  <button type="button" className="axis-btn" onClick={onRefresh} disabled={loading}>
-                    {loading ? "Refreshing…" : "Refresh"}
+                  <button type="button" className="axis-btn axis-btn-icon" onClick={refreshPolicies} disabled={loading}
+                    aria-label="Refresh policies" title={loading ? "Refreshing…" : "Refresh policies"}>
+                    <RefreshIcon />
                   </button>
                 </div>
               }
@@ -257,16 +266,13 @@ export function SettingsCatalogWorkbench({
             />
             <TenantPolicyTable
               items={filtered}
-              loadedCount={scoped.length}
+              loadedCount={listed.length}
               query={query}
               onQueryChange={setQuery}
               assignedFilter={assignedFilter}
               onAssignedFilterChange={setAssignedFilter}
-              platformFilter={platformFilter}
-              onPlatformFilterChange={setPlatformFilter}
-              platformOptions={platformOptions}
               loading={loading}
-              selectedId={null}
+              selectedId={selected?.id ?? null}
               onSelect={(id) => navigate(hrefWithParam(pathname, search, "policy", id))}
               checkedIds={selection.checkedIds}
               allSelected={selection.allSelected}
@@ -326,9 +332,6 @@ function TenantPolicyTable({
   onQueryChange,
   assignedFilter,
   onAssignedFilterChange,
-  platformFilter,
-  onPlatformFilterChange,
-  platformOptions,
   loading,
   onSelect,
   selectedId,
@@ -345,9 +348,6 @@ function TenantPolicyTable({
   onQueryChange: (value: string) => void;
   assignedFilter: AssignedFilter;
   onAssignedFilterChange: (value: AssignedFilter) => void;
-  platformFilter: string;
-  onPlatformFilterChange: (value: string) => void;
-  platformOptions: ListFilterOption[];
   loading: boolean;
   onSelect: (id: string) => void;
   selectedId?: string | null;
@@ -359,20 +359,19 @@ function TenantPolicyTable({
   onSort: (key: CatalogPolicySortKey) => void;
 }) {
   const selectedCount = items.filter((item) => checkedIds.has(item.id)).length;
+  const policyStatus = useDeploymentSummary("configurationPolicy", loadedCount > 0);
   return (
+    <>
+    {policyStatus.notice}
     <SearchableTable
       query={query}
       onQueryChange={onQueryChange}
       assignedFilter={assignedFilter}
       onAssignedFilterChange={onAssignedFilterChange}
-      platformFilter={platformFilter}
-      onPlatformFilterChange={onPlatformFilterChange}
-      platformOptions={platformOptions}
-      showPlatformFilter
-      countLabel={`${items.length} of ${loadedCount}`}
-      placeholder="Name, platform, assigned…"
+      countLabel=""
+      placeholder="Search policies…"
     >
-      <table className="axis-table">
+      <table className="axis-table inventory-table">
         <thead>
           <tr>
             <th className="axis-table-check">
@@ -388,7 +387,7 @@ function TenantPolicyTable({
             <SortableTh column="platform" label="Platform" sort={sort} onSort={onSort} className="col-secondary" />
             <SortableTh column="settings" label="Settings" sort={sort} onSort={onSort} className="col-secondary" />
             <SortableTh column="assigned" label="Assigned" sort={sort} onSort={onSort} />
-            <SortableTh column="family" label="Family" sort={sort} onSort={onSort} />
+            <SortableTh column="family" label="Family" sort={sort} onSort={onSort} className="col-context" />
             <SortableTh column="modified" label="Last modified" sort={sort} onSort={onSort} className="col-secondary" />
           </tr>
         </thead>
@@ -407,11 +406,11 @@ function TenantPolicyTable({
                   onChange={() => onToggle(item.id)}
                 />
               </td>
-              <td>{item.name}</td>
-              <td className="muted col-secondary">{item.platforms ?? "—"}</td>
+              <td><span className="list-name" title={item.name}>{item.name}</span>{policyStatus.line(item.id)}</td>
+              <td className="muted col-secondary">{platformDisplayName(item.platforms) || "—"}</td>
               <td className="muted col-secondary">{item.settingCount ?? "—"}</td>
               <td className="muted">{item.isAssigned ? "Yes" : "No"}</td>
-              <td className="muted">{item.templateFamily ?? "none"}</td>
+              <td className="muted col-context">{item.templateFamily ?? "none"}</td>
               <td className="muted col-secondary">{formatRelative(item.lastModifiedDateTime)}</td>
             </tr>
           ))}
@@ -419,5 +418,6 @@ function TenantPolicyTable({
       </table>
       {!loading && items.length === 0 ? <p className="muted" style={{ padding: "1rem" }}>No policies.</p> : null}
     </SearchableTable>
+    </>
   );
 }

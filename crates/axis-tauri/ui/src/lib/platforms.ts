@@ -1,4 +1,5 @@
 export const INTUNE_PLATFORM_SLUGS = ["windows", "macos", "ios", "android"] as const;
+export const SETTINGS_CATALOG_PLATFORMS = ["windows", "macos"] as const;
 export type IntunePlatform = (typeof INTUNE_PLATFORM_SLUGS)[number];
 
 export const INTUNE_PLATFORM_LABELS: Record<IntunePlatform, string> = {
@@ -38,4 +39,12 @@ export function matchesIntunePlatform(
 
 export function platformHref(pathname: string, platform: IntunePlatform): string {
   return `${pathname}?platform=${platform}`;
+}
+
+export function platformDisplayName(value?: string | null) {
+  return value?.split(",").map(part => {
+    const key = part.trim().toLowerCase();
+    const slug = key === "windows10" ? "windows" : key === "mac" ? "macos" : platformFromSearchParam(key);
+    return slug ? INTUNE_PLATFORM_LABELS[slug] : part.trim();
+  }).join(", ");
 }

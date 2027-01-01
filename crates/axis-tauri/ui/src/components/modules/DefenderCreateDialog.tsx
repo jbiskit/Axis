@@ -2,11 +2,11 @@ import { useState, type ReactNode } from "react";
 import { useInventory } from "../../hooks/useInventory";
 import { MDO_RULE_KINDS, scopeKeys, useMdoCatalog } from "../../lib/defender/mdoCatalog";
 import { pickJsonFiles, saveExchangeObject, type ExchangeCall, type ReviewKind } from "../../lib/tauri";
-import { CloseButton } from "../ui/CloseButton";
 import { BooleanToggle } from "../workbench/BooleanToggle";
 import { groupParams, ListInput, MdoParamField, SCOPE_TARGETS, ScopeTargets } from "../workbench/DefenderPolicyEditor";
 import { ExchangeCallsDialog } from "../workbench/ExchangeCallsDialog";
 import { asList, asRecord, loaderFor, type ReviewHelpers } from "./ReviewWorkbench";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 type Row = Record<string, unknown>;
 
@@ -83,6 +83,7 @@ export function useCreateRun(kind: string, helpers: ReviewHelpers, onClose: () =
 export function Modal({
   kicker,
   title,
+  draft,
   busy,
   error,
   onClose,
@@ -91,6 +92,7 @@ export function Modal({
 }: {
   kicker: string;
   title: string;
+  draft: unknown;
   busy: boolean;
   error: string | null;
   onClose: () => void;
@@ -98,19 +100,14 @@ export function Modal({
   children: ReactNode;
 }) {
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} draft={draft}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">{kicker}</p>
             <h2>{title}</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div className="stack" style={{ gap: "0.75rem" }}>
@@ -119,14 +116,12 @@ export function Modal({
         <div className="object-action-footer">
           <span />
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             {footer}
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -199,6 +194,7 @@ export function DefenderCreateDialog({
   return (
     <Modal
       kicker="New"
+      draft={[name, start, scope, enabled, listType, action, entries, expires, notes, settings]}
       title={title}
       busy={run.busy}
       error={run.error}
@@ -380,6 +376,7 @@ export function DefenderImportDialog({
   return (
     <Modal
       kicker="Import"
+      draft={rows}
       title={title}
       busy={run.busy}
       error={run.error}

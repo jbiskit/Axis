@@ -75,7 +75,7 @@ fn parse(text: &str) -> LicenceNames {
 }
 
 /// RFC 4180 rows: commas inside double quotes, "" for a quote, CRLF or LF line ends.
-fn csv_rows(text: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+pub(crate) fn csv_rows(text: &str) -> impl Iterator<Item = Vec<String>> + '_ {
     let mut chars = text.chars().peekable();
     std::iter::from_fn(move || {
         chars.peek()?;

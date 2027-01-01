@@ -98,6 +98,10 @@ jobs:
         working-directory: crates/axis-tauri/ui
         run: npx tsc --noEmit --pretty false
 
+      - name: Check device list and button styling in Edge
+        working-directory: crates/axis-tauri/ui
+        run: npm run check:ui
+
       - name: Build portable executable
         working-directory: crates/axis-tauri
         run: npx --yes @tauri-apps/cli@2.11.4 build --ci -- --locked

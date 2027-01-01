@@ -101,10 +101,13 @@ export function useSettingUsage(tenantKey = "current", enabled = true): SettingU
   };
 }
 
-/** Short usage label for list rows: "Unused", "1 policy", "3 policies · conflict". */
-export function settingUsageLabel(usage: SettingUsage | undefined): string {
-  const count = usage?.usages.length ?? 0;
-  if (count === 0) return "Unused";
+export function settingUsageLabel(lookup: SettingUsageLookup, usage: SettingUsage | undefined): string {
+  if (!usage) {
+    if (lookup.loading) return "Checking…";
+    if (!lookup.index || lookup.error || lookup.index.truncated || lookup.index.warnings.length) return "Unknown";
+    return "Unused";
+  }
+  const count = usage.usages.length;
   const base = `${count} ${count === 1 ? "policy" : "policies"}`;
-  return usage?.conflict ? `${base} · conflict` : base;
+  return usage.conflict ? `${base} · values differ` : base;
 }

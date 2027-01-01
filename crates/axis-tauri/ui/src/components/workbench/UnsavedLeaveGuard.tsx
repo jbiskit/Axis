@@ -5,7 +5,7 @@ import {
   hasUnsavedInspectorChanges,
   subscribeUnsavedLeave,
 } from "../../lib/inspectorDrafts";
-import { ConfirmActionDialog } from "../devices/ConfirmActionDialog";
+import { DiscardChangesDialog } from "../ui/useDialogDismiss";
 
 export function UnsavedLeaveGuard() {
   const [open, setOpen] = useState(false);
@@ -22,18 +22,13 @@ export function UnsavedLeaveGuard() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
-  return (
-    <ConfirmActionDialog
-      open={open}
-      title="Unsaved changes"
-      message="You have unsaved changes on this object. Leave and discard them?"
-      confirmLabel="Discard and leave"
-      danger
-      onCancel={() => {
+  return open && (
+    <DiscardChangesDialog
+      onContinue={() => {
         cancelPendingLeave();
         setOpen(false);
       }}
-      onConfirm={() => {
+      onDiscard={() => {
         confirmPendingLeave();
         setOpen(false);
       }}

@@ -3,16 +3,6 @@
 .ca-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--axis-space-3); margin-top: var(--axis-space-3); }
 .ca-form label, .ca-picker { display: grid; gap: var(--axis-space-1); font-size: var(--axis-text-xs); color: var(--axis-muted); }
 .ca-picker { position: relative; grid-column: span 2; }
-.ca-picker-list {
-  position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin: 2px 0 0; padding: 4px 0; list-style: none;
-  max-height: 280px; overflow: auto; background: var(--axis-surface); border: 1px solid var(--axis-border-strong); border-radius: 6px;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 0.25);
-}
-.ca-picker-list button {
-  display: flex; justify-content: space-between; gap: var(--axis-space-2); width: 100%; padding: 6px 10px;
-  background: none; border: 0; text-align: left; font: inherit; font-size: var(--axis-text-sm); color: var(--axis-fg); cursor: pointer;
-}
-.ca-picker-list button:hover { background: var(--axis-accent-soft); }
 .ca-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--axis-space-2); margin: var(--axis-space-3) 0; }
 .ca-form-actions .axis-input { flex: 1; min-width: 200px; }
 .ca-toggle { display: inline-flex; align-items: center; gap: var(--axis-space-2); font-size: var(--axis-text-sm); color: var(--axis-muted-strong); }
@@ -117,19 +107,6 @@
 .ca-target-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--axis-space-3); align-items: start; }
 .ca-targets { position: relative; min-width: 0; }
 .ca-targets-label { font-size: var(--axis-text-xs); color: var(--axis-muted); }
-.ca-multi-trigger { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; cursor: pointer; }
-.ca-multi-menu {
-  position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin-top: 2px; padding: 6px; display: grid; gap: 4px;
-  background: var(--axis-surface); border: 1px solid var(--axis-border-strong); border-radius: 6px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.25);
-}
-.ca-multi-menu ul { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow: auto; }
-.ca-builder .ca-multi-menu label.ca-multi-option {
-  display: flex; align-items: center; gap: 8px; max-width: none; padding: 4px 6px; border-radius: 4px;
-  font-size: var(--axis-text-sm); color: var(--axis-fg); cursor: pointer;
-}
-.ca-multi-option:hover { background: var(--axis-accent-soft); }
-.ca-multi-option .muted { margin-left: auto; font-size: var(--axis-text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ca-multi-empty { padding: 4px 6px; font-size: var(--axis-text-xs); }
 .ca-picked {
   margin: 4px 0 0; padding: 2px 0; list-style: none; display: block; max-height: 160px; overflow: auto;
   border: 1px solid var(--axis-border); border-radius: 6px; background: var(--axis-surface);

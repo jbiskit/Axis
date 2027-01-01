@@ -1,0 +1,176 @@
+{
+  "malwareFiltering": {
+    "EnableFileFilter": true,
+    "FileTypeAction": "Reject",
+    "ZapEnabled": true,
+    "QuarantineTag": "AdminOnlyAccessPolicy",
+    "EnableInternalSenderAdminNotifications": false,
+    "EnableExternalSenderAdminNotifications": false,
+    "CustomNotifications": false,
+    "CustomFromName": "empty",
+    "CustomFromAddress": "empty",
+    "CustomInternalSubject": "empty",
+    "CustomInternalBody": "empty",
+    "CustomExternalSubject": "empty",
+    "CustomExternalBody": "empty"
+  },
+  "inboundSpam": {
+    "BulkThreshold": [
+      6,
+      5
+    ],
+    "MarkAsSpamBulkMail": "On",
+    "EnableLanguageBlockList": false,
+    "LanguageBlockList": "empty",
+    "EnableRegionBlockList": false,
+    "RegionBlockList": "empty",
+    "TestModeAction": "None",
+    "SpamAction": [
+      "MoveToJmf",
+      "Quarantine"
+    ],
+    "SpamQuarantineTag": [
+      "DefaultFullAccessPolicy",
+      "DefaultFullAccessWithNotificationPolicy"
+    ],
+    "HighConfidenceSpamAction": "Quarantine",
+    "HighConfidenceSpamQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+    "PhishSpamAction": "Quarantine",
+    "PhishQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+    "HighConfidencePhishAction": "Quarantine",
+    "HighConfidencePhishQuarantineTag": "AdminOnlyAccessPolicy",
+    "BulkSpamAction": [
+      "MoveToJmf",
+      "Quarantine"
+    ],
+    "BulkQuarantineTag": [
+      "DefaultFullAccessPolicy",
+      "DefaultFullAccessWithNotificationPolicy"
+    ],
+    "BulkMovesEnabled": "NotSet",
+    "IntraOrgFilterState": "Default",
+    "QuarantineRetentionPeriod": 30,
+    "InlineSafetyTipsEnabled": true,
+    "PhishZapEnabled": true,
+    "SpamZapEnabled": true,
+    "AllowedSenders": "empty",
+    "AllowedSenderDomains": "empty",
+    "BlockedSenders": "empty",
+    "BlockedSenderDomains": "empty",
+    "IncreaseScoreWithImageLinks": "Off",
+    "IncreaseScoreWithNumericIps": "Off",
+    "IncreaseScoreWithRedirectToOtherPort": "Off",
+    "IncreaseScoreWithBizOrInfoUrls": "Off",
+    "MarkAsSpamEmptyMessages": "Off",
+    "MarkAsSpamEmbedTagsInHtml": "Off",
+    "MarkAsSpamJavaScriptInHtml": "Off",
+    "MarkAsSpamFormTagsInHtml": "Off",
+    "MarkAsSpamFramesInHtml": "Off",
+    "MarkAsSpamWebBugsInHtml": "Off",
+    "MarkAsSpamObjectTagsInHtml": "Off",
+    "MarkAsSpamSensitiveWordList": "Off",
+    "MarkAsSpamSpfRecordHardFail": "Off",
+    "MarkAsSpamFromAddressAuthFail": "Off",
+    "MarkAsSpamNdrBackscatter": "Off"
+  },
+  "forwarding": {
+    "RecipientLimitExternalPerHour": [
+      500,
+      400
+    ],
+    "RecipientLimitInternalPerHour": [
+      1000,
+      800
+    ],
+    "RecipientLimitPerDay": [
+      1000,
+      800
+    ],
+    "ActionWhenThresholdReached": "BlockUser",
+    "AutoForwardingMode": "Off",
+    "BccSuspiciousOutboundMail": false,
+    "BccSuspiciousOutboundAdditionalRecipients": "empty",
+    "NotifyOutboundSpam": false,
+    "NotifyOutboundSpamRecipients": "empty"
+  },
+  "antiPhish": {
+    "EnableSpoofIntelligence": true,
+    "HonorDmarcPolicy": true,
+    "DmarcQuarantineAction": "Quarantine",
+    "DmarcRejectAction": "Reject",
+    "AuthenticationFailAction": [
+      "MoveToJmf",
+      "Quarantine"
+    ],
+    "SpoofQuarantineTag": [
+      "DefaultFullAccessPolicy",
+      "DefaultFullAccessWithNotificationPolicy"
+    ],
+    "EnableFirstContactSafetyTips": true,
+    "EnableUnauthenticatedSender": true,
+    "EnableViaTag": true,
+    "PhishThresholdLevel": [
+      3,
+      4
+    ],
+    "EnableTargetedUserProtection": true,
+    "TargetedUsersToProtect": "configured",
+    "EnableOrganizationDomainsProtection": true,
+    "EnableTargetedDomainsProtection": true,
+    "TargetedDomainsToProtect": "configured",
+    "ExcludedSenders": "empty",
+    "ExcludedDomains": "empty",
+    "EnableMailboxIntelligence": true,
+    "EnableMailboxIntelligenceProtection": true,
+    "TargetedUserProtectionAction": "Quarantine",
+    "TargetedUserQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+    "TargetedDomainProtectionAction": "Quarantine",
+    "TargetedDomainQuarantineTag": "DefaultFullAccessWithNotificationPolicy",
+    "MailboxIntelligenceProtectionAction": [
+      "MoveToJmf",
+      "Quarantine"
+    ],
+    "MailboxIntelligenceQuarantineTag": [
+      "DefaultFullAccessPolicy",
+      "DefaultFullAccessWithNotificationPolicy"
+    ],
+    "EnableSimilarUsersSafetyTips": true,
+    "EnableSimilarDomainsSafetyTips": true,
+    "EnableUnusualCharactersSafetyTips": true
+  },
+  "mailThreats": {
+    "EnableATPForSPOTeamsODB": true,
+    "EnableSafeDocs": true,
+    "AllowSafeDocsOpen": false
+  },
+  "safeAttachments": {
+    "Enable": true,
+    "Action": "Block",
+    "QuarantineTag": "AdminOnlyAccessPolicy",
+    "Redirect": false,
+    "RedirectAddress": "empty",
+    "EnableBlockingEncryptedAttachments": false,
+    "ExcludedTypesFromBlockingEncryptedAttachments": "empty",
+    "QuarantineTagForBlockingEncryptedAttachments": "DefaultFullAccessWithNotificationPolicy"
+  },
+  "safeLinks": {
+    "EnableSafeLinksForEmail": true,
+    "EnableForInternalSenders": true,
+    "ScanUrls": true,
+    "DeliverMessageAfterScan": true,
+    "DisableURLRewrite": false,
+    "DoNotRewriteUrls": "empty",
+    "EnableSafeLinksForTeams": true,
+    "EnableSafeLinksForOffice": true,
+    "TrackClicks": true,
+    "AllowClickThrough": false,
+    "EnableOrganizationBranding": false,
+    "CustomNotificationText": "empty",
+    "UseTranslatedNotificationText": false
+  },
+  "teamsThreats": {
+    "ZapEnabled": true,
+    "MalwareQuarantineTag": "AdminOnlyAccessPolicy",
+    "HighConfidencePhishQuarantineTag": "AdminOnlyAccessPolicy"
+  }
+}

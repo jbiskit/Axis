@@ -1,3 +1,4 @@
+import { scorePercent, type SecureScoreSnapshot } from "../../types/glance";
 import { useInventory } from "../../hooks/useInventory";
 import { hrefWithParam } from "../../lib/route";
 import { AttentionTable, count, KpiTiles, OverviewHeader, pct, plural, ShareCard, shareRows, type Issue, type Kpi } from "../overview/OverviewParts";
@@ -26,9 +27,8 @@ export function DefenderOverview({ signedIn }: { signedIn: boolean }) {
   const refresh = () => sources.forEach((source) => void source.reload());
 
   const controls = score.items;
-  const scoreEarned = controls.reduce((sum, row) => sum + earned(row), 0);
-  const scoreMax = controls.reduce((sum, row) => sum + num(row.maxScore), 0);
-  const scorePct = scoreMax > 0 ? pct(scoreEarned, scoreMax) : null;
+  const snapshot = controls[0]?.secureScore as SecureScoreSnapshot | undefined;
+  const scorePct = scorePercent(snapshot);
 
   const deviceRows = devices.items;
   const highExposure = deviceRows.filter((row) => row.ExposureLevel === "High").length;
@@ -39,18 +39,20 @@ export function DefenderOverview({ signedIn }: { signedIn: boolean }) {
 
   const kpis: Kpi[] = [
     {
+      source: score,
       label: "Secure Score",
       base: "Microsoft 365",
-      value: scorePct == null ? "—" : `${Math.round(scorePct)}%`,
-      unit: scoreMax ? `${scoreEarned.toFixed(0)} of ${count(scoreMax)} pts` : "",
+      value: scorePct == null ? "—" : scorePct.toFixed(1) + "%",
+      unit: snapshot && scorePct != null ? snapshot.currentScore + " / " + snapshot.maxScore : "Unavailable",
       fill: scorePct ?? 0,
       tone: "quiet",
       foot: `${plural(controls.filter((row) => left(row) > 0).length, "control")} open`,
       state: "",
-      tip: score.error || "Scored controls only, so the total matches the Defender portal",
+      tip: score.error || (snapshot?.createdDateTime ? "Microsoft snapshot · " + new Date(snapshot.createdDateTime).toLocaleDateString() : "Open Secure Score recommendations"),
       href: SECURE_SCORE_PATH,
     },
     {
+      source: devices,
       label: "Devices",
       base: "Defender for Endpoint",
       value: devices.error ? "—" : count(deviceRows.length),
@@ -63,6 +65,7 @@ export function DefenderOverview({ signedIn }: { signedIn: boolean }) {
       href: DEVICES_PATH,
     },
     {
+      source: devices,
       label: "High exposure",
       base: "Devices",
       value: devices.error ? "—" : count(highExposure),
@@ -75,6 +78,7 @@ export function DefenderOverview({ signedIn }: { signedIn: boolean }) {
       href: DEVICES_PATH,
     },
     {
+      source: presets,
       label: "Preset policies",
       base: "Email",
       value: presets.error ? "—" : presetsOn.length ? [...new Set(presetsOn)].join(" + ") : "Off",
@@ -87,6 +91,7 @@ export function DefenderOverview({ signedIn }: { signedIn: boolean }) {
       href: "/defender/email/preset-policies",
     },
     {
+      source: dkim,
       label: "DKIM",
       base: "Domains",
       value: dkim.error ? "—" : count(dkim.items.length - dkimOff.length),
@@ -145,7 +150,8 @@ export function DefenderOverview({ signedIn }: { signedIn: boolean }) {
       />
       <KpiTiles kpis={kpis} />
       <div className="ov-split">
-        <AttentionTable issues={issues} countLabel="Devices" loading={loading && controls.length === 0} />
+        <AttentionTable issues={issues} countLabel="Devices" loading={loading}
+          incomplete={sources.some(source => !!source.error || source.truncated)} />
         <ShareCard
           className="ov-health"
           title="Points available"

@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::{GraphClient, GraphError};
 
-const DEVICE_STATUS_MAX: usize = 2000;
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ComplianceDeviceStatusOverview {
@@ -72,13 +70,16 @@ pub struct ComplianceSettingsReportState {
 pub struct CompliancePolicyStatusReport {
     pub policy_id: String,
     pub devices: Vec<ComplianceDeviceStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_error: Option<String>,
     #[serde(default)]
     pub users: Vec<ComplianceUserStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_error: Option<String>,
     #[serde(default)]
     pub settings: Vec<ComplianceSettingStatusSummary>,
-    pub truncated: bool,
-    #[serde(default)]
-    pub users_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
     pub fetched_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overview: Option<ComplianceDeviceStatusOverview>,
@@ -465,26 +466,29 @@ async fn load_settings_report(
     Ok((settings, state))
 }
 
+pub async fn fetch_compliance_policy_settings(
+    access_token: &str,
+    policy_id: &str,
+    generate: bool,
+) -> Result<(Vec<ComplianceSettingStatusSummary>, ComplianceSettingsReportState), GraphError> {
+    match load_settings_report(&GraphClient::new(), access_token, policy_id, generate).await {
+        Err(error) if error.status() == Some(202) => Ok((
+            Vec::new(),
+            ComplianceSettingsReportState {
+                status: "inProgress".into(),
+                last_refresh_date_time: None,
+                expiration_date_time: None,
+            },
+        )),
+        result => result,
+    }
+}
+
 fn sort_by_reported<T>(
     items: &mut [T],
     reported: impl Fn(&T) -> Option<&str>,
 ) {
     items.sort_by(|left, right| reported(right).cmp(&reported(left)));
-}
-
-async fn page_states<T: serde::de::DeserializeOwned + Send + 'static>(
-    client: &GraphClient,
-    access_token: &str,
-    path: &str,
-) -> Result<(Vec<T>, bool), GraphError> {
-    let mut items = client
-        .fetch_all_pages::<T>(access_token, path, "beta", DEVICE_STATUS_MAX + 1)
-        .await?;
-    let truncated = items.len() > DEVICE_STATUS_MAX;
-    if truncated {
-        items.truncate(DEVICE_STATUS_MAX);
-    }
-    Ok((items, truncated))
 }
 
 pub async fn fetch_compliance_policy_status(
@@ -500,71 +504,45 @@ pub async fn fetch_compliance_policy_status_with_options(
     generate_settings: bool,
 ) -> Result<CompliancePolicyStatusReport, GraphError> {
     let client = GraphClient::new();
-    let overview = client
-        .fetch_plain::<ComplianceDeviceStatusOverview>(
-            access_token,
-            &device_status_overview_path(policy_id),
-            "beta",
-        )
-        .await
-        .ok();
-    let (mut devices, truncated) = match page_states::<ComplianceDeviceStatus>(
-        &client,
-        access_token,
-        &device_statuses_path(policy_id),
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            if overview.is_none() {
-                return Err(error);
-            }
-            (Vec::new(), false)
-        }
+    let summary_path = device_status_overview_path(policy_id);
+    let device_path = device_statuses_path(policy_id);
+    let user_path = user_statuses_path(policy_id);
+    let (overview, devices, users) = tokio::join!(
+        client.fetch_plain::<ComplianceDeviceStatusOverview>(access_token, &summary_path, "beta"),
+        client.fetch_all_pages::<ComplianceDeviceStatus>(access_token, &device_path, "beta", usize::MAX),
+        client.fetch_all_pages::<ComplianceUserStatus>(access_token, &user_path, "beta", usize::MAX),
+    );
+    let overview = overview.ok();
+    let (mut devices, device_error) = match devices {
+        Ok(rows) => (rows, None),
+        Err(error) if overview.is_none() => return Err(error),
+        Err(error) => (Vec::new(), Some(format!("GET {device_path}: {error}"))),
     };
     sort_by_reported(&mut devices, |row| row.last_reported_date_time.as_deref());
 
-    let (mut users, users_truncated) =
-        match page_states::<ComplianceUserStatus>(&client, access_token, &user_statuses_path(policy_id))
-            .await
-        {
-            Ok(result) => result,
-            Err(_) => (Vec::new(), false),
-        };
+    let (mut users, user_error) = match users {
+        Ok(rows) => (rows, None),
+        Err(error) => (Vec::new(), Some(format!("GET {user_path}: {error}"))),
+    };
     sort_by_reported(&mut users, |row| row.last_reported_date_time.as_deref());
 
-    let (settings, settings_report) =
-        match load_settings_report(&client, access_token, policy_id, generate_settings).await {
-            Ok(result) => result,
-            Err(error) if error.status() == Some(202) => (
-                Vec::new(),
-                ComplianceSettingsReportState {
-                    status: "inProgress".into(),
-                    last_refresh_date_time: None,
-                    expiration_date_time: None,
-                },
-            ),
-            Err(_) => (
-                Vec::new(),
-                ComplianceSettingsReportState {
-                    status: "missing".into(),
-                    last_refresh_date_time: None,
-                    expiration_date_time: None,
-                },
-            ),
+    let (settings, settings_report, settings_error) =
+        match fetch_compliance_policy_settings(access_token, policy_id, generate_settings).await {
+            Ok((rows, state)) => (rows, Some(state), None),
+            Err(error) => (Vec::new(), None, Some(error.to_string())),
         };
 
     Ok(CompliancePolicyStatusReport {
+        device_error,
         policy_id: policy_id.to_string(),
         devices,
         users,
         settings,
-        truncated,
-        users_truncated,
+        user_error,
         fetched_at: Utc::now().to_rfc3339(),
         overview,
-        settings_report: Some(settings_report),
+        settings_report,
+        settings_error,
     })
 }
 

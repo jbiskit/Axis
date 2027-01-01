@@ -558,14 +558,9 @@ pub fn merge_indexed_settings(
 const SEARCH_BLURB_MAX: usize = 400;
 
 fn compact_search_hit(mut setting: CatalogSettingSummary) -> CatalogSettingSummary {
-    if let Some(text) = setting.description.as_mut() {
-        if text.len() > SEARCH_BLURB_MAX {
-            text.truncate(SEARCH_BLURB_MAX);
-        }
-    }
-    if let Some(text) = setting.help_text.as_mut() {
-        if text.len() > SEARCH_BLURB_MAX {
-            text.truncate(SEARCH_BLURB_MAX);
+    for text in [&mut setting.description, &mut setting.help_text].into_iter().flatten() {
+        if let Some((end, _)) = text.char_indices().nth(SEARCH_BLURB_MAX) {
+            text.truncate(end);
         }
     }
     if setting.keywords.len() > 8 {
@@ -589,9 +584,10 @@ fn indexed_setting_matches(
         return true;
     }
     let haystack = format!(
-        "{} {} {} {} {}",
+        "{} {} {} {} {} {}",
         setting.display_name,
         setting.description.as_deref().unwrap_or(""),
+        setting.help_text.as_deref().unwrap_or(""),
         setting.id,
         setting.keywords.join(" "),
         setting_area_label(&setting_area_key(&setting.id)),

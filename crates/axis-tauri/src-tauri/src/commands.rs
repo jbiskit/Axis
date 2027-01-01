@@ -19,7 +19,7 @@ use axis_sdk::{
     fetch_compliance_property_docs, fetch_configuration_policies,
     fetch_configuration_policy_template, fetch_device_configurations,
     fetch_endpoint_security_intents, fetch_enrollment_configurations_filtered,
-    fetch_esp_blocking_apps, fetch_graph_object_detail, fetch_group_policy_configurations,
+    fetch_esp_blocking_apps, fetch_inspector_detail, fetch_group_policy_configurations,
     fetch_intune_readiness, fetch_laps_tenant_status, fetch_managed_device_detail,
     fetch_mdm_user_scope, update_mdm_user_scope, MdmUserScope, MdmUserScopePatch,
     fetch_mobile_apps, fetch_pack_artifact_text, fetch_policy_sets, fetch_policy_setting_issues,
@@ -91,6 +91,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 pub struct InventoryResponse<T> {
     pub list: InventoryList<T>,
     pub error: Option<String>,
+    pub transient: bool,
     pub mode: &'static str,
 }
 
@@ -711,8 +712,196 @@ pub async fn apply_pack_kit_cmd(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackComparePlan {
+    pub revision: Option<String>,
     pub items: Vec<axis_sdk::RestorePlanItem>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackTarget {
+    tenant_id: String,
+    client_id: String,
+    revision: Option<String>,
+}
+
+fn pack_revision(root: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let paths = axis_sdk::list_restore_candidates(root).map_err(|e| e.to_string())?
+        .into_iter().flat_map(|item| item.rel_paths).collect::<std::collections::BTreeSet<_>>();
+    if paths.is_empty() {
+        return Err("This folder contains no supported policy artifacts.".into());
+    }
+    let mut hash = Sha256::new();
+    for path in paths {
+        let bytes = std::fs::read(root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        hash.update(Sha256::digest(path.as_bytes()));
+        hash.update(Sha256::digest(bytes));
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+async fn saved_connection(state: &State<'_, AppState>, tenant_id: &str, client_id: &str, write: bool)
+    -> Result<(axis_sdk::AuthManager, String), String> {
+    let auth = axis_sdk::AuthManager::detached();
+    let outcome = auth.use_saved_connection(client_id, state.auth.discovery_active().await)
+        .await.map_err(|e| e.to_string())?;
+    let axis_sdk::StoredSignInOutcome::SignedIn { mode, .. } = outcome else {
+        return Err("Saved sign-in expired. In Portfolio → Tenants, choose Sign in and then Renew.".into());
+    };
+    if write && mode != SessionMode::Admin {
+        return Err("Choose a Read & Write connection in Portfolio → Tenants.".into());
+    }
+    let token = auth.get_session_token().await.map_err(|e| e.to_string())?
+        .ok_or("Saved connection expired.")?.access_token;
+    if !matches_tenant(&token, tenant_id) {
+        return Err("The saved connection belongs to a different tenant. Reconnect and preview again.".into());
+    }
+    Ok((auth, token))
+}
+
+fn matches_tenant(token: &str, tenant_id: &str) -> bool {
+    axis_sdk::decode_access_token_claims(token).tid
+        .is_some_and(|id| !id.is_empty() && id.eq_ignore_ascii_case(tenant_id))
+}
+
+#[tauri::command]
+pub async fn archive_usage_cmd(
+    state: State<'_, AppState>, tenant_id: String, client_id: Option<String>, upn: String,
+) -> Result<serde_json::Value, String> {
+    let connection = match client_id {
+        Some(client) => saved_connection(&state, &tenant_id, &client, false).await?.0.get_exchange_token().await,
+        None => state.auth.get_exchange_token().await,
+    };
+    let (token, id) = connection.map_err(|e| e.to_string())?.ok_or("Exchange sign-in required.")?;
+    if !id.eq_ignore_ascii_case(&tenant_id) || !matches_tenant(&token, &tenant_id) {
+        return Err("Exchange connection does not match the selected tenant.".into());
+    }
+    axis_sdk::archive_usage(&token, &tenant_id, &upn).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TenantSection { Overview, Health, Settings, Report, Insights, Checks, AuditRecords }
+
+#[tauri::command]
+pub async fn tenant_insights_cmd(
+    state: State<'_, AppState>, app: AppHandle, tenant_id: String,
+    client_id: Option<String>, section: TenantSection,
+    sources: Option<Vec<axis_sdk::ReportSource>>,
+    audit_query_id: Option<String>,
+    checks: Option<Vec<axis_sdk::InventoryCheck>>,
+    webview: tauri::Webview, on_progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<serde_json::Value, String> {
+    // Progress belongs to the invoking view. It contains only source keys or counts.
+    let progress = on_progress.map(|id| id.channel_on::<_, serde_json::Value>(webview));
+    let notify = |value| {
+        if let Some(channel) = &progress { let _ = channel.send(value); }
+    };
+    let (connection, token) = match client_id {
+        Some(client) => {
+            let (auth, token) = saved_connection(&state, &tenant_id, &client, false).await?;
+            (Some(auth), token)
+        }
+        None => {
+            let token = session_token(&state).await?.ok_or("Connect this tenant from Portfolio → Tenants.")?;
+            if !matches_tenant(&token, &tenant_id) {
+                return Err("The active tenant changed. Refresh the dashboard.".into());
+            }
+            (None, token)
+        }
+    };
+    let scopes = decode_access_token_claims(&token).scp.unwrap_or_default()
+        .split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    match section {
+        TenantSection::Overview => {
+            let (glance, health) = tokio::join!(
+                axis_sdk::fetch_tenant_glance(&token, &scopes),
+                axis_sdk::fetch_tenant_health(&token),
+            );
+            let data = glance.map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "inventory": data.inventory, "conflicts": data.conflicts,
+                "secureScore": data.secure_score, "secureScoreWarning": data.secure_score_warning,
+                "failures": data.failures, "health": health, "at": data.fetched_at,
+                "devices": data.devices, "compliance": data.compliance, "warnings": data.warnings,
+            }))
+        }
+        TenantSection::Checks => {
+            let checks = checks.filter(|items| !items.is_empty()).ok_or("Select an inventory check.")?;
+            Ok(axis_sdk::fetch_assessment_inventory_with_progress(&token, &checks,
+                |done| notify(serde_json::json!(done))).await)
+        }
+        TenantSection::Health => serde_json::to_value(axis_sdk::fetch_tenant_health(&token).await)
+            .map_err(|e| e.to_string()),
+        TenantSection::Settings => axis_sdk::dashboard_settings(&token).await.map_err(|e| e.to_string()),
+        TenantSection::AuditRecords => {
+            let id = audit_query_id.ok_or("Choose a completed Purview audit search.")?;
+            axis_sdk::audit_search_records(&token, &tenant_id, &id).await
+        }
+        TenantSection::Insights => {
+            let auth = connection.as_ref().unwrap_or(state.auth.as_ref());
+            let kinds = sources.iter().flatten().filter_map(axis_sdk::ReportSource::admin_kind);
+            let mut admin = axis_sdk::AdminTokens::default();
+            let for_tenant = |(access, id): &(String, String)| {
+                id.eq_ignore_ascii_case(&tenant_id) && matches_tenant(access, &tenant_id)
+            };
+            if kinds.clone().any(axis_sdk::is_exchange_review_kind) {
+                admin.exchange = auth.get_exchange_token().await.ok().flatten().filter(for_tenant);
+            }
+            if kinds.clone().any(axis_sdk::is_compliance_review_kind) {
+                admin.compliance = auth.get_compliance_token().await.ok().flatten().filter(for_tenant);
+            }
+            let mut data = axis_sdk::tenant_reports_with_progress(&token, &scopes, sources.as_deref(), &admin,
+                |source| notify(serde_json::json!(source))).await;
+            let concealed = data["mailboxes"].as_array().is_some_and(|rows| !rows.is_empty() &&
+                rows.iter().all(|row| !row["User Principal Name"].as_str().is_some_and(|s| s.contains('@'))));
+            if concealed || data["errors"]["mailboxes"].is_string() {
+                let result = match auth.get_exchange_token().await {
+                    Ok(Some((exchange, id))) if id.eq_ignore_ascii_case(&tenant_id) && matches_tenant(&exchange, &tenant_id) =>
+                        axis_sdk::exchange_mailboxes(&exchange, &tenant_id).await,
+                    Ok(Some(_)) => Err("Exchange connection does not match the selected tenant.".into()),
+                    Ok(None) => Err("Exchange sign-in required.".into()),
+                    Err(e) => Err(e.to_string()),
+                };
+                match result {
+                    Ok(rows) => {
+                        data["mailboxes"] = Value::Array(rows);
+                        if let Some(errors) = data["errors"].as_object_mut() { errors.remove("mailboxes"); }
+                    }
+                    Err(reason) => data["mailboxWarning"] = Value::String(reason),
+                }
+            }
+            Ok(data)
+        }
+        TenantSection::Report => {
+            let report = generate_environment_report(&token, &app.package_info().version.to_string(),
+                None, None, &scopes, &EnvironmentReportSelection::default(), |_| {})
+                .await.map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
+    }
+}
+
+// A dashboard deployment never replaces the interactive session, even when another tenant is open.
+async fn pack_connection(state: &State<'_, AppState>, target: Option<&PackTarget>, write: bool)
+    -> Result<(String, axis_sdk::AdminTokens), String>
+{
+    let Some(target) = target else {
+        let token = session_token(state).await?.ok_or("Sign in to use this pack.")?;
+        return Ok((token, pack_admin_tokens(state).await));
+    };
+    let (auth, token) = saved_connection(state, &target.tenant_id, &target.client_id, write).await?;
+    let admin = axis_sdk::AdminTokens {
+        exchange: auth.get_exchange_token().await.ok().flatten(),
+        compliance: auth.get_compliance_token().await.ok().flatten(),
+    };
+    for (access, id) in [&admin.exchange, &admin.compliance].into_iter().flatten() {
+        if !id.eq_ignore_ascii_case(&target.tenant_id) || !matches_tenant(access, &target.tenant_id) {
+            return Err("Admin token tenant mismatch. Reconnect and preview again.".into());
+        }
+    }
+    Ok((token, admin))
 }
 
 fn local_pack_root(pack_root: &str) -> Result<std::path::PathBuf, String> {
@@ -721,6 +910,39 @@ fn local_pack_root(pack_root: &str) -> Result<std::path::PathBuf, String> {
         return Err("Comparing needs a local pack folder. Clone GitHub packs first.".into());
     }
     Ok(root)
+}
+
+#[tauri::command]
+pub async fn preview_pack_policy_cmd(
+    state: State<'_, AppState>, pack_root: String, key: String, dependencies: Value,
+) -> Result<Value, String> {
+    let root = local_pack_root(&pack_root)?;
+    let mut preview = axis_sdk::preview_pack_policy(&root, key, &dependencies).map_err(|error| error.to_string())?;
+    // Some exported packs omit expanded definitions. Use the local Graph index without a tenant read.
+    if preview["kind"] == "catalogPolicy" {
+        let platform = parse_catalog_platform(preview["platform"].as_str().unwrap_or_default());
+        let rows = preview["rows"].as_array().ok_or("Missing policy conditions")?;
+        let ids = rows.iter().filter_map(|r| r["condition"].as_str()?.rsplit('/').next()).collect();
+        let mut labels = serde_json::Map::new();
+        let mut categories = std::collections::HashMap::new();
+        for setting in state.catalog_index.definitions(platform, &ids) {
+            let mut choices = serde_json::Map::new();
+            if let Some(category) = &setting.category_id {
+                let cached = categories.entry(category.clone())
+                    .or_insert_with(|| state.catalog_index.cached_category_settings(platform, category));
+                if let Some(detail) = cached.as_ref().and_then(|c| c.by_id.get(&setting.id)) {
+                    for option in &detail.options {
+                        choices.insert(option.item_id.clone(), Value::String(option.display_name.clone()));
+                    }
+                }
+            }
+            labels.insert(setting.id, serde_json::json!({
+                "title": setting.display_name, "description": setting.description.or(setting.help_text), "choices": choices,
+            }));
+        }
+        preview["definitions"] = Value::Object(labels);
+    }
+    Ok(preview)
 }
 
 /// Items in a local pack (kit or flat) without touching the tenant.
@@ -738,28 +960,43 @@ pub async fn plan_pack_compare_cmd(
     state: State<'_, AppState>,
     pack_root: String,
     kit_rel_path: Option<String>,
+    target: Option<PackTarget>,
+    selected_keys: Option<Vec<String>>,
 ) -> Result<PackComparePlan, String> {
-    let Some(token) = session_token(&state).await? else {
-        return Err("Sign in to compare a pack with this tenant.".into());
-    };
+    if let Some(keys) = &selected_keys {
+        if keys.is_empty() || keys.iter().any(|key| key.trim().is_empty()) {
+            return Err("Select at least one policy to compare.".into());
+        }
+        if kit_rel_path.as_deref().is_some_and(|kit| !kit.trim().is_empty()) {
+            return Err("Choose either a kit or individual pack policies.".into());
+        }
+    }
     let root = local_pack_root(&pack_root)?;
-    let exchange = pack_admin_tokens(&state).await;
-    match kit_rel_path.as_deref().map(str::trim).filter(|kit| !kit.is_empty()) {
+    let (token, exchange) = pack_connection(&state, target.as_ref(), false).await?;
+    let revision = target.as_ref().map(|_| pack_revision(&root)).transpose()?;
+    let plan = match kit_rel_path.as_deref().map(str::trim).filter(|kit| !kit.is_empty()) {
         Some(kit) => plan_kit_apply(&token, &exchange, &root, kit, RestoreMode::Add)
             .await
             .map(|plan| PackComparePlan {
+                revision,
                 items: plan.items,
                 warnings: plan.warnings,
             })
             .map_err(|error| error.to_string()),
-        None => plan_restore(&token, &exchange, &root, "pack", RestoreMode::Add, &[])
+        None => plan_restore(&token, &exchange, &root, "pack", RestoreMode::Add,
+            selected_keys.as_deref().unwrap_or_default(), target.is_some())
             .await
             .map(|plan| PackComparePlan {
+                revision,
                 items: plan.items,
                 warnings: plan.warnings,
             })
             .map_err(|error| error.to_string()),
+    }?;
+    if target.is_some() && plan.revision.as_ref() != Some(&pack_revision(&root)?) {
+        return Err("Pack changed during comparison. Evaluate again.".into());
     }
+    Ok(plan)
 }
 
 #[derive(Debug, Serialize)]
@@ -779,6 +1016,7 @@ pub struct PackApplyChangesResult {
 pub async fn apply_pack_changes_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
+    target: Option<PackTarget>,
     pack_root: String,
     kit_rel_path: Option<String>,
     add_keys: Vec<String>,
@@ -786,10 +1024,9 @@ pub async fn apply_pack_changes_cmd(
     expected_live_ids: std::collections::HashMap<String, String>,
     retry_step: Option<RestoreStep>,
 ) -> Result<PackApplyChangesResult, String> {
-    ensure_write_allowed(&state).await?;
-    let Some(token) = session_token(&state).await? else {
-        return Err("Sign in to apply pack changes.".into());
-    };
+    if target.is_none() || state.auth.is_signed_in().await {
+        ensure_write_allowed(&state).await?;
+    }
     if add_keys.is_empty() && update_keys.is_empty() {
         return Err("Select at least one item to apply.".into());
     }
@@ -800,7 +1037,12 @@ pub async fn apply_pack_changes_cmd(
         .filter(|kit| !kit.is_empty())
         .map(str::to_string);
 
-    let exchange = pack_admin_tokens(&state).await;
+    let (token, exchange) = pack_connection(&state, target.as_ref(), true).await?;
+    if let Some(target) = &target {
+        if target.revision.as_ref() != Some(&pack_revision(&root)?) {
+            return Err("Pack contents changed. Preview again before deploying.".into());
+        }
+    }
     let mut out = PackApplyChangesResult {
         items: Vec::new(),
         added: 0,
@@ -817,6 +1059,7 @@ pub async fn apply_pack_changes_cmd(
             let _ = app.emit(KIT_APPLY_PROGRESS_EVENT, &message);
         };
         let options = RestoreOptions {
+            check_similar: target.is_some(),
             expected_live_ids: expected_live_ids.clone(),
             retry_step,
             ..Default::default()
@@ -833,6 +1076,7 @@ pub async fn apply_pack_changes_cmd(
                 let reason = error.to_string();
                 out.failed += keys.len() as u32;
                 out.items.extend(keys.iter().map(|key| axis_sdk::RestorePlanItem {
+                    assignment_review: None,
                     key: key.clone(),
                     kind: key.split("::").next().unwrap_or_default().into(),
                     display_name: key.clone(),
@@ -1261,7 +1505,7 @@ pub async fn client_container_restore_plan_cmd(
     let mode = RestoreMode::parse(&mode).map_err(|error| error.to_string())?;
     let pack = snapshot_pack_dir(&root, &snapshot_id).map_err(|error| error.to_string())?;
     let exchange = pack_admin_tokens(&state).await;
-    plan_restore(&token, &exchange, &pack, snapshot_id.trim(), mode, &keys)
+    plan_restore(&token, &exchange, &pack, snapshot_id.trim(), mode, &keys, false)
         .await
         .map_err(|error| error.to_string())
 }
@@ -1308,6 +1552,7 @@ pub async fn client_container_restore_apply_cmd(
         mode,
         &keys,
         RestoreOptions {
+            check_similar: false,
             restore_assignments: restore_assignments.unwrap_or(false),
             expected_live_ids,
             retry_step,
@@ -1468,6 +1713,7 @@ async fn save_as_path(
                 .to_ascii_lowercase();
             dialog = match ext.as_str() {
                 "html" | "htm" => dialog.add_filter("HTML", &["html"]),
+                "csv" => dialog.add_filter("CSV", &["csv"]),
                 "md" | "markdown" => dialog.add_filter("Markdown", &["md"]),
                 _ => dialog.add_filter("JSON", &["json"]),
             };
@@ -1670,6 +1916,7 @@ where
         .map_err(|error| error.to_string())?;
     let Some(_tokens) = tokens else {
         return Ok(InventoryResponse {
+            transient: false,
             list: InventoryList::empty_now(),
             error: Some("Not signed in.".into()),
             mode: "live",
@@ -1678,11 +1925,14 @@ where
 
     match live.await {
         Ok(mut list) => Ok(InventoryResponse {
+            transient: false,
             error: list.warning.take(),
             list,
             mode: "live",
         }),
         Err(error) => Ok(InventoryResponse {
+            transient: matches!(error.status(), Some(408 | 429 | 500 | 502 | 503 | 504))
+                || matches!(&error, axis_sdk::GraphError::Http(e) if e.is_timeout() || e.is_connect()),
             list: InventoryList::empty_now(),
             error: Some(error.to_string()),
             mode: "live",
@@ -1700,7 +1950,7 @@ async fn session_token(state: &State<'_, AppState>) -> Result<Option<String>, St
 }
 
 async fn ensure_write_allowed(state: &State<'_, AppState>) -> Result<(), String> {
-    if state.auth.session_mode().await == SessionMode::Read {
+    if state.auth.session_mode().await != SessionMode::Admin {
         return Err("Action blocked: Axis is running in Read-only mode.".into());
     }
     Ok(())
@@ -1841,6 +2091,26 @@ pub async fn fetch_group_policy_configurations_cmd(
 }
 
 #[tauri::command]
+pub async fn device_configuration_schema_cmd() -> Result<String, String> {
+    reqwest::Client::new().get("https://graph.microsoft.com/beta/$metadata")
+        .timeout(std::time::Duration::from_secs(30)).send().await
+        .and_then(reqwest::Response::error_for_status).map_err(|e| e.to_string())?
+        .text().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_device_configuration_cmd(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    last_modified: Option<String>,
+    body: Value,
+) -> Result<String, String> {
+    ensure_write_allowed(&state).await?;
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::save_device_configuration(&token, id.as_deref(), last_modified.as_deref(), body).await
+}
+
+#[tauri::command]
 pub async fn fetch_device_configurations_cmd(
     state: State<'_, AppState>,
 ) -> Result<InventoryResponse<CatalogPolicySummary>, String> {
@@ -1875,6 +2145,7 @@ pub async fn fetch_review_objects_cmd(
             Ok(None) => (String::new(), String::new()),
             Err(error) => {
                 return Ok(InventoryResponse {
+                    transient: false,
                     list: InventoryList::empty_now(),
                     error: Some(error.to_string()),
                     mode: "live",
@@ -1990,16 +2261,44 @@ pub async fn configuration_policy_impact_cmd(
     Ok(rows.into_iter().map(|row| (row.policy_id.clone(), row.targeted_devices())).collect())
 }
 
-/// Per-device rows for a classic device configuration (update rings): the portal's Device status report.
 #[tauri::command]
-pub async fn fetch_device_configuration_devices_cmd(
+pub async fn fetch_app_install_health_cmd(
     state: State<'_, AppState>,
-    policy_id: String,
-) -> Result<Vec<serde_json::Value>, String> {
-    let token = session_token(&state).await?.unwrap_or_default();
-    axis_sdk::fetch_device_configuration_devices(&token, &policy_id)
-        .await
-        .map_err(|error| error.to_string())
+) -> Result<InventoryResponse<axis_sdk::AppInstallHealth>, String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    with_inventory(&state, async {
+        let items = axis_sdk::fetch_app_install_health(&token).await?;
+        Ok(InventoryList { items, ..InventoryList::empty_now() })
+    }).await
+}
+
+#[tauri::command]
+pub async fn fetch_policy_health_cmd(
+    state: State<'_, AppState>,
+    compliance: bool,
+) -> Result<InventoryResponse<axis_sdk::PolicyHealth>, String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    with_inventory(&state, async {
+        let items = if compliance {
+            axis_sdk::fetch_compliance_policy_health(&token).await?
+        } else {
+            axis_sdk::fetch_configuration_policy_health(&token).await?
+        };
+        Ok(InventoryList { items, ..InventoryList::empty_now() })
+    }).await
+}
+
+#[tauri::command]
+pub async fn fetch_deployment_status_cmd(
+    state: State<'_, AppState>,
+    kind: String,
+    id: String,
+) -> Result<InventoryResponse<serde_json::Value>, String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    with_inventory(&state, async {
+        let items = axis_sdk::fetch_deployment_status(&token, &kind, &id).await?;
+        Ok(InventoryList { items, ..InventoryList::empty_now() })
+    }).await
 }
 
 #[tauri::command]
@@ -2054,6 +2353,18 @@ pub async fn fetch_autopilot_profiles_cmd(
 ) -> Result<InventoryResponse<AutopilotProfile>, String> {
     let token = session_token(&state).await?.unwrap_or_default();
     with_inventory(&state, fetch_autopilot_profiles(&token)).await
+}
+
+#[tauri::command]
+pub async fn autopatch_cmd(
+    state: State<'_, AppState>,
+    request: axis_sdk::autopatch::Request,
+) -> Result<Value, String> {
+    if !matches!(&request, axis_sdk::autopatch::Request::List { .. }) {
+        ensure_write_allowed(&state).await?;
+    }
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    request.execute(&token).await
 }
 
 #[tauri::command]
@@ -2268,7 +2579,7 @@ pub async fn fetch_graph_object_detail_cmd(
             mode: "live",
         });
     };
-    match fetch_graph_object_detail(&token, &kind, &id).await {
+    match fetch_inspector_detail(&token, &kind, &id).await {
         Ok(detail) => Ok(GraphObjectDetailResponse {
             detail: Some(detail),
             error: None,
@@ -3072,9 +3383,11 @@ pub async fn search_catalog_settings_cmd(
     state: State<'_, AppState>,
     query: String,
     platform: String,
+    limit: Option<usize>,
 ) -> Result<CatalogSearchResponse, String> {
     let catalog_platform = parse_catalog_platform(&platform);
-    let (indexed, index_state) = state.catalog_index.search(catalog_platform, &query, 25);
+    let limit = limit.unwrap_or(25);
+    let (indexed, index_state) = state.catalog_index.search(catalog_platform, &query, limit);
     if !indexed.settings.is_empty() || index_state.complete {
         return Ok(CatalogSearchResponse {
             result: indexed,
@@ -3099,7 +3412,7 @@ pub async fn search_catalog_settings_cmd(
     };
     match search_catalog_settings(&token, &query, catalog_platform).await {
         Ok(mut result) => {
-            result.settings.truncate(25);
+            result.settings.truncate(limit);
             if !result.settings.is_empty() {
                 state
                     .catalog_index
@@ -3325,6 +3638,21 @@ pub async fn save_assignment_filter_cmd(
     ensure_write_allowed(&state).await?;
     let token = session_token(&state).await?.ok_or_else(|| "Sign in to save filters.".to_string())?;
     axis_sdk::save_assignment_filter(&token, input).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn remove_policy_set_member_cmd(
+    state: State<'_, AppState>,
+    set_id: String,
+    payload_id: String,
+    item_id: String,
+    last_modified: String,
+    targets: Vec<Value>,
+) -> Result<(), String> {
+    ensure_write_allowed(&state).await?;
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::remove_policy_set_member(&token, &set_id, &payload_id, &item_id, &last_modified, &targets)
+        .await.map_err(|error| error.to_string())
 }
 
 /// Creates a policy set, or saves an existing one's name, description and items. Returns its id.
@@ -3846,12 +4174,19 @@ pub async fn delete_managed_device_cmd(
     }
 }
 
+async fn recovery_token(state: &State<'_, AppState>) -> Result<Option<String>, String> {
+    if state.auth.session_mode().await == SessionMode::Discovery {
+        return Err("Device recovery is unavailable in Discovery mode.".into());
+    }
+    session_token(state).await
+}
+
 #[tauri::command]
 pub async fn get_laps_info_cmd(
     state: State<'_, AppState>,
     entra_device_id: String,
 ) -> Result<LapsResponse, String> {
-    let Some(token) = session_token(&state).await? else {
+    let Some(token) = recovery_token(&state).await? else {
         return Ok(LapsResponse {
             laps: None,
             error: Some("Not signed in.".into()),
@@ -3874,7 +4209,7 @@ pub async fn reveal_laps_cmd(
     state: State<'_, AppState>,
     entra_device_id: String,
 ) -> Result<LapsResponse, String> {
-    let Some(token) = session_token(&state).await? else {
+    let Some(token) = recovery_token(&state).await? else {
         return Ok(LapsResponse {
             laps: None,
             error: Some("Not signed in.".into()),
@@ -3897,7 +4232,7 @@ pub async fn list_bitlocker_keys_cmd(
     state: State<'_, AppState>,
     entra_device_id: String,
 ) -> Result<BitLockerKeysResponse, String> {
-    let Some(token) = session_token(&state).await? else {
+    let Some(token) = recovery_token(&state).await? else {
         return Ok(BitLockerKeysResponse {
             keys: vec![],
             error: Some("Not signed in.".into()),
@@ -3917,7 +4252,7 @@ pub async fn reveal_bitlocker_key_cmd(
     state: State<'_, AppState>,
     recovery_key_id: String,
 ) -> Result<BitLockerKeyResponse, String> {
-    let Some(token) = session_token(&state).await? else {
+    let Some(token) = recovery_token(&state).await? else {
         return Ok(BitLockerKeyResponse {
             key: None,
             error: Some("Not signed in.".into()),
@@ -4060,6 +4395,18 @@ pub async fn fetch_compliance_policy_status_cmd(
             error: Some(error.to_string()),
         }),
     }
+}
+
+#[tauri::command]
+pub async fn fetch_compliance_policy_settings_cmd(
+    state: State<'_, AppState>,
+    policy_id: String,
+    generate: bool,
+) -> Result<(Vec<axis_sdk::ComplianceSettingStatusSummary>, axis_sdk::ComplianceSettingsReportState), String> {
+    let token = session_token(&state).await?.ok_or("Not signed in.")?;
+    axis_sdk::fetch_compliance_policy_settings(&token, &policy_id, generate)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -5196,28 +5543,43 @@ pub async fn open_popout_window(
 
 /// `{ source: "key" | "bedrock" | "aws" | "ant" | null, problem }`; `problem` says why nothing is usable.
 #[tauri::command]
-pub async fn chat_key_status_cmd() -> serde_json::Value {
-    match axis_sdk::chat::chat_credential_source().await {
+pub async fn chat_key_status_cmd(source: Option<String>) -> serde_json::Value {
+    match axis_sdk::chat::chat_credential_source(source.as_deref()).await {
         Ok(source) => serde_json::json!({ "source": source, "problem": null }),
         Err(problem) => serde_json::json!({ "source": null, "problem": problem }),
     }
 }
 
-/// `provider` is "anthropic" (default), "bedrock" (a Bedrock API key; needs `region` unless the key carries it)
-/// or "aws" (`key` is an AWS CLI profile name; `region` defaults to the profile's).
+/// OpenAI is scoped to policy explanations. The other providers also support Tenant chat.
 #[tauri::command]
 pub async fn chat_key_set_cmd(key: String, provider: Option<String>, region: Option<String>) -> Result<(), String> {
     match provider.as_deref() {
+        Some("openai") => axis_sdk::chat::set_openai_policy_key(&key),
         Some("bedrock") => axis_sdk::chat::set_bedrock_key(&key, region.as_deref().unwrap_or_default()),
         Some("aws") => axis_sdk::chat::set_bedrock_profile(&key, region.as_deref().unwrap_or_default()).await,
-        _ => axis_sdk::chat::set_chat_key(&key),
+        Some("anthropic") | None => axis_sdk::chat::set_chat_key(&key),
+        _ => Err("Unknown model provider.".into()),
     }
 }
 
-/// Removes the saved key or profile for `source` ("key", "bedrock" or "aws").
 #[tauri::command]
 pub fn chat_key_clear_cmd(source: String) -> Result<(), String> {
     axis_sdk::chat::clear_chat_key(&source)
+}
+
+#[tauri::command]
+pub fn saved_ai_connections_cmd() -> Result<Vec<&'static str>, String> {
+    axis_sdk::chat::saved_ai_connections()
+}
+
+#[tauri::command]
+pub async fn explain_policy_cmd(
+    evidence: String,
+    source: Option<String>,
+    anthropic_model: Option<String>,
+    bedrock_model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    axis_sdk::chat::explain_policy(&evidence, source.as_deref(), anthropic_model.as_deref(), bedrock_model.as_deref()).await
 }
 
 /// Read-only tenant chat. Returns `messages` with the assistant turns and tool results appended.
@@ -5227,6 +5589,7 @@ pub async fn chat_send_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     messages: Vec<serde_json::Value>,
+    source: String,
     model: Option<String>,
     effort: Option<String>,
     request_id: Option<String>,
@@ -5234,5 +5597,5 @@ pub async fn chat_send_cmd(
     let progress = |so_far: &[serde_json::Value]| {
         let _ = app.emit("chat-progress", serde_json::json!({ "requestId": request_id, "messages": so_far }));
     };
-    axis_sdk::chat::chat_turn(&state.auth, messages, model.as_deref(), effort.as_deref(), &progress).await
+    axis_sdk::chat::chat_turn(&state.auth, messages, &source, model.as_deref(), effort.as_deref(), &progress).await
 }

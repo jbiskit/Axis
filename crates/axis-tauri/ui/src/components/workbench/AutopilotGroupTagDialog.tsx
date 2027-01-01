@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { updateAutopilotDeviceGroupTag } from "../../lib/tauri";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export type AutopilotGroupTagTarget = {
   id: string;
@@ -35,15 +35,6 @@ export function AutopilotGroupTagDialog({
     setError(null);
   }, [open, initialTag, targetKey]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, busy, onClose]);
-
   if (!open || targets.length === 0) return null;
 
   async function save() {
@@ -74,12 +65,7 @@ export function AutopilotGroupTagDialog({
   }
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={groupTag !== initialTag}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -94,7 +80,7 @@ export function AutopilotGroupTagDialog({
               clear the tag.
             </p>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
         <label className="axis-field" style={{ display: "grid", gap: "0.35rem", marginTop: "1rem" }}>
           <span>Group tag</span>
@@ -118,14 +104,12 @@ export function AutopilotGroupTagDialog({
           </div>
         ) : null}
         <div className="device-actions" style={{ marginTop: "1rem", justifyContent: "flex-end" }}>
-          <button type="button" className="axis-btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button type="button" className="axis-btn axis-btn-primary" onClick={() => void save()} disabled={busy}>
             {busy ? "Updating…" : "Save"}
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

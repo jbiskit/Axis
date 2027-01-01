@@ -110,7 +110,9 @@ export function CreateEntraGroupPanel({
     (membership === "assigned" || Boolean(rule.trim()));
 
   return (
-    <div className="create-group-panel">
+    <div className="create-group-panel"
+      data-dismiss-busy={creating}
+      data-prevent-dismiss={!!name || !!description || membership !== "assigned" || !!rule || !!orderId}>
       <button
         type="button"
         className="create-group-toggle"

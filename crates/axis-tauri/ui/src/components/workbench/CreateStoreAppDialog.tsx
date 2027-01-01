@@ -8,6 +8,7 @@ import {
 } from "../../lib/tauri";
 import type { MobileAppSummary } from "../../types/inventory";
 import { InstallBehaviorToggle } from "./StoreAppEditor";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export function CreateStoreAppDialog({
   open,
@@ -164,12 +165,7 @@ export function CreateStoreAppDialog({
   const canCreate = Boolean(manifest && displayName.trim() && publisher.trim()) && !busy && !loadingManifest;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={!!selectedId}>
       <div
         className="axis-modal axis-modal-wide create-script-dialog"
         role="dialog"
@@ -325,9 +321,7 @@ export function CreateStoreAppDialog({
           <div className="axis-alert axis-alert-danger">{searchError || error}</div>
         ) : null}
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -338,6 +332,6 @@ export function CreateStoreAppDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

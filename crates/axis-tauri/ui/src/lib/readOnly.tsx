@@ -6,6 +6,7 @@ import {
 } from "react";
 
 const ReadOnlyContext = createContext<boolean>(false);
+export const DiscoveryContext = createContext(false);
 
 export const READ_ONLY_WRITE_HINT =
   "Read-only mode: creating, modifying, and deleting are disabled.";
@@ -22,12 +23,19 @@ export function clearShellBannerDismissals() {
 
 export function ReadOnlyProvider({
   value,
+  discovery,
   children,
 }: {
   value: boolean;
+  discovery?: boolean;
   children: ReactNode;
 }) {
-  return <ReadOnlyContext.Provider value={value}>{children}</ReadOnlyContext.Provider>;
+  const inherited = useContext(DiscoveryContext);
+  return (
+    <DiscoveryContext.Provider value={discovery ?? inherited}>
+      <ReadOnlyContext.Provider value={value}>{children}</ReadOnlyContext.Provider>
+    </DiscoveryContext.Provider>
+  );
 }
 
 export function useReadOnly(): boolean {

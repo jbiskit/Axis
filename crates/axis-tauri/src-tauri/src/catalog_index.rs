@@ -283,6 +283,20 @@ impl CatalogIndexRuntime {
         }
     }
 
+    /// Exact lookups keep help text that is omitted from compact search results.
+    pub fn definitions(
+        &self,
+        platform: SettingsCatalogPlatform,
+        ids: &std::collections::HashSet<&str>,
+    ) -> Vec<CatalogSettingSummary> {
+        let mut guard = self.lock_inner();
+        self.ensure_hydrated(&mut guard, platform);
+        guard.get(Self::key(platform)).into_iter()
+            .flat_map(|snapshot| snapshot.settings.iter())
+            .filter(|setting| ids.contains(setting.id.as_str()))
+            .cloned().collect()
+    }
+
     pub fn search(
         &self,
         platform: SettingsCatalogPlatform,

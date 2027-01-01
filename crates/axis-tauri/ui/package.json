@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "check:ui": "node checks/check-ui.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "release": "node ../../../scripts/run-release.mjs"

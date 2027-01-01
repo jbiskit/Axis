@@ -23,8 +23,8 @@ import { requestObjectRefresh } from "../../lib/inspectorCache";
 import { addSettingsToPolicy, createSettingsCatalogPolicy, deleteGraphObject, fetchBaselineExport, fetchGraphObjectDetail } from "../../lib/tauri";
 import { navigate } from "../../lib/route";
 import type { BaselineReferenceSourceInput, E8BaselineReference } from "../../types/inventory";
-import { CloseButton } from "../ui/CloseButton";
 import { BooleanToggle } from "./BooleanToggle";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 type MergeReference = E8BaselineReference & { sourceId: string; sourceName: string };
 
@@ -217,14 +217,6 @@ function CompareMergeDialog({
     };
   }, [items]);
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
-
   const grid = useMemo(() => {
     const ids: string[] = [];
     const seen = new Set<string>();
@@ -323,13 +315,14 @@ function CompareMergeDialog({
     }
   }
 
+  const hasChanges = !!plan && !finished && (
+    target !== "new" || name !== plan.defaultName || description !== plan.description ||
+    platform !== plan.platform || deleteOn || deleteIds.length > 0 ||
+    plan.conflicts.some(conflict => winnerOf(conflict.settingKey) !== conflict.defaultSourceKey)
+  );
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={finished ? onDone : onClose} disabled={saving} dirty={hasChanges}>
       <div
         className="axis-modal axis-modal-wide"
         role="dialog"
@@ -364,7 +357,7 @@ function CompareMergeDialog({
             >
               {maximized ? "Restore" : "Maximize"}
             </button>
-            <CloseButton onClick={finished ? onDone : onClose} disabled={saving} />
+            <ModalClose />
           </div>
         </div>
 
@@ -560,9 +553,7 @@ function CompareMergeDialog({
           <div className="device-actions">
             {finished ? (
               <>
-                <button type="button" className="axis-btn" onClick={onDone}>
-                  Close
-                </button>
+                <ModalClose>Close</ModalClose>
                 <button
                   type="button"
                   className="axis-btn axis-btn-primary"
@@ -576,9 +567,9 @@ function CompareMergeDialog({
               </>
             ) : (
               <>
-                <button type="button" className="axis-btn" disabled={saving} onClick={confirming ? () => setConfirming(false) : onClose}>
-                  {confirming ? "Back" : plan ? "Cancel" : "Close"}
-                </button>
+                {confirming ? (
+                  <button type="button" className="axis-btn" disabled={saving} onClick={() => setConfirming(false)}>Back</button>
+                ) : <ModalClose>{plan ? "Cancel" : "Close"}</ModalClose>}
                 {plan ? (
                   <button
                     type="button"
@@ -600,6 +591,6 @@ function CompareMergeDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

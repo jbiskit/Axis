@@ -49,13 +49,14 @@ export type Density = "comfortable" | "compact";
 
 const DENSITY_KEY = "axis.density";
 
-export function loadDensity(): Density {
+export function loadDensity(fallback: Density = "comfortable"): Density {
   try {
-    if (window.localStorage.getItem(DENSITY_KEY) === "compact") return "compact";
+    const stored = window.localStorage.getItem(DENSITY_KEY);
+    if (stored === "compact" || stored === "comfortable") return stored;
   } catch {
     /* ignore quota / private mode */
   }
-  return "comfortable";
+  return fallback;
 }
 
 function saveDensity(density: Density): void {
@@ -71,11 +72,12 @@ export function applyDensity(density: Density): void {
   document.documentElement.dataset.density = density;
 }
 
-export function useDensity(): { density: Density; setDensity: (density: Density) => void } {
-  const [density, setState] = useState<Density>(() => loadDensity());
+export function useDensity(fallback?: Density): { density: Density; setDensity: (density: Density) => void } {
+  const [density, setState] = useState<Density>(() => loadDensity(fallback));
 
   useEffect(() => {
     applyDensity(density);
+    return () => applyDensity(loadDensity());
   }, [density]);
 
   const setDensity = useCallback((next: Density) => {

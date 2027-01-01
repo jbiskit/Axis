@@ -198,7 +198,7 @@ export function Win32AppEditor({
   return (
     <div className="win32-panes">
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
-      {message ? <div className="axis-alert axis-alert-info">{message}</div> : null}
+      {message && <small className="muted" role="status">{message}</small>}
 
       <Pane title="Identity" hint={draft.displayName || "Untitled"} defaultOpen>
         <div className="win32-grid">

@@ -21,7 +21,6 @@ use crate::graph::{GraphClient, GraphError};
 
 const POLICIES_PATH: &str = "/deviceManagement/configurationPolicies";
 const MAX_POLICIES: usize = 2000;
-const SETTINGS_MAX: usize = 1000;
 /// Recorded for group containers, which carry children but no value of their own.
 const GROUP_VALUE: &str = "configured";
 
@@ -156,8 +155,19 @@ fn array_of(row: &Value, key: &str) -> Vec<Value> {
 /// Read every configurationPolicy with its settings and assignments and index
 /// them by setting definition id.
 pub async fn fetch_setting_usage_index(access_token: &str) -> Result<SettingUsageIndex, GraphError> {
+    read_usage(access_token, None, None).await
+}
+
+pub async fn dashboard_settings(access_token: &str) -> Result<Value, GraphError> {
+    let mut labels = BTreeMap::new();
+    let index = read_usage(access_token, Some(&mut labels), None).await?;
+    Ok(serde_json::json!({ "index": index, "labels": labels }))
+}
+
+pub(crate) async fn read_usage(access_token: &str, mut labels: Option<&mut BTreeMap<String, Value>>,
+    mut assessment: Option<&mut Vec<Value>>) -> Result<SettingUsageIndex, GraphError> {
     let client = GraphClient::new();
-    let select = "$select=id,name,platforms,templateReference";
+    let select = "$select=id,name,platforms,templateReference,settingCount";
     let mut warnings: Vec<String> = Vec::new();
 
     let mut assignments_loaded = true;
@@ -173,7 +183,7 @@ pub async fn fetch_setting_usage_index(access_token: &str) -> Result<SettingUsag
         Ok(rows) => rows,
         Err(error) => {
             // Some tenants reject the double expand; settings are what the index needs.
-            warnings.push(format!("Assignments not loaded: {error}"));
+            if assessment.is_none() { warnings.push(format!("Assignments not loaded: {error}")); }
             assignments_loaded = false;
             client
                 .fetch_all_pages::<Value>(
@@ -190,32 +200,65 @@ pub async fn fetch_setting_usage_index(access_token: &str) -> Result<SettingUsag
     let mut policies: Vec<SettingUsagePolicy> = Vec::new();
     let mut by_definition: BTreeMap<String, Vec<SettingUsageValue>> = BTreeMap::new();
 
-    for row in rows {
+    for mut row in rows {
         let Some(id) = str_field(&row, "id") else {
+            warnings.push("Policy without an ID could not be read.".into());
             continue;
         };
         let name = str_field(&row, "name").unwrap_or(id).to_string();
 
         // Large policies page their expanded settings; read the rest directly.
         let mut settings = array_of(&row, "settings");
-        if row.get("settings@odata.nextLink").is_some() {
+        let count = row.get("settingCount").and_then(Value::as_u64);
+        if row.get("settings@odata.nextLink").is_some()
+            || count.is_some_and(|n| n != settings.len() as u64)
+            || row.get("settings").is_none()
+        {
             let enc = urlencoding::encode(id);
-            match client
-                .fetch_all_pages::<Value>(
+            let result = if let Some(count) = count {
+                client.fetch_policy_settings(access_token, &enc, count).await
+            } else {
+                client.fetch_all_pages::<Value>(
                     access_token,
-                    &format!("{POLICIES_PATH}/{enc}/settings?$top={SETTINGS_MAX}"),
+                    &format!("{POLICIES_PATH}/{enc}/settings?$top=1000"),
                     "beta",
-                    SETTINGS_MAX,
-                )
-                .await
-            {
+                    usize::MAX,
+                ).await
+            };
+            match result {
                 Ok(all) => settings = all,
                 Err(error) => warnings.push(format!("{name}: only some settings read ({error})")),
             }
         }
 
+        if assessment.is_some() && count.is_some_and(|n| n != settings.len() as u64) {
+            warnings.push(format!("{name}: incomplete setting count"));
+        }
         let flattened = collect_policy_settings(&settings);
         if flattened.is_empty() {
+            if !settings.is_empty() { warnings.push(format!("{name}: unrecognised settings")); }
+            continue;
+        }
+        if let Some(labels) = labels.as_deref_mut() {
+            if flattened.keys().any(|id| !labels.contains_key(id)) {
+                let path = format!("{POLICIES_PATH}/{}/settings?$expand=settingDefinitions&$top=1000", urlencoding::encode(id));
+                match client.fetch_all_pages::<Value>(access_token, &path, "beta", usize::MAX).await {
+                    Ok(rows) => crate::environment_report::add_setting_labels(&rows, labels),
+                    Err(e) if assessment.is_none() => warnings.push(format!("{name}: could not read setting labels ({e})")),
+                    Err(_) => {}
+                }
+            }
+        }
+        if let Some(raw) = assessment.as_deref_mut() {
+            if !assignments_loaded || !row["assignments"].is_array() {
+                let path = format!("{POLICIES_PATH}/{}/assignments", urlencoding::encode(id));
+                row["assignments"] = client.fetch_all_pages::<Value>(access_token, &path, "beta", usize::MAX)
+                    .await.map(Value::Array).unwrap_or(Value::Null);
+            } else if client.complete_expansion(access_token, &mut row, "assignments").await.is_err() {
+                row["assignments"] = Value::Null;
+            }
+            row["settings"] = Value::Array(settings);
+            raw.push(row);
             continue;
         }
         for (definition_id, values) in flattened {
@@ -235,7 +278,8 @@ pub async fn fetch_setting_usage_index(access_token: &str) -> Result<SettingUsag
                 .and_then(|reference| str_field(reference, "templateFamily"))
                 .map(str::to_string),
             assignments: drafts_from_graph_assignments(&assignments, true),
-            assignments_loaded,
+            assignments_loaded: assignments_loaded && row["assignments"].is_array()
+                && row.get("assignments@odata.nextLink").is_none(),
         });
     }
 

@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { saveTextFile } from "../lib/tauri";
+import { SelectCheckbox, useCheckedIds } from "./workbench/PolicyBulkAssign";
 import { STALE_DEVICE_DAYS, type ManagedDeviceSummary } from "../types/glance";
 import {
   compareBool,
@@ -7,18 +9,47 @@ import {
   sortRows,
 } from "../lib/listSelection";
 import { PageHeader } from "./ui/PageChrome";
-import { SortableTh, useColumnSort } from "./workbench/shared";
+import { SortableTh, useColumnSort, WorkspaceSplit } from "./workbench/shared";
 
 const STALE_SYNC_MS = STALE_DEVICE_DAYS * 24 * 60 * 60 * 1000;
 
-type AttentionFilter = "" | "noncompliant" | "stale" | "unencrypted" | "attention";
+const ATTENTION = {
+  "": "All",
+  attention: "Needs attention",
+  noncompliant: "Noncompliant",
+  complianceError: "Compliance errors",
+  unencrypted: "Unencrypted",
+  stale: "Stale check-ins",
+  compliant: "Compliant",
+  unreported: "Encryption unreported",
+  otherCompliance: "Other compliance states",
+} as const;
+export type AttentionFilter = keyof typeof ATTENTION;
+const QUICK_FILTERS: AttentionFilter[] = ["", "attention", "noncompliant", "complianceError", "unencrypted", "stale"];
+
+export function attentionFromSearch(value: string | null): AttentionFilter {
+  return value && Object.prototype.hasOwnProperty.call(ATTENTION, value) ? value as AttentionFilter : "";
+}
+
+const DEVICE_SORTS = {
+  issues: "Issues first", name: "Name", user: "User", os: "OS", compliance: "Compliance",
+  lastCheckIn: "Last check-in", model: "Model", encrypted: "Encryption",
+};
+
+function complianceKey(state?: string | null) {
+  return (state ?? "").trim().toLowerCase().replace(/[_ ]/g, "");
+}
 
 function complianceClass(state: string | null | undefined): string {
-  const value = (state ?? "").toLowerCase();
+  const value = complianceKey(state);
   if (value === "compliant") return "axis-pill axis-pill-success";
-  if (value === "noncompliant") return "axis-pill axis-pill-danger";
+  if (value === "noncompliant" || value === "error" || value === "failed") return "axis-pill axis-pill-danger";
   if (value === "ingraceperiod") return "axis-pill axis-pill-warning";
   return "axis-pill";
+}
+
+export function checkInTime(iso?: string | null): string {
+  return iso && Number.isFinite(Date.parse(iso)) ? new Date(iso).toLocaleString() : "Unknown";
 }
 
 function formatRelative(iso?: string | null): string {
@@ -37,10 +68,11 @@ function formatRelative(iso?: string | null): string {
 }
 
 function isNoncompliant(device: ManagedDeviceSummary): boolean {
-  return (device.complianceState ?? "").toLowerCase() === "noncompliant";
+  return complianceKey(device.complianceState) === "noncompliant";
 }
 
 function isStaleSync(device: ManagedDeviceSummary, now = Date.now()): boolean {
+  if (device.staleAtCollection != null) return device.staleAtCollection;
   if (!device.lastSyncDateTime) return true;
   const then = Date.parse(device.lastSyncDateTime);
   if (Number.isNaN(then)) return true;
@@ -51,8 +83,25 @@ function isUnencrypted(device: ManagedDeviceSummary): boolean {
   return device.isEncrypted === false;
 }
 
-function needsAttention(device: ManagedDeviceSummary, now = Date.now()): boolean {
-  return isNoncompliant(device) || isStaleSync(device, now) || isUnencrypted(device);
+function issueRank(device: ManagedDeviceSummary, now: number): number {
+  if (isNoncompliant(device)) return 4;
+  if (["error", "failed"].includes(complianceKey(device.complianceState))) return 3;
+  if (isUnencrypted(device)) return 2;
+  return isStaleSync(device, now) ? 1 : 0;
+}
+
+function matchesAttention(device: ManagedDeviceSummary, filter: AttentionFilter, now: number): boolean {
+  switch (filter) {
+    case "compliant": return complianceKey(device.complianceState) === "compliant";
+    case "noncompliant": return isNoncompliant(device);
+    case "complianceError": return ["error", "failed"].includes(complianceKey(device.complianceState));
+    case "otherCompliance": return !isNoncompliant(device) && complianceKey(device.complianceState) !== "compliant";
+    case "unreported": return device.isEncrypted == null;
+    case "stale": return isStaleSync(device, now);
+    case "unencrypted": return isUnencrypted(device);
+    case "attention": return issueRank(device, now) > 0;
+    default: return true;
+  }
 }
 
 export function DevicesList({
@@ -64,7 +113,11 @@ export function DevicesList({
   onRefresh,
   onSelect,
   selectedId,
+  inspector,
+  onInitialSelect,
   compact = false,
+  initialAttention = "",
+  snapshot,
 }: {
   devices: ManagedDeviceSummary[];
   loading: boolean;
@@ -74,15 +127,24 @@ export function DevicesList({
   onRefresh: () => void;
   onSelect?: (deviceId: string) => void;
   selectedId?: string | null;
+  inspector?: ReactNode;
+  onInitialSelect?: (deviceId: string) => void;
   compact?: boolean;
+  initialAttention?: AttentionFilter;
+  snapshot?: "all" | "compliance" | "sync" | "encryption";
 }) {
+  const review = onInitialSelect != null;
+  const [exportError, setExportError] = useState<string | null>(null);
+  const all = !snapshot || snapshot === "all";
+  const compliance = all || snapshot === "compliance";
+  const sync = all || snapshot === "sync";
+  const encryption = all || snapshot === "encryption";
   const [query, setQuery] = useState("");
   const [osFilter, setOsFilter] = useState("all");
   const [complianceFilter, setComplianceFilter] = useState("all");
-  const [attentionFilter, setAttentionFilter] = useState<AttentionFilter>("");
-  const { sort, toggle: toggleSort } = useColumnSort<
-    "name" | "user" | "os" | "compliance" | "lastCheckIn" | "model" | "encrypted"
-  >("name");
+  const [attentionFilter, setAttentionFilter] = useState<AttentionFilter>(initialAttention);
+  const [limit, setLimit] = useState(500);
+  const { sort, toggle: toggleSort } = useColumnSort<keyof typeof DEVICE_SORTS>(review ? "issues" : "name");
   const now = useMemo(() => Date.now(), [devices]);
 
   const osOptions = useMemo(() => {
@@ -99,9 +161,9 @@ export function DevicesList({
     return ["all", ...[...values].sort()];
   }, [devices]);
 
-  const filtered = useMemo(() => {
+  const matching = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const rows = devices.filter((device) => {
+    return devices.filter((device) => {
       if (
         osFilter !== "all" &&
         (device.operatingSystem?.trim() || "Unknown") !== osFilter
@@ -114,13 +176,10 @@ export function DevicesList({
       ) {
         return false;
       }
-      if (attentionFilter === "noncompliant" && !isNoncompliant(device)) return false;
-      if (attentionFilter === "stale" && !isStaleSync(device, now)) return false;
-      if (attentionFilter === "unencrypted" && !isUnencrypted(device)) return false;
-      if (attentionFilter === "attention" && !needsAttention(device, now)) return false;
       if (!needle) return true;
       const haystack = [
         device.deviceName,
+        device.id,
         device.userPrincipalName,
         device.operatingSystem,
         device.osVersion,
@@ -134,8 +193,18 @@ export function DevicesList({
         .toLowerCase();
       return haystack.includes(needle);
     });
+  }, [complianceFilter, devices, osFilter, query]);
+
+  const counts = useMemo(() => review ? QUICK_FILTERS.map((key) => ({
+    key, count: matching.filter((device) => matchesAttention(device, key, now)).length,
+  })) : [], [matching, now, review]);
+
+  const filtered = useMemo(() => {
+    const rows = matching.filter((device) => matchesAttention(device, attentionFilter, now));
     return sortRows(rows, sort.dir, (a, b) => {
       switch (sort.key) {
+        case "issues":
+          return issueRank(b, now) - issueRank(a, now) || compareText(a.deviceName, b.deviceName);
         case "user":
           return compareText(a.userPrincipalName, b.userPrincipalName) || compareText(a.deviceName, b.deviceName);
         case "os":
@@ -159,25 +228,57 @@ export function DevicesList({
           return compareText(a.deviceName, b.deviceName) || compareText(a.id, b.id);
       }
     });
-  }, [attentionFilter, complianceFilter, devices, now, osFilter, query, sort]);
+  }, [attentionFilter, matching, now, sort]);
+
+  const visible = filtered.slice(0, limit);
+  const selection = useCheckedIds(review ? visible.map((device) => device.id) : []);
+  const [first] = filtered;
+  const selectedRow = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    if (review) selectedRow.current?.scrollIntoView({ block: "nearest" });
+  }, [review, selectedId, loading]);
+
+  const opened = useRef(Boolean(selectedId));
+  useEffect(() => {
+    if (selectedId) opened.current = true;
+    if (!onInitialSelect || opened.current || loading || error || !first) return;
+    // Open once. Filtering, refreshing and closing must never silently change the action target.
+    opened.current = true;
+    onInitialSelect(first.id);
+  }, [first, selectedId, loading, error, onInitialSelect]);
+
+  async function exportDevices() {
+    const rows = selection.checkedIds.size ? visible.filter((device) => selection.checkedIds.has(device.id)) : filtered;
+    setExportError(null);
+    try {
+      await saveTextFile({
+        title: "Export device inventory",
+        suggestedName: "axis-devices.json",
+        contents: JSON.stringify({ fetchedAt, truncated, devices: rows }, null, 2),
+      });
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const countLabel = loading
     ? "Loading…"
     : `${filtered.length} of ${devices.length} device${devices.length === 1 ? "" : "s"}`;
 
+  const fieldLabel = (text: string) => review ? <span className="visually-hidden">{text}</span> : text;
   const filters = (
     <div className="device-toolbar" style={compact ? { flexDirection: "column", alignItems: "stretch" } : undefined}>
       <label className="device-field">
-        Search
+        {fieldLabel("Search")}
         <input
           className="axis-input"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Name, user, model…"
+          placeholder={snapshot ? "Name, user, device ID…" : "Name, user, model…"}
         />
       </label>
       <label className="device-field">
-        OS
+        {fieldLabel("OS")}
         <select
           className="axis-input"
           value={osFilter}
@@ -190,8 +291,8 @@ export function DevicesList({
           ))}
         </select>
       </label>
-      <label className="device-field">
-        Compliance
+      {compliance && <label className="device-field">
+        {fieldLabel("Compliance")}
         <select
           className="axis-input"
           value={complianceFilter}
@@ -203,24 +304,38 @@ export function DevicesList({
             </option>
           ))}
         </select>
-      </label>
+      </label>}
       <label className="device-field">
-        Attention
+        {fieldLabel(snapshot ? "Result" : "Attention")}
         <select
           className="axis-input"
           value={attentionFilter}
           onChange={(event) => setAttentionFilter(event.target.value as AttentionFilter)}
         >
           <option value="">All devices</option>
-          <option value="attention">Needs attention</option>
-          <option value="noncompliant">Noncompliant</option>
-          <option value="stale">Stale sync</option>
-          <option value="unencrypted">Not encrypted</option>
+          {all && <option value="attention">Needs attention</option>}
+          {compliance && <option value="compliant">Compliant</option>}
+          {compliance && <option value="noncompliant">Noncompliant</option>}
+          {compliance && <option value="complianceError">Compliance errors</option>}
+          {compliance && <option value="otherCompliance">Other compliance states</option>}
+          {sync && <option value="stale">Stale or missing check-in</option>}
+          {encryption && <option value="unencrypted">Not encrypted</option>}
+          {encryption && <option value="unreported">Encryption unreported</option>}
         </select>
       </label>
-      <p className="muted" style={{ margin: 0, fontSize: "0.6875rem", alignSelf: compact ? "start" : "end" }}>
+      {review ? (
+        <div className="device-field">
+          <span className="device-sort">
+            <select className="axis-input" aria-label="Sort by" value={sort.key} onChange={(event) => toggleSort(event.target.value as keyof typeof DEVICE_SORTS)}>
+              {Object.entries(DEVICE_SORTS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            <button type="button" className="axis-btn" aria-label={sort.dir === "asc" ? "Sort descending" : "Sort ascending"}
+              onClick={() => toggleSort(sort.key)}>{sort.dir === "asc" ? "↑" : "↓"}</button>
+          </span>
+        </div>
+      ) : <p className="muted" style={{ margin: 0, fontSize: "0.6875rem", alignSelf: compact ? "start" : "end" }}>
         {countLabel}
-      </p>
+      </p>}
     </div>
   );
 
@@ -288,112 +403,153 @@ export function DevicesList({
     );
   }
 
+  const inventory = (
+    <section className="axis-panel">
+      {loading && devices.length === 0 ? (
+        <p className="muted" style={{ margin: 0, padding: "1.25rem" }}>
+          Loading managed devices…
+        </p>
+      ) : !loading && devices.length === 0 && !error ? (
+        <p className="muted" style={{ margin: 0, padding: "1.25rem" }}>
+          No managed devices returned for this tenant.
+        </p>
+      ) : !loading && filtered.length === 0 ? (
+        <p className="muted" style={{ margin: 0, padding: "1.25rem" }}>
+          No devices match these filters.
+        </p>
+      ) : (
+          <table className="axis-table inventory-table device-inventory">
+            <thead>
+              <tr>
+                {review && <th className="device-select">
+                  <SelectCheckbox label="Select visible devices" checked={selection.allSelected}
+                    indeterminate={selection.checkedIds.size > 0} onChange={selection.toggleAll} />
+                </th>}
+                <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
+                <SortableTh column="user" label="User" sort={sort} onSort={toggleSort} className="col-secondary device-user" />
+                <SortableTh column="os" label="OS" sort={sort} onSort={toggleSort} className="col-context" />
+                {compliance && <SortableTh column="compliance" label="Compliance" sort={sort} onSort={toggleSort} />}
+                {sync && <SortableTh column="lastCheckIn" label="Last check-in" sort={sort} onSort={toggleSort} className={snapshot ? "" : "col-context"} />}
+                {!snapshot && <SortableTh column="model" label="Model" sort={sort} onSort={toggleSort} className="col-secondary" />}
+                {encryption && <SortableTh column="encrypted" label="Encrypted" sort={sort} onSort={toggleSort} className={snapshot ? "" : "col-secondary"} />}
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((device) => {
+                const stale = sync && isStaleSync(device, now);
+                return (
+                  <tr
+                    key={device.id}
+                    ref={selectedId === device.id ? selectedRow : null}
+                    className={
+                      onSelect
+                        ? `row-link${selectedId === device.id ? " selected" : ""}`
+                        : undefined
+                    }
+                    onClick={() => onSelect?.(device.id)}
+                  >
+                    {review && <td className="device-select" onClick={(event) => event.stopPropagation()}>
+                      <SelectCheckbox label={`Select ${device.deviceName}`} checked={selection.checkedIds.has(device.id)}
+                        onChange={() => selection.toggle(device.id)} />
+                    </td>}
+                    <td className="device-name">
+                      {onSelect ? <button type="button" className="axis-link list-name" title={device.deviceName}
+                        onClick={e => { e.stopPropagation(); onSelect(device.id); }}>{device.deviceName}</button>
+                        : <span className="list-name" title={device.deviceName}>{device.deviceName}</span>}
+                      <span className="list-context muted">
+                        {device.operatingSystem ?? "Unknown"}
+                        {!snapshot && <> · <span style={stale ? { color: "var(--axis-warning)" } : undefined}>{formatRelative(device.lastSyncDateTime)}</span></>}
+                      </span>
+                    </td>
+                    <td className="muted col-secondary device-user" title={device.userPrincipalName ?? "No user"}>
+                      {device.userPrincipalName ?? "No user"}
+                    </td>
+                    <td className="muted col-context">
+                      {device.operatingSystem ?? "Unknown"}
+                      {device.osVersion ? (
+                        <span style={{ display: "block", fontSize: "0.6875rem" }}>
+                          {device.osVersion}
+                        </span>
+                      ) : null}
+                    </td>
+                    {compliance && <td className="device-state" title={device.complianceState ?? "Unknown"}>
+                      <span className={complianceClass(device.complianceState)}>
+                        {device.complianceState ?? "unknown"}
+                      </span>
+                    </td>}
+                    {sync && <td className={snapshot ? "" : stale ? "col-context" : "muted col-context"} style={stale ? { color: "var(--axis-warning)" } : undefined}>
+                      {snapshot ? checkInTime(device.lastSyncDateTime) : formatRelative(device.lastSyncDateTime)}
+                    </td>}
+                    {!snapshot && <td className="muted col-secondary">
+                      {[device.manufacturer, device.model].filter(Boolean).join(" ") || "—"}
+                    </td>}
+                    {encryption && <td className={snapshot ? "muted" : "muted col-secondary"}>
+                      {device.isEncrypted == null
+                        ? snapshot ? "Unreported" : "—"
+                        : device.isEncrypted
+                          ? "Yes"
+                          : "No"}
+                    </td>}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+      )}
+      {filtered.length > limit && <button className="axis-btn" onClick={() => setLimit(limit + 500)}>
+        Show more · {filtered.length - limit} remaining
+      </button>}
+    </section>
+  );
+
   return (
-    <div className="stack">
-      <PageHeader
-        title="All devices"
-        description={
-          <>
-            Managed Intune devices from Graph · Live Graph
-            {fetchedAt ? ` · Updated ${new Date(fetchedAt).toLocaleString()}` : ""}
-            . Select a row to inspect it in this workspace.
-          </>
-        }
-        actions={
+    <div className={review ? "stack device-list device-review" : "stack device-list"}>
+      {!snapshot && <PageHeader
+        title={review ? "Device review" : "All devices"}
+        platformChips={review ? "responsive" : true}
+        onRefresh={onRefresh}
+        refreshing={loading}
+        description={[review ? countLabel : "Microsoft Graph", fetchedAt && "Updated " + new Date(fetchedAt).toLocaleString()].filter(Boolean).join(" · ")}
+        actions={<>
           <button type="button" className="axis-btn" onClick={onRefresh} disabled={loading}>
             {loading ? "Refreshing…" : "Refresh"}
           </button>
-        }
-      />
+          {review && <button type="button" className="axis-btn" disabled={!filtered.length || loading} onClick={() => void exportDevices()}
+            title={selection.checkedIds.size ? "Export selected devices" : "Export all filtered devices"}>
+            Export JSON{selection.checkedIds.size > 0 && ` (${selection.checkedIds.size})`}
+          </button>}
+        </>}
+      />}
+      {exportError && <div role="alert" className="axis-alert axis-alert-danger">{exportError}</div>}
 
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
 
       {truncated ? (
         <div className="axis-alert axis-alert-warning">
-          Showing the first {devices.length} devices. Full pagination comes later.
+          Device inventory is partial. Counts and filters cover only the {devices.length} loaded devices.
         </div>
       ) : null}
 
-      <div className="searchable-table">
-      {filters}
-
-      <section className="axis-panel">
-        {loading && devices.length === 0 ? (
-          <p className="muted" style={{ margin: 0, padding: "1.25rem" }}>
-            Loading managed devices…
-          </p>
-        ) : !loading && devices.length === 0 && !error ? (
-          <p className="muted" style={{ margin: 0, padding: "1.25rem" }}>
-            No managed devices returned for this tenant.
-          </p>
-        ) : !loading && filtered.length === 0 ? (
-          <p className="muted" style={{ margin: 0, padding: "1.25rem" }}>
-            No devices match these filters.
-          </p>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="axis-table">
-              <thead>
-                <tr>
-                  <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
-                  <SortableTh column="user" label="User" sort={sort} onSort={toggleSort} />
-                  <SortableTh column="os" label="OS" sort={sort} onSort={toggleSort} />
-                  <SortableTh column="compliance" label="Compliance" sort={sort} onSort={toggleSort} />
-                  <SortableTh column="lastCheckIn" label="Last check-in" sort={sort} onSort={toggleSort} />
-                  <SortableTh column="model" label="Model" sort={sort} onSort={toggleSort} />
-                  <SortableTh column="encrypted" label="Encrypted" sort={sort} onSort={toggleSort} />
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((device) => {
-                  const stale = isStaleSync(device, now);
-                  return (
-                    <tr
-                      key={device.id}
-                      className={
-                        onSelect
-                          ? `row-link${selectedId === device.id ? " selected" : ""}`
-                          : undefined
-                      }
-                      onClick={() => onSelect?.(device.id)}
-                    >
-                      <td style={{ fontWeight: 500 }}>{device.deviceName}</td>
-                      <td className="muted">{device.userPrincipalName ?? "No user"}</td>
-                      <td className="muted">
-                        {device.operatingSystem ?? "Unknown"}
-                        {device.osVersion ? (
-                          <span style={{ display: "block", fontSize: "0.6875rem" }}>
-                            {device.osVersion}
-                          </span>
-                        ) : null}
-                      </td>
-                      <td>
-                        <span className={complianceClass(device.complianceState)}>
-                          {device.complianceState ?? "unknown"}
-                        </span>
-                      </td>
-                      <td className={stale ? undefined : "muted"} style={stale ? { color: "var(--axis-warning)" } : undefined}>
-                        {formatRelative(device.lastSyncDateTime)}
-                      </td>
-                      <td className="muted">
-                        {[device.manufacturer, device.model].filter(Boolean).join(" ") || "—"}
-                      </td>
-                      <td className="muted">
-                        {device.isEncrypted == null
-                          ? "—"
-                          : device.isEncrypted
-                            ? "Yes"
-                            : "No"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-      </div>
+      {review && (
+        <div className="device-quick-filters" role="group" aria-label="Device attention filters">
+          {counts.map(({ key, count }) => (
+            <button key={key} type="button" className="axis-btn" aria-pressed={attentionFilter === key}
+              onClick={() => setAttentionFilter(key)}>
+              {ATTENTION[key]} <span>{loading && !devices.length ? "…" : count.toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {review ? (
+        <>
+          {filters}
+          {selectedId && !loading && !filtered.some((device) => device.id === selectedId) && (
+            <div className="axis-alert axis-alert-warning" role="status">The open device is outside the filtered list.</div>
+          )}
+          <WorkspaceSplit widthKey="axis.deviceInspectorWidth" minListWidth={230} maxShare={0.8}
+            master={inventory} inspector={inspector} />
+        </>
+      ) : <div className="stack searchable-table">{filters}{inventory}</div>}
     </div>
   );
 }

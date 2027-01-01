@@ -61,6 +61,7 @@ Effort: **S** is one review kind and a page; **M** adds joins, decoding or a sum
 | Update deployment status (planned) | `reports/getWindowsUpdateAlertSummaryReport`, `getWindowsUpdateAlertsPerPolicyPerDevice` | OK | M | `_loc` columns give official labels |
 | Template profile payloads | `deviceConfigurations` (macOS custom, trusted cert) | OK | M | Decode the plist and DER cert in the inspector (subject, issuer, expiry) |
 | Windows 365 Cloud PCs | `virtualEndpoint/cloudPCs`, `provisioningPolicies` | Scope / Licence | M | Needs `CloudPC.Read.All`, and only if licensed |
+| Windows Autopatch policies and rings | `admin/windows/updates/policies`, `policies/{id}/rings` | Scope / Licence | M | Intune profiles matching Autopatch by name appear read-only by default. Direct Graph policies load separately with `WindowsUpdates.Read.All` or `WindowsUpdates.ReadWrite.All`. Both require delegated admin consent. Configure Autopatch groups in Intune. |
 | Windows Update deployment service | `admin/windows/updates/deployments` | Scope | M | Needs `WindowsUpdates.ReadWrite.All` (no read-only scope; check) |
 | Endpoint analytics | `userExperienceAnalytics*` | OK (0) | M | Overview segment doesn't exist in beta; use the per-metric collections |
 

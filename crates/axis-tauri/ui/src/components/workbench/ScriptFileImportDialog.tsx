@@ -5,7 +5,7 @@ import { assignObjectAssignments, createTenantScript, pickScriptFiles } from "..
 import type { AssignmentDraft, PickedTextFile, TenantScriptSummary } from "../../types/inventory";
 import { AssignmentsEditor } from "./AssignmentsEditor";
 import { ScriptRunSettingsFields } from "./ScriptRunSettingsFields";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 const EMPTY_GRAPH_ASSIGNMENTS: Record<string, unknown>[] = [];
 const IMPORT_ASSIGNMENT_TARGETS = [{ id: "script-import-draft", title: "Imported scripts" }];
@@ -60,14 +60,6 @@ export function ScriptFileImportDialog({
   useEffect(() => {
     setRows(rowsFromScriptFiles(files, family));
   }, [family, files]);
-
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) closeDialog();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeDialog, saving]);
 
   const ready = useMemo(
     () => rows.filter((row) => row.include && !row.error && row.name.trim()),
@@ -141,11 +133,10 @@ export function ScriptFileImportDialog({
   }
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) closeDialog();
-      }}
+    <ModalBackdrop
+      onDismiss={closeDialog}
+      disabled={saving}
+      draft={rows.map(row => [row.include, row.name, row.kind, row.runAsAccount, row.enforceSignatureCheck, row.runAs32Bit])}
     >
       <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
@@ -157,7 +148,7 @@ export function ScriptFileImportDialog({
               The assignment list below is applied to every script you import.
             </p>
           </div>
-          <CloseButton onClick={closeDialog} disabled={saving} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {progress ? <p className="muted">{progress}</p> : null}
@@ -259,9 +250,7 @@ export function ScriptFileImportDialog({
                 : `${ready.length} script${ready.length === 1 ? "" : "s"}, unassigned.`}
           </p>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={saving} onClick={closeDialog}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
@@ -273,7 +262,7 @@ export function ScriptFileImportDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

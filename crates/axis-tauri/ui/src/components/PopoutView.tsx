@@ -16,7 +16,6 @@ export function PopoutView({ kind, id }: { kind: string; id: string }) {
     <GraphObjectInspector
       kind={kind}
       id={id}
-      incomplete="Popout inspector. Script bodies can be edited here when you are in Admin mode."
       popout
       onClose={() => undefined}
     />

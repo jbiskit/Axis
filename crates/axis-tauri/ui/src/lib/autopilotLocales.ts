@@ -147,17 +147,3 @@ export function autopilotLocaleLabel(value: string | null | undefined): string {
   if (!normalized) return "User select";
   return normalized;
 }
-
-export function filterAutopilotLocales(
-  query: string,
-  limit = 40,
-): AutopilotLocaleOption[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return AUTOPILOT_LOCALE_OPTIONS.slice(0, limit);
-  const matches = AUTOPILOT_LOCALE_OPTIONS.filter((option) => {
-    const label = option.label.toLowerCase();
-    const tag = option.value.toLowerCase();
-    return label.includes(q) || tag.includes(q) || (!option.value && "user select".includes(q));
-  });
-  return matches.slice(0, limit);
-}

@@ -4,6 +4,7 @@ import { scriptLanguageForKind } from "../../lib/scriptKinds";
 import type { TenantScriptSummary } from "../../types/inventory";
 import { ScriptCodeEditor } from "../ui/ScriptCodeEditor";
 import { ScriptRunSettingsFields } from "./ScriptRunSettingsFields";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export type ScriptFamily = "platform" | "remediation" | "compliance";
 export type CreateScriptKind = "platform-powershell" | "platform-shell" | "remediation" | "compliance";
@@ -99,15 +100,6 @@ export function CreateScriptDialog({
     setError(null);
   }, [open, family]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose, open]);
-
   const needsDetection = kind === "remediation" || kind === "compliance";
   const editorLanguage = scriptLanguageForKind(kind);
   const canCreate = useMemo(() => {
@@ -161,13 +153,13 @@ export function CreateScriptDialog({
 
   if (!open) return null;
 
+  const hasChanges = kind !== defaultKind(family) || !!name || !!description || !!publisher ||
+    runAsUser || enforceSignatureCheck || !runAs64Bit ||
+    scriptText !== (kind === "platform-shell" ? DEFAULT_SHELL : DEFAULT_POWERSHELL) ||
+    detectionText !== DEFAULT_DETECTION || remediationText !== DEFAULT_REMEDIATION;
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={hasChanges}>
       <div
         className="axis-modal axis-modal-wide create-script-dialog"
         role="dialog"
@@ -281,9 +273,7 @@ export function CreateScriptDialog({
 
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -294,6 +284,6 @@ export function CreateScriptDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

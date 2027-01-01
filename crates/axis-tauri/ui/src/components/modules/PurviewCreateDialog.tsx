@@ -75,6 +75,7 @@ export function PurviewCreateDialog({
   return (
     <Modal
       kicker="New"
+      draft={[name, start, settings, labelKind, parent]}
       title={title}
       busy={run.busy}
       error={run.error}

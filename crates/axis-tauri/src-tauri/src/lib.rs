@@ -1,7 +1,7 @@
 use axis_sdk::{
     decode_access_token_claims, fetch_managed_device_list, fetch_tenant_glance, AuthManager,
     BrowserSignIn, ManagedDeviceList, PollResult, SessionMode, SessionTokens, StoredSignIn,
-    StoredSignInOutcome, TenantGlance,
+    StoredSignInOutcome, TenantConnectionPreview, TenantGlance,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -39,6 +39,7 @@ struct SessionStatus {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GlanceResponse {
+    tenant_id: Option<String>,
     glance: TenantGlance,
     error: Option<String>,
     mode: &'static str,
@@ -91,11 +92,51 @@ async fn browser_login_wait(
 }
 
 #[tauri::command]
+async fn preview_tenant_connection(
+    state: State<'_, AppState>,
+    flow_id: String,
+    tenant_id: Option<String>,
+    edit_client_id: Option<String>,
+) -> Result<TenantConnectionPreview, String> {
+    let preview = match state.auth.preview_tenant_connection(
+        &flow_id, tenant_id.as_deref(), edit_client_id.as_deref(),
+    ).await {
+        Ok(preview) => preview,
+        Err(error) => {
+            state.auth.cancel_browser_sign_in(&flow_id).await;
+            return Err(error.to_string());
+        }
+    };
+    // Discard unconfirmed credentials even if the window is closed during review.
+    let auth = Arc::downgrade(&state.auth);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        if let Some(auth) = auth.upgrade() {
+            auth.cancel_browser_sign_in(&flow_id).await;
+        }
+    });
+    Ok(preview)
+}
+
+#[tauri::command]
+async fn save_tenant_connection(
+    state: State<'_, AppState>,
+    flow_id: String,
+    replace: bool,
+) -> Result<StoredSignIn, String> {
+    let saved = state.auth.save_tenant_connection(&flow_id, replace).await.map_err(|error| error.to_string())?;
+    if state.auth.session_client_id().await.is_some_and(|id| id.eq_ignore_ascii_case(&saved.client_id)) {
+        *state.account_name.lock().await = saved.account_name.clone();
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
 async fn device_session_status(state: State<'_, AppState>) -> Result<SessionStatus, String> {
     let (signed_in, account_name) = state.auth.restore_session().await;
     *state.account_name.lock().await = account_name.clone();
     let mode = state.auth.session_mode().await;
-    let (read_only_scope_exceeds_request, exceeded_write_scopes) = if mode == SessionMode::Read {
+    let (read_only_scope_exceeds_request, exceeded_write_scopes) = if mode != SessionMode::Admin {
         let scopes = state.auth.token_write_scopes().await;
         (!scopes.is_empty(), scopes)
     } else {
@@ -131,6 +172,7 @@ async fn fetch_glance(state: State<'_, AppState>) -> Result<GlanceResponse, Stri
 
     let Some(tokens) = tokens else {
         return Ok(GlanceResponse {
+            tenant_id: None,
             glance: TenantGlance::empty_with_now(),
             error: Some("Not signed in.".into()),
             mode: "live",
@@ -147,11 +189,13 @@ async fn fetch_glance(state: State<'_, AppState>) -> Result<GlanceResponse, Stri
 
     match fetch_tenant_glance(&tokens.access_token, &token_scopes).await {
         Ok(glance) => Ok(GlanceResponse {
+            tenant_id: claims.tid,
             glance,
             error: None,
             mode: "live",
         }),
         Err(error) => Ok(GlanceResponse {
+            tenant_id: claims.tid,
             glance: TenantGlance::empty_with_now(),
             error: Some(error.to_string()),
             mode: "live",
@@ -214,17 +258,18 @@ async fn remember_tenant_name(
 
 #[tauri::command]
 async fn list_stored_sign_ins(state: State<'_, AppState>) -> Result<Vec<StoredSignIn>, String> {
-    Ok(state.auth.list_stored_sign_ins().await)
+    Ok(state.auth.saved_connections())
 }
 
 #[tauri::command]
 async fn use_stored_sign_in(
     state: State<'_, AppState>,
     client_id: String,
+    tenant_id: Option<String>,
 ) -> Result<StoredSignInOutcome, String> {
     let outcome = state
         .auth
-        .use_stored_sign_in(&client_id)
+        .open_tenant_connection(&client_id, tenant_id.as_deref())
         .await
         .map_err(|error| error.to_string())?;
     if let StoredSignInOutcome::SignedIn { account_name, .. } = &outcome {
@@ -238,6 +283,9 @@ async fn forget_stored_sign_in(
     state: State<'_, AppState>,
     client_id: String,
 ) -> Result<(), String> {
+    if state.auth.session_client_id().await.is_some_and(|id| id.eq_ignore_ascii_case(&client_id)) {
+        return Err("Sign out of this connection before removing it.".into());
+    }
     state.auth.forget_stored_sign_in(&client_id).await;
     Ok(())
 }
@@ -304,6 +352,8 @@ pub fn run() {
             browser_login_start,
             browser_login_wait,
             browser_login_cancel,
+            preview_tenant_connection,
+            save_tenant_connection,
             remember_tenant_name,
             list_stored_sign_ins,
             use_stored_sign_in,
@@ -317,6 +367,8 @@ pub fn run() {
             commands::chat_key_status_cmd,
             commands::chat_key_set_cmd,
             commands::chat_key_clear_cmd,
+            commands::saved_ai_connections_cmd,
+            commands::explain_policy_cmd,
             commands::chat_send_cmd,
             commands::undo_write_cmd,
             preferences::get_preferences_cmd,
@@ -331,10 +383,14 @@ pub fn run() {
             commands::fetch_compliance_policies_cmd,
             commands::fetch_group_policy_configurations_cmd,
             commands::fetch_device_configurations_cmd,
+            commands::device_configuration_schema_cmd,
+            commands::save_device_configuration_cmd,
             commands::fetch_endpoint_security_intents_cmd,
             commands::fetch_app_protection_policies_cmd,
             commands::fetch_review_objects_cmd,
-            commands::fetch_device_configuration_devices_cmd,
+            commands::fetch_app_install_health_cmd,
+            commands::fetch_policy_health_cmd,
+            commands::fetch_deployment_status_cmd,
             commands::configuration_policy_impact_cmd,
             commands::resolve_review_names_cmd,
             commands::fetch_conditional_access_coverage_cmd,
@@ -350,6 +406,7 @@ pub fn run() {
             commands::fetch_autopilot_devices_cmd,
             commands::fetch_autopilot_profile_assigned_devices_cmd,
             commands::fetch_autopilot_profiles_cmd,
+            commands::autopatch_cmd,
             commands::fetch_windows_update_policies_cmd,
             commands::fetch_enrollment_configurations_cmd,
             commands::fetch_graph_object_detail_cmd,
@@ -359,8 +416,11 @@ pub fn run() {
             commands::fetch_user_group_memberships_cmd,
             commands::fetch_assignment_snapshot_cmd,
             commands::fetch_setting_usage_index_cmd,
+            commands::tenant_insights_cmd,
+            commands::archive_usage_cmd,
             commands::plan_pack_compare_cmd,
             commands::list_pack_items_cmd,
+            commands::preview_pack_policy_cmd,
             commands::apply_pack_changes_cmd,
             commands::list_directory_group_members_cmd,
             commands::list_directory_groups_cmd,
@@ -446,6 +506,7 @@ pub fn run() {
             commands::update_remote_help_settings_cmd,
             commands::save_assignment_filter_cmd,
             commands::save_policy_set_cmd,
+            commands::remove_policy_set_member_cmd,
             commands::policy_set_candidates_cmd,
             commands::preview_policy_set_import_cmd,
             commands::create_remote_help_app_cmd,
@@ -495,6 +556,7 @@ pub fn run() {
             commands::update_enrollment_platform_restrictions_cmd,
             commands::update_enrollment_limit_cmd,
             commands::fetch_compliance_policy_status_cmd,
+            commands::fetch_compliance_policy_settings_cmd,
             commands::fetch_compliance_property_docs_cmd,
             commands::duplicate_graph_object_cmd,
             commands::update_object_metadata_cmd,

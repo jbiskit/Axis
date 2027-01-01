@@ -1,19 +1,21 @@
-import { useEffect, useState } from "react";
-import { parseHash, type AppRoute } from "../lib/route";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { parseHash, PORTFOLIO_PATH, type AppRoute } from "../lib/route";
+
+function subscribe(onChange: () => void) {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
 
 export function useHashRoute(): AppRoute {
-  const [route, setRoute] = useState<AppRoute>(() =>
-    typeof window === "undefined" ? parseHash("#/intune") : parseHash(),
-  );
+  // A tenant switch can render the new session before the browser fires hashchange.
+  const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => PORTFOLIO_PATH);
+  const route = useMemo(() => parseHash(hash), [hash]);
 
   useEffect(() => {
-    if (!window.location.hash) {
-      window.location.hash = "/intune";
+    if (route.pathname === PORTFOLIO_PATH && hash !== "#" + route.href && window.location.hash === hash) {
+      window.history.replaceState(window.history.state, "", "#" + route.href);
     }
-    const onChange = () => setRoute(parseHash());
-    window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
-  }, []);
+  }, [hash, route]);
 
   return route;
 }

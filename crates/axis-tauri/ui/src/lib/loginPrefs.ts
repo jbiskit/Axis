@@ -77,7 +77,7 @@ export function saveLastExtraScopes(value: string): void {
 export function loadLastSessionMode(): SessionMode {
   try {
     const stored = window.localStorage.getItem(SESSION_MODE_KEY);
-    if (stored === "admin" || stored === "read") {
+    if (stored === "admin" || stored === "read" || stored === "discovery") {
       return stored;
     }
     return "read";

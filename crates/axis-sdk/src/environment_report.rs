@@ -406,7 +406,7 @@ pub async fn generate_snapshot_report(
         &format!("Loading posture (then up to {concurrency} parallel detail fetches)…"),
     ));
     let ((glance, health_result), docs_result, filters_result) = tokio::join!(
-        fetch_glance_and_policy_health(access_token, token_scopes),
+        fetch_glance_and_policy_health(access_token, token_scopes, false),
         async {
             if wants_policies {
                 Some(fetch_compliance_property_docs("").await)
@@ -2593,6 +2593,7 @@ fn format_json_value(value: &Value) -> String {
 
 struct CatalogDefinition {
     display_name: Option<String>,
+    description: Option<String>,
     name: Option<String>,
     options: Vec<(String, Option<String>, Option<String>)>,
 }
@@ -2615,6 +2616,21 @@ fn format_catalog_setting_rows(settings: &[Value]) -> Vec<SettingRow> {
             Some(summarize_instance(&instance, &definitions))
         })
         .collect()
+}
+
+pub(crate) fn add_setting_labels(rows: &[Value], labels: &mut std::collections::BTreeMap<String, Value>) {
+    for (id, def) in collect_definitions(rows) {
+        let title = preferred_label(&[def.display_name.as_deref(), def.name.as_deref()])
+            .unwrap_or_else(|| humanize_setting_token(&id, None));
+        let mut choices = HashMap::new();
+        for (key, name, display) in def.options {
+            if let Some(text) = preferred_label(&[display.as_deref(), name.as_deref()]) {
+                choices.insert(key, text.clone());
+                if let Some(name) = name { choices.insert(name, text); }
+            }
+        }
+        labels.insert(id, serde_json::json!({ "title": title, "choices": choices, "description": def.description }));
+    }
 }
 
 fn collect_definitions(settings: &[Value]) -> HashMap<String, CatalogDefinition> {
@@ -2650,6 +2666,7 @@ fn collect_definitions(settings: &[Value]) -> HashMap<String, CatalogDefinition>
                 id.to_string(),
                 CatalogDefinition {
                     display_name: json_str(def, "displayName").map(str::to_string),
+                    description: json_str(def, "description").or_else(|| json_str(def, "helpText")).map(str::to_string),
                     name: json_str(def, "name").map(str::to_string),
                     options,
                 },
@@ -3173,7 +3190,7 @@ async fn collect_app_inventory<F: Fn(EnvironmentReportProgress)>(
     let mut installed_device_total = 0u32;
     let mut failing = Vec::new();
     let mut group_ids = Vec::new();
-    let mut summary_errors = 0u32;
+    let mut missing_summaries = 0u32;
     let mut detail_errors = 0u32;
     let mut assigned_count = 0usize;
     let mut cards = Vec::new();
@@ -3181,11 +3198,11 @@ async fn collect_app_inventory<F: Fn(EnvironmentReportProgress)>(
         if result.detail_error {
             detail_errors += 1;
         }
-        if result.summary_error {
-            summary_errors += 1;
-        }
         if result.assigned {
             assigned_count += 1;
+            if result.card.app_install.is_none() {
+                missing_summaries += 1;
+            }
         }
         failed_device_total += result.failed;
         installed_device_total += result.installed;
@@ -3200,9 +3217,10 @@ async fn collect_app_inventory<F: Fn(EnvironmentReportProgress)>(
             "App settings unavailable for {detail_errors} applications."
         ));
     }
-    if summary_errors > 0 {
+    if install_complete && missing_summaries > 0 {
         warnings.push(format!(
-            "App install summaries unavailable for {summary_errors} assigned apps."
+            "Install totals omitted because the Intune report did not cover {missing_summaries} assigned {}.",
+            if missing_summaries == 1 { "app" } else { "apps" }
         ));
     }
     failing.sort_by(|left, right| {
@@ -3224,7 +3242,7 @@ async fn collect_app_inventory<F: Fn(EnvironmentReportProgress)>(
                     .filter(|app| app.is_assigned == Some(true))
                     .count(),
             ),
-            install_complete: install_complete && summary_errors == 0,
+            install_complete: install_complete && missing_summaries == 0,
             failed_device_total,
             installed_device_total,
             by_mechanism,
@@ -3244,7 +3262,6 @@ struct AppFetchResult {
     installed: u32,
     failing: Option<(String, String, u32)>,
     detail_error: bool,
-    summary_error: bool,
 }
 
 async fn load_app_card(
@@ -3258,7 +3275,6 @@ async fn load_app_card(
     let mut code_blocks = Vec::new();
     let mut object_assigned = app.is_assigned == Some(true);
     let mut detail_error = false;
-    let mut summary_error = false;
     let mut group_ids = Vec::new();
     let enc = encode(&app.id);
     match client
@@ -3310,38 +3326,13 @@ async fn load_app_card(
             Err(_) => {}
         }
     }
-    let app_install = if let Some(row) = report_row {
-        Some(AppInstallStats {
-            installed: row.installed,
-            failed: row.failed,
-            not_installed: row.not_installed,
-            pending: row.pending,
-            not_applicable: row.not_applicable,
-        })
-    } else if assigned {
-        match client
-            .fetch_plain::<Value>(
-                access_token,
-                &format!("/deviceAppManagement/mobileApps/{enc}/installSummary"),
-                "beta",
-            )
-            .await
-        {
-            Ok(summary) => Some(AppInstallStats {
-                installed: number_u32(&summary, "installedDeviceCount"),
-                failed: number_u32(&summary, "failedDeviceCount"),
-                not_installed: number_u32(&summary, "notInstalledDeviceCount"),
-                pending: number_u32(&summary, "pendingInstallDeviceCount"),
-                not_applicable: number_u32(&summary, "notApplicableDeviceCount"),
-            }),
-            Err(_) => {
-                summary_error = true;
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let app_install = report_row.map(|row| AppInstallStats {
+        installed: row.installed,
+        failed: row.failed,
+        not_installed: row.not_installed,
+        pending: row.pending,
+        not_applicable: row.not_applicable,
+    });
     let mut failed = 0u32;
     let mut installed = 0u32;
     let mut failing = None;
@@ -3398,7 +3389,6 @@ async fn load_app_card(
         installed,
         failing,
         detail_error,
-        summary_error,
     }
 }
 
@@ -3737,6 +3727,17 @@ fn toc_platform_item(platform: &PlatformSections) -> String {
     html
 }
 
+fn secure_score_label(glance: &TenantGlance) -> String {
+    let Some(snapshot) = &glance.secure_score else { return "Unavailable".into() };
+    if snapshot.max_score <= 0.0 { return "Unavailable".into(); }
+    let date = snapshot.created_date_time.as_deref()
+        .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
+        .map(|stamp| format!(" · {}", stamp.date_naive()))
+        .unwrap_or_default();
+    format!("{:.1}% ({} / {}){date}", 100.0 * snapshot.current_score / snapshot.max_score,
+        snapshot.current_score, snapshot.max_score)
+}
+
 fn device_narrative(glance: &TenantGlance) -> String {
     if !glance.devices.complete {
         return "Managed device inventory and compliance are unavailable.".into();
@@ -3775,7 +3776,7 @@ fn render_summary_section(
     let mut inner = format!(
         r#"<p class="narrative">{} {} configuration policies report conflicts ({} conflicted device records). App install failures affected {} devices.</p>
 <div class="strip">
-{}{}{}{}{}{}{}
+{}{}{}{}{}{}{}{}
 </div>"#,
         device_narrative(glance),
         conflict_policies,
@@ -3784,6 +3785,7 @@ fn render_summary_section(
         stat("Active devices", &known_count(glance.devices.complete, glance.devices.active)),
         stat("Stale devices", &known_count(glance.devices.complete, glance.devices.stale)),
         stat("Compliant", &known_count(glance.devices.complete, glance.compliance.compliant)),
+        stat("Microsoft Secure Score", &secure_score_label(glance)),
         stat("Conflict policies", &conflict_policies.to_string()),
         stat("App failures", &failures.clone()),
         stat("Apps assigned", &apps.assigned.to_string()),
@@ -5046,6 +5048,7 @@ fn md_summary_section(
             vec!["Active devices".into(), known_count(glance.devices.complete, glance.devices.active)],
             vec!["Stale devices".into(), known_count(glance.devices.complete, glance.devices.stale)],
             vec!["Compliant".into(), known_count(glance.devices.complete, glance.compliance.compliant)],
+            vec!["Microsoft Secure Score".into(), secure_score_label(glance)],
             vec!["Conflict policies".into(), conflict_policies.to_string()],
             vec!["App failures".into(), failures.clone()],
             vec!["Apps assigned".into(), apps.assigned.to_string()],

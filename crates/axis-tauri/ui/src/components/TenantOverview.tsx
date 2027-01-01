@@ -1,18 +1,18 @@
+import { NavIcon, type IconName } from "./ui/NavIcon";
+import { INTUNE_PLATFORM_LABELS, INTUNE_PLATFORM_SLUGS, matchesIntunePlatform, platformHref } from "../lib/platforms";
 import type { TenantGlance } from "../types/glance";
-import { STALE_DEVICE_DAYS } from "../types/glance";
+import { auditActor, auditEventKey, scorePercent, STALE_DEVICE_DAYS } from "../types/glance";
 import { navigate } from "../lib/route";
 import { useDebugTools } from "../lib/debugTools";
 import { healthTitle, healthValue, TenantHealthColumn, useTenantHealth } from "./TenantHealthPanel";
 import {
   AttentionTable,
   count,
-  KpiTiles,
   OverviewHeader,
   pct,
   ShareCard,
   since,
   type Issue,
-  type Kpi,
   type ShareRow,
 } from "./overview/OverviewParts";
 
@@ -28,12 +28,68 @@ const OWNERSHIP_LABELS: Record<string, string> = {
   unknown: "Unknown",
 };
 
-function actorLabel(event: TenantGlance["recentActivity"][number]): string {
+const DEVICES = "/intune/devices/all";
+const AUDIT = "/intune/activity?source=intune";
+
+function OverviewRow({ label, icon, value, note, href, tone, tip }: {
+  label: string;
+  icon: IconName;
+  value: string | number | null;
+  note: string;
+  href: string;
+  tone?: "bad" | "warn";
+  tip?: string;
+}) {
   return (
-    event.actor.displayName ||
-    event.actor.userPrincipalName ||
-    event.actor.appDisplayName ||
-    "Unknown actor"
+    <button type="button" className="axis-link overview-row" title={tip || note} onClick={() => navigate(href)}>
+      <NavIcon name={icon} className={tone && value ? "is-" + tone : undefined} />
+      <span><strong>{label}</strong><small>{note}</small></span>
+      <strong className={tone && value ? "is-" + tone : undefined}>
+        {typeof value === "number" ? count(value) : value ?? "—"}
+      </strong>
+    </button>
+  );
+}
+
+function DevicePlatforms({ devices }: { devices: TenantGlance["devices"] }) {
+  const { total, byOs } = devices;
+  const platforms = INTUNE_PLATFORM_SLUGS.map((platform) => ({
+    label: INTUNE_PLATFORM_LABELS[platform],
+    href: platformHref(DEVICES, platform),
+    devices: Object.entries(byOs).reduce((sum, [os, n]) => sum + (matchesIntunePlatform(os, platform) ? n : 0), 0),
+  }));
+  const other = total - platforms.reduce((sum, item) => sum + item.devices, 0);
+  if (other > 0) platforms.push({ label: "Other", href: DEVICES, devices: other });
+  let start = 0;
+  const stops = platforms.map((row, i) => {
+    const from = start;
+    start += pct(row.devices, total);
+    return `var(--platform-${i}) ${from}% ${start}%`;
+  });
+
+  return (
+    <section className="ov-card" aria-label="Device platforms">
+      <div className="ov-card-head">
+        <h2>Device platforms</h2>
+        <button type="button" className="ov-link" onClick={() => navigate(DEVICES)}>Inventory →</button>
+      </div>
+      {devices.complete && total > 0 ? (
+        <div className="overview-platforms">
+          <div aria-hidden="true" className="overview-ring" style={{ background: `conic-gradient(${stops.join(", ")})` }}>
+            <span><strong>{count(total)}</strong>devices</span>
+          </div>
+          <div>
+            {platforms.map((row, i) => (
+              <button type="button" className="axis-link" key={row.label} onClick={() => navigate(row.href)}>
+                <span style={{ background: `var(--platform-${i})` }} />
+                {row.label}<strong>{count(row.devices)}</strong>
+                <span className="ov-muted">{Math.round(pct(row.devices, total))}%</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : <p className="ov-empty">{devices.complete ? "No managed devices" : "Inventory unavailable"}</p>}
+    </section>
   );
 }
 
@@ -58,86 +114,36 @@ export function TenantOverview({
   }
 
   if (!glance) {
-    return <p className="muted">No tenant data available yet.</p>;
+    return error ? <div role="alert" className="axis-alert axis-alert-warning">{error}
+      <button className="axis-btn" onClick={onRefresh}>Retry</button></div>
+      : <p className="muted">No tenant data available yet.</p>;
   }
 
   const { devices, compliance, failures, conflicts, drift } = glance;
   const total = devices.total;
-  const appFailed = failures.appFailedDeviceCount;
-  const configFailed = failures.configNoncompliantDevices + failures.configErrorDevices;
-  const failureTotal = (appFailed ?? 0) + configFailed;
-  const failuresKnown = appFailed != null && devices.complete && !failures.warning;
+  const complianceErrors = failures.complianceErrorDevices;
   const conflictsKnown = !error && !conflicts.warning;
   const stalePct = pct(devices.stale, total);
   const encryptionReported = devices.encryptionReported ?? 0;
   const encryptedPct = devices.complete && encryptionReported > 0 ? pct(devices.encrypted ?? 0, encryptionReported) : null;
-  const rate = devices.complete ? compliance.ratePercent : null;
+  const rate = devices.complete && total > 0 ? pct(compliance.compliant, total) : null;
+  const score = glance.secureScore;
+  const percent = scorePercent(score);
 
-  const kpis: Kpi[] = [
-    {
-      label: "Compliant",
-      base: `Target ${COMPLIANCE_TARGET}%`,
-      value: rate == null ? "—" : `${rate}%`,
-      unit: devices.complete ? `of ${count(total)}` : "Unavailable",
-      fill: rate ?? 0,
-      tick: COMPLIANCE_TARGET,
-      tone: rate == null || rate >= COMPLIANCE_TARGET ? "quiet" : "warn",
-      foot: devices.complete ? `${count(compliance.noncompliant)} noncompliant` : "",
-      state: rate == null ? "" : rate >= COMPLIANCE_TARGET ? "Healthy" : "Below target",
-      tip: devices.complete ? `${count(compliance.compliant)} compliant · ${count(compliance.noncompliant)} noncompliant · ${count(compliance.inGracePeriod)} in grace period · ${count(compliance.unknown)} unknown` : "Managed device inventory unavailable",
-      href: "/intune/devices/compliance",
-    },
-    {
-      label: "Stale",
-      base: `No sync ${STALE_DEVICE_DAYS} d`,
-      value: devices.complete ? count(devices.stale) : "—",
-      unit: "devices",
-      fill: stalePct,
-      tick: STALE_LIMIT,
-      tone: stalePct > STALE_LIMIT ? "warn" : "quiet",
-      foot: devices.complete ? `${stalePct.toFixed(1)}% of fleet` : "Unavailable",
-      state: !devices.complete || total === 0 ? "" : stalePct > STALE_LIMIT ? `Over ${STALE_LIMIT}%` : "Healthy",
-      tip: `Managed devices with no check-in for ${STALE_DEVICE_DAYS} days`,
-      href: "/intune/devices/all",
-    },
-    {
-      label: "Failures",
-      base: "Apps · Config",
-      value: failuresKnown ? count(failureTotal) : "—",
-      unit: "devices",
-      fill: failureTotal > 0 ? 100 : 0,
-      tone: failureTotal > 0 ? "bad" : "quiet",
-      foot: `${appFailed == null ? "—" : count(appFailed)} apps · ${devices.complete ? count(configFailed) : "—"} config`,
-      state: failureTotal > 0 ? "Act" : failuresKnown ? "Clear" : "",
-      tip: failures.warning || "Devices with a failed app install, or a configuration error or noncompliant state",
-      href: "/intune/apps",
-    },
-    {
-      label: "Conflicts",
-      base: "Policies",
-      value: !conflictsKnown && !conflicts.summaryCount ? "—" : count(conflicts.summaryCount),
-      unit: conflictsKnown ? "policies" : "reported",
-      fill: conflicts.summaryCount > 0 ? 100 : 0,
-      tone: conflicts.summaryCount > 0 ? "bad" : "quiet",
-      foot: conflictsKnown ? `${count(conflicts.devicesImpacted)} device reports` : "Incomplete",
-      state: conflicts.summaryCount > 0 ? "Act" : conflictsKnown ? "Clear" : "",
-      tip: conflicts.warning || "Policies with at least one device reporting a conflict",
-      href: "/intune/policies/device-configuration",
-    },
-    {
-      label: "Encrypted",
-      base: `Target ${ENCRYPTION_TARGET}%`,
-      value: encryptedPct == null ? "—" : `${Math.round(encryptedPct)}%`,
-      unit: devices.complete ? `of ${count(encryptionReported)}` : "Unavailable",
-      fill: encryptedPct ?? 0,
-      tick: ENCRYPTION_TARGET,
-      tone: encryptedPct == null || encryptedPct >= ENCRYPTION_TARGET ? "quiet" : "warn",
-      foot: devices.complete ? `${count(devices.encrypted ?? 0)} encrypted` : "",
-      state: encryptedPct == null ? "" : encryptedPct >= ENCRYPTION_TARGET ? "Healthy" : "Below target",
-      tip: "Devices reporting BitLocker or FileVault encryption",
-      href: "/intune/devices/all",
-    },
-  ];
+  const deviceCount = (n: number) => devices.complete ? n : null;
+  const inventoryCount = (...ids: string[]) => {
+    let sum = 0;
+    for (const id of ids) {
+      const item = glance.inventory.find((row) => row.id === id);
+      if (!item || item.error) return null;
+      sum += item.count;
+    }
+    return sum;
+  };
+  const unavailable = "Inventory unavailable";
+  const conflictsNote = conflictsKnown || conflicts.summaryCount > 0
+    ? `${count(conflicts.summaryCount)} policies with conflicts · ${count(conflicts.devicesImpacted)} device reports`
+    : "Conflict data incomplete";
 
   const issues: Issue[] = [
     ...health.inUse
@@ -153,7 +159,7 @@ export function TenantOverview({
         action: "Open connectors",
         href: "/intune/tenant-admin/connectors",
       })),
-    ...conflicts.items.map<Issue>((item) => ({
+    ...conflicts.items.slice(0, 8).map<Issue>((item) => ({
       key: `conflict-${item.id}`,
       tone: "bad",
       item: item.label,
@@ -164,28 +170,17 @@ export function TenantOverview({
       action: "Open policies",
       href: "/intune/policies/device-configuration",
     })),
-    ...(appFailed ? [{
-      key: "app-failures",
+    ...(devices.complete && complianceErrors > 0 ? [{
+      key: "compliance-errors",
       tone: "bad" as const,
-      item: "App installs",
-      detail: "failed",
-      area: "App",
-      count: appFailed,
-      tip: failures.appFailureSampleSize ? `Sampled from ${failures.appFailureSampleSize} apps` : undefined,
-      action: "Open apps",
-      href: "/intune/apps",
-    }] : []),
-    ...(failures.configErrorDevices > 0 ? [{
-      key: "config-errors",
-      tone: "bad" as const,
-      item: "Configuration profiles",
+      item: "Device compliance",
       detail: "error state",
-      area: "Config",
-      count: failures.configErrorDevices,
-      action: "Open profiles",
-      href: "/intune/policies/device-configuration",
+      area: "Devices",
+      count: complianceErrors,
+      action: "Open devices",
+      href: "/intune/devices/all?attention=complianceError",
     }] : []),
-    ...(compliance.noncompliant > 0 ? [{
+    ...(devices.complete && compliance.noncompliant > 0 ? [{
       key: "noncompliant",
       tone: "warn" as const,
       item: "Noncompliant devices",
@@ -193,9 +188,9 @@ export function TenantOverview({
       area: "Compliance",
       count: compliance.noncompliant,
       action: "Open list",
-      href: "/intune/devices/compliance",
+      href: "/intune/devices/all?attention=noncompliant",
     }] : []),
-    ...(stalePct > STALE_LIMIT ? [{
+    ...(devices.complete && stalePct > STALE_LIMIT ? [{
       key: "stale",
       tone: "warn" as const,
       item: "Stale devices",
@@ -203,7 +198,7 @@ export function TenantOverview({
       area: "Devices",
       count: devices.stale,
       action: "Review",
-      href: "/intune/devices/all",
+      href: "/intune/devices/all?attention=stale",
     }] : []),
     ...(encryptedPct != null && encryptedPct < ENCRYPTION_TARGET ? [{
       key: "encryption",
@@ -212,7 +207,7 @@ export function TenantOverview({
       area: "Devices",
       count: encryptionReported - (devices.encrypted ?? 0),
       action: "Review",
-      href: "/intune/devices/all",
+      href: "/intune/devices/all?attention=unencrypted",
     }] : []),
     ...(drift && drift.fail > 0 ? [{
       key: "drift",
@@ -236,6 +231,7 @@ export function TenantOverview({
   const complianceRows: ShareRow[] = [
     { label: "Compliant", count: compliance.compliant },
     { label: "Noncompliant", count: compliance.noncompliant, flag: true },
+    { label: "Compliance errors", count: complianceErrors, flag: true },
     { label: "Grace period", count: compliance.inGracePeriod },
     { label: "Unknown", count: compliance.unknown },
   ].filter((row) => row.count > 0);
@@ -248,10 +244,10 @@ export function TenantOverview({
   const enrolledWeek = enrolled.slice(-7).reduce((sum, value) => sum + value, 0);
   const enrolledPeak = Math.max(1, ...enrolled);
   const dayLabel = (offset: number) =>
-    new Date(Date.now() - offset * 86_400_000).toLocaleDateString([], { day: "numeric", month: "short" });
+    new Date(Date.parse(glance.fetchedAt) - offset * 86_400_000).toLocaleDateString([], { day: "numeric", month: "short", timeZone: "UTC" });
 
   return (
-    <div className="stack ov-page">
+    <div className="stack ov-page client-overview">
       <OverviewHeader
         description={[glance.organizationName, accountName].filter(Boolean).join(" · ") || "Intune"}
         fetchedAt={glance.fetchedAt}
@@ -259,6 +255,7 @@ export function TenantOverview({
         gapNoun={glance.permissionWarnings.length > 0 ? "permission gap" : "query issue"}
         loading={loading}
         onRefresh={onRefresh}
+        actions={<button type="button" className="axis-btn axis-btn-primary" onClick={() => navigate(DEVICES)}>View devices →</button>}
       />
 
       {error ? <div className="axis-alert axis-alert-warning">Graph request failed. {error}</div> : null}
@@ -266,10 +263,122 @@ export function TenantOverview({
         <div className="axis-alert axis-alert-warning">Device inventory is incomplete. Fleet totals and health ratings are unavailable.</div>
       ) : null}
 
-      <KpiTiles kpis={kpis} />
+      <div className="client-overview-grid">
+        <section className="ov-card" aria-label="Fleet status">
+          <div className="ov-card-head"><h2>Fleet status</h2><span>Intune · {since(glance.fetchedAt)}</span></div>
+          <OverviewRow label="Managed devices" icon="devices" value={deviceCount(total)} href={DEVICES}
+            note={devices.complete ? `${count(devices.active)} checked in within ${STALE_DEVICE_DAYS} days` : unavailable} />
+          <OverviewRow label="Compliant" icon="endpoint-security" href={DEVICES + "?attention=compliant"}
+            value={rate == null ? null : rate.toFixed(1) + "%"} tone={rate != null && rate < COMPLIANCE_TARGET ? "warn" : undefined}
+            note={devices.complete ? `${count(compliance.compliant)} of ${count(total)} · Target ${COMPLIANCE_TARGET}%` : unavailable}
+            tip={devices.complete ? `${count(compliance.inGracePeriod)} in grace period · ${count(compliance.unknown)} unknown` : undefined} />
+          <OverviewRow label="Encrypted" icon="lock" href={DEVICES}
+            value={encryptedPct == null ? null : encryptedPct.toFixed(1) + "%"}
+            tone={encryptedPct != null && encryptedPct < ENCRYPTION_TARGET ? "warn" : undefined}
+            note={devices.complete ? `${count(devices.encrypted ?? 0)} of ${count(encryptionReported)} reporting · Target ${ENCRYPTION_TARGET}%` : unavailable} />
+          <OverviewRow label="Secure Score" icon="reports" href="/defender/posture/secure-score"
+            value={percent == null ? null : percent.toFixed(1) + "%"} tip={glance.secureScoreWarning ?? undefined}
+            note={score ? `${score.currentScore} of ${score.maxScore} · Defender` : "Score unavailable"} />
+        </section>
+
+        <section className="ov-card" aria-label="Needs attention">
+          <div className="ov-card-head">
+            <h2>Needs attention</h2>
+            <button type="button" className="ov-link" onClick={() => navigate(DEVICES + "?attention=attention")}>Review devices →</button>
+          </div>
+          <OverviewRow label="Noncompliant devices" icon="endpoint-security" href={DEVICES + "?attention=noncompliant"}
+            value={deviceCount(compliance.noncompliant)} tone="bad" note="Policy requirements unmet" />
+          <OverviewRow label="Compliance errors" icon="alert" href={DEVICES + "?attention=complianceError"}
+            value={deviceCount(complianceErrors)} tone="bad" note="Error or failed evaluation" />
+          <OverviewRow label="Unencrypted devices" icon="lock" href={DEVICES + "?attention=unencrypted"}
+            value={deviceCount(encryptionReported - (devices.encrypted ?? 0))} tone="warn" note="Encryption reported off" />
+          <OverviewRow label="Stale check-ins" icon="clock" href={DEVICES + "?attention=stale"}
+            value={deviceCount(devices.stale)} tone="warn" note={`Over ${STALE_DEVICE_DAYS} days or never`}
+            tip={devices.complete ? `${stalePct.toFixed(1)}% of fleet · Limit ${STALE_LIMIT}%` : undefined} />
+        </section>
+
+        <section className="ov-card" aria-label="Apps and policies">
+          <div className="ov-card-head">
+            <h2>Apps and policies</h2>
+            <button type="button" className="ov-link" onClick={() => navigate("/intune/policies/browse")}>Browse settings →</button>
+          </div>
+          <OverviewRow label="Apps" icon="apps" href="/intune/apps/tenant" value={inventoryCount("Apps")}
+            note={failures.appFailedDeviceCount == null ? "Edit apps, assignments and install status" : `${count(failures.appFailedDeviceCount)} devices with failed installs`} />
+          <OverviewRow label="Settings Catalog" icon="settings-catalog" href="/intune/policies/settings-catalog"
+            value={inventoryCount("SettingsCatalog")} note="Profiles and settings" />
+          <OverviewRow label="Device Configuration" icon="sliders" href="/intune/policies/device-configuration"
+            value={inventoryCount("DeviceConfiguration")} note={conflictsNote} tip={conflicts.warning || conflictsNote} />
+          <OverviewRow label="Compliance" icon="endpoint-security" href="/intune/policies/compliance"
+            value={inventoryCount("CompliancePolicies", "CompliancePoliciesV2")} note="Policies and assignments" />
+        </section>
+
+        <DevicePlatforms devices={devices} />
+
+        {devices.complete && enrolled.length > 0 ? (
+          <section className="ov-card" aria-label="Enrollments">
+            <div className="ov-card-head">
+              <h2>Enrollments</h2>
+              <span>30 days</span>
+              <span className="ov-card-head-end">
+                <span className="ov-strong">{count(enrolledTotal)}</span> · {count(enrolledWeek)} in 7 days
+              </span>
+            </div>
+            <div className="ov-enroll" role="img" aria-label={`Enrollments per day for the last 30 days, ${enrolledTotal} in total`}>
+              {enrolled.map((value, index) => {
+                const offset = enrolled.length - 1 - index;
+                return (
+                  <span
+                    key={index}
+                    className={offset === 0 ? "is-today" : undefined}
+                    style={{ height: `${value === 0 ? 0 : Math.max(2, (value / enrolledPeak) * 100)}%` }}
+                    title={`${dayLabel(offset)}: ${value} enrolled`}
+                  />
+                );
+              })}
+            </div>
+            <div className="ov-row-line ov-axis">
+              <span>{dayLabel(enrolled.length - 1)}</span>
+              <span>{dayLabel(Math.floor(enrolled.length / 2))}</span>
+              <span>{dayLabel(0)}</span>
+            </div>
+          </section>
+        ) : (
+          <section className="ov-card">
+            <div className="ov-card-head"><h2>Enrollments</h2></div>
+            <p className="ov-empty">Enrollment history unavailable</p>
+          </section>
+        )}
+
+        <section className="ov-card" aria-label="Recent activity">
+          <div className="ov-card-head">
+            <h2>Recent activity</h2>
+            <button type="button" className="ov-link" onClick={() => navigate(AUDIT)}>View log →</button>
+          </div>
+          {glance.recentActivity.length === 0 ? (
+            <p className="ov-empty">{glance.recentActivityWarning || "No Intune audit events yet"}</p>
+          ) : glance.recentActivity.slice(0, 4).map((event) => {
+            const actor = auditActor(event);
+            const failed = event.result && event.result.toLowerCase() !== "success";
+            const target = event.targetResources.find(Boolean);
+            const fields = event.changes?.map((change) => change.displayName).join(", ");
+            const note = [target && event.activityDisplayName, fields, actor].filter(Boolean).join(" · ");
+            return (
+              <button type="button" key={event.id} className="axis-link overview-row overview-event"
+                title={[target, note, event.result].filter(Boolean).join(" · ")}
+                onClick={() => navigate(AUDIT + "&event=" + encodeURIComponent(auditEventKey(event)))}>
+                <span className="overview-initials" aria-hidden="true">{actor.slice(0, 2).toUpperCase()}</span>
+                <span><strong>{target || event.activityDisplayName}</strong><small>{note}</small></span>
+                <time dateTime={event.activityDateTime} className={failed ? "is-bad" : "ov-muted"}>
+                  {failed ? event.result : since(event.activityDateTime)}
+                </time>
+              </button>
+            );
+          })}
+        </section>
+      </div>
 
       <div className="ov-split">
-        <AttentionTable issues={issues} incomplete={!devices.complete || !conflictsKnown || !failuresKnown} />
+        <AttentionTable title="Tenant issues" issues={issues} incomplete={!devices.complete || !conflictsKnown || !!failures.warning} />
         <TenantHealthColumn {...health} />
       </div>
 
@@ -280,70 +389,6 @@ export function TenantOverview({
           <ShareCard title="Ownership" base={`${count(total)} devices`} rows={ownershipRows} />
         </div>
       ) : null}
-
-      <div className="ov-split ov-split-even">
-        {devices.complete ? (
-          <section className="ov-card" aria-label="Enrollments">
-            <div className="ov-card-head">
-              <h2>Enrollments</h2>
-              <span>30 days</span>
-              <span className="ov-card-head-end">
-                <span className="ov-strong">{count(enrolledTotal)}</span> · {count(enrolledWeek)} this week
-              </span>
-            </div>
-            <div className="ov-enroll" role="img" aria-label={`Enrollments per day for the last 30 days, ${enrolledTotal} in total`}>
-              {enrolled.map((value, index) => {
-                const offset = enrolled.length - 1 - index;
-                return (
-                  <span
-                    key={index}
-                    className={offset === 0 ? "is-today" : undefined}
-                    style={{ height: `${Math.max(2, (value / enrolledPeak) * 100)}%` }}
-                    title={`${dayLabel(offset)}: ${value} enrolled`}
-                  />
-                );
-              })}
-            </div>
-            <div className="ov-row-line ov-axis">
-              <span>{dayLabel(enrolled.length - 1)}</span>
-              <span>{dayLabel(Math.floor(enrolled.length / 2))}</span>
-              <span>Today</span>
-            </div>
-          </section>
-        ) : null}
-
-        <section className="ov-card" aria-label="Recent activity">
-          <div className="ov-card-head">
-            <h2>Recent activity</h2>
-            <button type="button" className="ov-link" onClick={() => navigate("/intune/activity")}>
-              All activity
-            </button>
-          </div>
-          {glance.recentActivity.length === 0 ? (
-            <p className="ov-empty">{glance.recentActivityWarning || "No Intune audit events yet"}</p>
-          ) : (
-            <ul className="ov-activity">
-              {glance.recentActivity.map((event) => {
-                const target = event.targetResources.filter(Boolean)[0];
-                const actor = actorLabel(event);
-                const failed = event.result && event.result !== "Success";
-                return (
-                  <li key={event.id} title={[event.category, event.result].filter(Boolean).join(" · ")}>
-                    <span className="ov-muted">{since(event.activityDateTime)}</span>
-                    <span className="ov-activity-what">
-                      {event.activityDisplayName}
-                      {target ? <span className="ov-muted"> {target}</span> : null}
-                    </span>
-                    <span className={failed ? "is-bad" : actor.startsWith("Axis") ? "is-axis" : "ov-muted"}>
-                      {failed ? event.result : actor}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      </div>
 
       {debugTools ? (
       <details className="axis-panel ov-diagnostics">

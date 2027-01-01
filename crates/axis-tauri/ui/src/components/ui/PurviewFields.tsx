@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fetchSensitiveTypes } from "../../lib/tauri";
 import { BooleanToggle } from "../workbench/BooleanToggle";
 import { Picker } from "./Picker";
+import { Dropdown } from "./Dropdown";
 
 type Row = Record<string, unknown>;
 const record = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : {});
@@ -133,7 +134,6 @@ export function KeyValuesInput({
   const object = typeof value === "string" ? record(safeParse(value)) : record(value);
   const [key, setKey] = useState("");
   const [text, setText] = useState("");
-  const listId = `kv-${label.replace(/\W/g, "")}`;
   const add = () => {
     if (!key.trim()) return;
     onChange({ ...object, [key.trim()]: text });
@@ -176,12 +176,8 @@ export function KeyValuesInput({
       )}
       {disabled ? null : (
         <div className="mdo-picks-bar">
-          <input className="axis-input" aria-label={`${label} key`} placeholder="Key" list={listId} value={key} onChange={(event) => setKey(event.target.value)} />
-          <datalist id={listId}>
-            {keys.map((item) => (
-              <option key={item} value={item} />
-            ))}
-          </datalist>
+          <Dropdown label={`${label} key`} placeholder="Key" allowCustom value={key} onChange={setKey}
+            options={keys.map(item => ({ value: item, label: item }))} />
           <input
             className="axis-input"
             aria-label={`${label} value`}

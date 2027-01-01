@@ -5,7 +5,7 @@ import {
 } from "../../lib/enrollmentLimits";
 import { createEnrollmentLimit } from "../../lib/tauri";
 import type { CatalogPolicySummary } from "../../types/inventory";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export function CreateEnrollmentLimitDialog({
   open,
@@ -61,12 +61,7 @@ export function CreateEnrollmentLimitDialog({
   if (!open) return null;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={!!name || !!description || limit !== DEVICE_LIMIT_MAX}>
       <div
         className="axis-modal"
         role="dialog"
@@ -82,7 +77,7 @@ export function CreateEnrollmentLimitDialog({
               users / All devices).
             </p>
           </div>
-          <CloseButton onClick={onClose} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div className="stack" style={{ gap: "0.75rem" }}>
@@ -121,9 +116,7 @@ export function CreateEnrollmentLimitDialog({
           </label>
         </div>
         <div className="assignment-actions" style={{ marginTop: "1rem" }}>
-          <button type="button" className="axis-btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -134,6 +127,6 @@ export function CreateEnrollmentLimitDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

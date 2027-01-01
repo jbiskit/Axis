@@ -1,5 +1,5 @@
 import type { NavItem } from "../types/inventory";
-import { INTUNE_PLATFORM_LABELS, INTUNE_PLATFORM_SLUGS, type IntunePlatform } from "./platforms";
+import { INTUNE_PLATFORM_LABELS, INTUNE_PLATFORM_SLUGS, SETTINGS_CATALOG_PLATFORMS, type IntunePlatform } from "./platforms";
 import { appsInventoryHref } from "./appKinds";
 
 const POLICY_FAMILIES: Array<{
@@ -14,14 +14,21 @@ const POLICY_FAMILIES: Array<{
   {
     label: "Settings Catalog",
     href: "/intune/policies/settings-catalog",
-    platforms: ["windows", "macos"],
+    platforms: [...SETTINGS_CATALOG_PLATFORMS],
     navSection: "Configure",
     icon: "settings-catalog",
   },
   {
+    label: "Device Configuration",
+    href: "/intune/policies/device-configuration",
+    platforms: ["windows", "macos", "ios", "android"],
+    navSection: "Configure",
+    icon: "policies",
+  },
+  {
     label: "Browse catalog",
     href: "/intune/policies/browse",
-    platforms: ["windows", "macos"],
+    platforms: [...SETTINGS_CATALOG_PLATFORMS],
     navSection: "Configure",
     icon: "settings-catalog",
     listInHub: false,
@@ -45,14 +52,6 @@ const POLICY_FAMILIES: Array<{
     label: "Domain",
     href: "/intune/policies/domain",
     platforms: ["windows"],
-    navSection: "Configure",
-    icon: "policies",
-    status: "planned",
-  },
-  {
-    label: "Device Configuration",
-    href: "/intune/policies/device-configuration",
-    platforms: ["windows", "macos", "ios", "android"],
     navSection: "Configure",
     icon: "policies",
     status: "planned",
@@ -98,6 +97,7 @@ const ENDPOINT_SECURITY_BLADES: NavItem[] = [
 
 const WINDOWS_UPDATE_BLADES: NavItem[] = [
   { href: "/intune/windows-update/update-rings", label: "Update rings", section: "Manage" },
+  { href: "/intune/windows-update/autopatch", label: "Windows Autopatch", section: "Manage" },
   { href: "/intune/windows-update/feature-updates", label: "Feature updates", section: "Manage" },
   { href: "/intune/windows-update/quality-updates", label: "Quality updates", section: "Manage" },
   { href: "/intune/windows-update/driver-updates", label: "Driver updates", section: "Manage" },
@@ -189,15 +189,24 @@ function enrollmentNavChildren(): NavItem[] {
   ];
 }
 
+function assessmentNav(href: string, section: string): NavItem {
+  return { href, section, label: "Assessment", icon: "reports", children: [
+    { href: href + "?view=assessment", label: "Assessments" },
+    { href, label: "Explore" },
+    { href: href + "?view=findings", label: "Findings" },
+  ] };
+}
+
 export const INTUNE_NAV: NavItem[] = [
   { href: "/intune", label: "Overview", icon: "overview", section: "Workspace" },
+  assessmentNav("/intune/audits", "Workspace"),
   { href: "/intune/activity", label: "Write activity", icon: "overview", section: "Workspace" },
-  { href: "/intune/what-if", label: "What if", icon: "overview", section: "Workspace" },
+  { href: "/intune/what-if", label: "What if", icon: "overview", section: "Tools" },
   { href: "/intune/tools/autopilot-script", label: "Autopilot script", icon: "enrollment", section: "Tools" },
   // Builds a dynamic user group from one user's attributes; Users links here with ?user=.
   { href: "/intune/tools/dynamic-rules", label: "Dynamic rules", icon: "devices", section: "Tools" },
-  { href: "/intune/reports", label: "Environment report", icon: "reports", section: "Workspace" },
-  { href: "/intune/client", label: "Compare & restore", icon: "baselines", section: "Workspace" },
+  { href: "/intune/reports", label: "Environment report", icon: "reports", section: "Tools" },
+  { href: "/intune/client", label: "Compare & restore", icon: "baselines", section: "Tools" },
   {
     href: "/intune/get-started/readiness",
     label: "Readiness",
@@ -229,29 +238,27 @@ export const INTUNE_NAV: NavItem[] = [
     section: "Manage",
     children: [
       { href: "/intune/devices/all", label: "All devices", icon: "devices", section: "Inventory" },
-      { href: "/intune/devices/scripts", label: "Scripts", icon: "devices", section: "Tools" },
-      { href: "/intune/devices/compliance", label: "Compliance scripts", icon: "devices", section: "Tools" },
-      { href: "/intune/devices/remediations", label: "Remediations", icon: "devices", section: "Tools" },
+      { href: "/intune/devices/scripts", label: "Scripts", icon: "devices", section: "Device tools" },
+      { href: "/intune/devices/compliance", label: "Compliance scripts", icon: "devices", section: "Device tools" },
+      { href: "/intune/devices/remediations", label: "Remediations", icon: "devices", section: "Device tools" },
     ],
   },
   {
-    href: "/intune/enrollment",
-    label: "Enrollment",
-    icon: "enrollment",
+    href: "/intune/apps",
+    label: "Apps",
+    icon: "apps",
     section: "Manage",
-    children: enrollmentNavChildren(),
-  },
-  {
-    href: "/intune/groups",
-    label: "Groups",
-    icon: "devices",
-    section: "Manage",
-  },
-  {
-    href: "/intune/users",
-    label: "Users",
-    icon: "devices",
-    section: "Manage",
+    children: [
+      { href: "/intune/apps/tenant", label: "All tenant apps", icon: "apps", section: "Inventory" },
+      { href: "/intune/apps/setup", label: "Win32 app builder", icon: "apps-setup", section: "App tools" },
+      { href: "/intune/apps/protection", label: "App protection", icon: "apps", section: "App tools" },
+      { href: "/intune/apps/configuration", label: "App configuration", icon: "apps", section: "App tools" },
+      // App types across platforms; the platform chips on the page narrow them.
+      { href: appsInventoryHref({ type: "lob" }), label: "Line-of-business", icon: "apps", section: "App types" },
+      { href: appsInventoryHref({ type: "msi" }), label: "MSI", icon: "apps", section: "App types", tag: "Windows" },
+      { href: appsInventoryHref({ type: "store" }), label: "Store apps", icon: "apps", section: "App types" },
+      { href: "/intune/apps/store", label: "Microsoft Store", icon: "apps", section: "App types", tag: "Windows" },
+    ],
   },
   {
     href: "/intune/policies",
@@ -276,6 +283,25 @@ export const INTUNE_NAV: NavItem[] = [
     ],
   },
   {
+    href: "/intune/enrollment",
+    label: "Enrollment",
+    icon: "enrollment",
+    section: "Manage",
+    children: enrollmentNavChildren(),
+  },
+  {
+    href: "/intune/groups",
+    label: "Groups",
+    icon: "devices",
+    section: "Manage",
+  },
+  {
+    href: "/intune/users",
+    label: "Users",
+    icon: "devices",
+    section: "Manage",
+  },
+  {
     href: "/intune/endpoint-security",
     label: "Endpoint Security",
     icon: "endpoint-security",
@@ -288,23 +314,6 @@ export const INTUNE_NAV: NavItem[] = [
     icon: "windows-update",
     section: "Manage",
     children: WINDOWS_UPDATE_BLADES,
-  },
-  {
-    href: "/intune/apps",
-    label: "Apps",
-    icon: "apps",
-    section: "Manage",
-    children: [
-      // App types across platforms; the platform chips on the page narrow them.
-      { href: appsInventoryHref({ type: "lob" }), label: "Line-of-business", icon: "apps", section: "Types" },
-      { href: appsInventoryHref({ type: "msi" }), label: "MSI", icon: "apps", section: "Types", tag: "Windows" },
-      { href: appsInventoryHref({ type: "store" }), label: "Store apps", icon: "apps", section: "Types" },
-      { href: "/intune/apps/store", label: "Microsoft Store", icon: "apps", section: "Types", tag: "Windows" },
-      { href: "/intune/apps/tenant", label: "All tenant apps", icon: "apps", section: "Inventory" },
-      { href: "/intune/apps/setup", label: "Apps setup", icon: "apps-setup", section: "Tools" },
-      { href: "/intune/apps/protection", label: "App protection", icon: "apps", section: "Tools" },
-      { href: "/intune/apps/configuration", label: "App configuration", icon: "apps", section: "Tools" },
-    ],
   },
   {
     href: "/intune/tenant-admin/roles",
@@ -333,6 +342,7 @@ const ENTRA_NAV: NavItem[] = [
     section: "Entra",
     children: [
       { href: "/entra/conditional-access/overview", label: "Overview", icon: "overview", section: "Overview" },
+      assessmentNav("/entra/audits", "Overview"),
       { href: "/entra/directory/users", label: "Users", icon: "devices", section: "Directory" },
       { href: "/entra/directory/groups", label: "Groups", icon: "devices", section: "Directory" },      { href: "/entra/conditional-access/policies", label: "Policies", icon: "policies", section: "Conditional Access" },
       { href: "/entra/conditional-access/viewer", label: "Viewer", icon: "overview", section: "Conditional Access" },
@@ -358,6 +368,7 @@ const PURVIEW_NAV: NavItem[] = [
     section: "Purview",
     children: [
       { href: "/purview/overview", label: "Overview", icon: "overview", section: "Overview" },
+      assessmentNav("/purview/audits", "Overview"),
       { href: "/purview/dlp/policies", label: "DLP policies", icon: "policies", section: "Data loss prevention" },
       { href: "/purview/information-protection/sensitivity-labels", label: "Sensitivity labels", icon: "policies", section: "Information Protection" },
       { href: "/purview/information-protection/label-policies", label: "Label policies", icon: "policies", section: "Information Protection" },
@@ -378,6 +389,7 @@ const DEFENDER_NAV: NavItem[] = [
     section: "Defender",
     children: [
       { href: "/defender/overview", label: "Overview", icon: "overview", section: "Overview" },
+      assessmentNav("/defender/audits", "Overview"),
       { href: "/defender/email/preset-policies", label: "Preset security policies", icon: "policies", section: DEFENDER_EMAIL },
       { href: "/defender/email/anti-phishing", label: "Anti-phishing", icon: "policies", section: DEFENDER_EMAIL },
       { href: "/defender/email/anti-spam", label: "Anti-spam (inbound)", icon: "policies", section: DEFENDER_EMAIL },
@@ -432,10 +444,6 @@ export function matchingNavItems(pathname: string, search: URLSearchParams, nav:
       if (![...required].every(([key, value]) => search.get(key) === value)) {
         return false;
       }
-      if (pathname === candidatePath) {
-        const urlPlatform = search.get("platform");
-        if (urlPlatform && !required.has("platform")) return false;
-      }
       return true;
     })
     .sort((a, b) => {
@@ -455,10 +463,11 @@ export function breadcrumbLabel(pathname: string, search: URLSearchParams): stri
 /** Platforms a page's list can be narrowed to with `?platform=`, or null when it has no platform
     filter. A policy family offers its own platforms; one that exists on a single platform offers none. */
 export function platformsForPath(pathname: string): readonly IntunePlatform[] | null {
+  if (pathname === "/intune/policies") return SETTINGS_CATALOG_PLATFORMS;
   const family = POLICY_FAMILIES.find((candidate) => pathname.startsWith(candidate.href));
   if (family) return family.platforms.length > 1 ? family.platforms : null;
   const filtered = ["/intune/policies/compliance", "/intune/apps/tenant", "/intune/devices/all", "/intune/devices"];
-  return filtered.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)) || pathname === "/intune/policies"
+  return filtered.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
     ? INTUNE_PLATFORM_SLUGS
     : null;
 }

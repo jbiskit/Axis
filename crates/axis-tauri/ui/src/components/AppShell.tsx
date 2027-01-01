@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { NavIconId, NavItem } from "../types/inventory";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { NavIcon } from "./ui/NavIcon";
+import type { NavItem } from "../types/inventory";
 import type { SessionMode } from "../types/glance";
 import type { ClientContainerStatus } from "../types/clientContainer";
 import { ALL_NAV, NAV_MODULES, matchingNavItems, moduleForPath } from "../lib/nav";
@@ -107,245 +108,86 @@ function ScopeBanner({
   );
 }
 
-function NavIcon({ name, className }: { name: NavIconId | "chevron"; className?: string }) {
-  const common = {
-    width: 16,
-    height: 16,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.75,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    className,
-    "aria-hidden": true as const,
-  };
-  switch (name) {
-    case "chevron":
-      return (
-        <svg width={12} height={12} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75">
-          <path d="M6 3.5 10.5 8 6 12.5" />
-        </svg>
-      );
-    case "devices":
-      return (
-        <svg {...common}>
-          <rect x="5" y="3" width="14" height="18" rx="2" />
-          <path d="M10 17h4" />
-        </svg>
-      );
-    case "enrollment":
-      return (
-        <svg {...common}>
-          <path d="M12 3v12" />
-          <path d="M8 7l4-4 4 4" />
-          <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />
-        </svg>
-      );
-    case "settings":
-      return (
-        <svg {...common}>
-          <circle cx="11" cy="11" r="7" />
-          <path d="M21 21l-4.3-4.3" />
-        </svg>
-      );
-    case "baselines":
-      return (
-        <svg {...common}>
-          <path d="M4 19V5M4 19h16M8 15v-4M12 15V8M16 15v-6" />
-        </svg>
-      );
-    case "templates":
-      return (
-        <svg {...common}>
-          <path d="M8 4h11v14H8z" />
-          <path d="M6 7H5a1 1 0 0 0-1 1v11h12" />
-          <path d="M11 8h5M11 12h5" />
-        </svg>
-      );
-    case "apps":
-      return (
-        <svg {...common}>
-          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12L4 7.5" />
-        </svg>
-      );
-    case "apps-setup":
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-        </svg>
-      );
-    case "policies":
-    case "settings-catalog":
-      return (
-        <svg {...common}>
-          <path d="M7 4h10v16H7z" />
-          <path d="M10 8h4M10 12h4M10 16h2" />
-        </svg>
-      );
-    case "endpoint-security":
-      return (
-        <svg {...common}>
-          <path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z" />
-        </svg>
-      );
-    case "windows-update":
-      return (
-        <svg {...common}>
-          <path d="M12 5v10" />
-          <path d="M8 9l4-4 4 4" />
-          <path d="M5 19h14" />
-        </svg>
-      );
-    case "reports":
-      return (
-        <svg {...common}>
-          <path d="M5 19V9M10 19V5M15 19v-7M20 19V8" />
-        </svg>
-      );
-    default:
-      return (
-        <svg {...common}>
-          <rect x="3" y="3" width="7" height="7" rx="1" />
-          <rect x="14" y="3" width="7" height="7" rx="1" />
-          <rect x="3" y="14" width="7" height="7" rx="1" />
-          <rect x="14" y="14" width="7" height="7" rx="1" />
-        </svg>
-      );
-  }
+function containsPage(item: NavItem, page: string): boolean {
+  return item.href === page || Boolean(item.children?.some((child) => containsPage(child, page)));
 }
 
-function isActive(pathname: string, search: URLSearchParams, item: NavItem): boolean {
-  const matches = matchingNavItems(pathname, search, ALL_NAV);
-  if (matches.length === 0) return false;
-  const best = matches[0];
-  if (best.href === item.href) return true;
-  const contains = (candidate: NavItem): boolean =>
-    candidate.href === best.href || Boolean(candidate.children?.some(contains));
-  return contains(item);
-}
-
-function isLeafActive(pathname: string, search: URLSearchParams, item: NavItem): boolean {
-  return matchingNavItems(pathname, search, ALL_NAV)[0]?.href === item.href;
-}
-
-function NavChild({
-  item,
-  pathname,
-  search,
-  prevSection,
-  depth = 1,
+function NavBranch({
+  item, page, depth = 0, expandRail,
 }: {
   item: NavItem;
-  pathname: string;
-  search: URLSearchParams;
-  prevSection?: string;
+  page: string;
   depth?: number;
+  expandRail?: () => void;
 }) {
-  const active = isActive(pathname, search, item);
-  const leaf = isLeafActive(pathname, search, item);
+  const groupId = useId();
+  const [disclosure, setDisclosure] = useState<{ page: string; open: boolean }>();
   const children = item.children ?? [];
   const planned = item.status === "planned";
-  const showSection = depth === 1 && item.section && item.section !== prevSection;
-  // Mark the row as the page (`active`) or as an ancestor of it (`ancestor`),
-  // so the path through nested levels stays visible.
-  const rowState = leaf ? "active" : active ? "ancestor" : "";
+  const expandable = !planned && children.length > 0;
+  const active = containsPage(item, page);
+  const defaultOpen = active || (page === "/intune" && item.href === "/intune/policies");
+  const open = expandable && !expandRail && (disclosure?.page === page ? disclosure.open : defaultOpen);
+  const current = active && (!open || (item.href === page && !children.some((child) => child.href === page)));
+  const rowState = current ? " active" : active ? " ancestor" : "";
+  const toggle = `${open ? "Collapse" : "Expand"} ${item.label}`;
 
   return (
-    <div className="shell-nav-branch">
-      {showSection ? <p className="shell-nav-section">{item.section}</p> : null}
-      <button
-        type="button"
-        className={`shell-nav-item nested depth-${depth} ${rowState} ${planned ? "disabled" : ""}`}
-        disabled={planned}
-        title={planned ? "Not in this desktop pass" : undefined}
-        onClick={() => {
-          // Coming back to an area reopens where you left it; clicking the area you're in goes to its top.
-          if (!planned) navigate(active ? item.href : recallRoute(item.href, item.href));
-        }}
-      >
-        <span className="shell-nav-label">{item.label}</span>
-        {item.tag ? <span className="shell-nav-tag">{item.tag}</span> : null}
-      </button>
-      {active && children.length ? (
-        <div className="shell-nav-nested">
-          {children.map((child, index) => (
-            <NavChild
-              key={child.href}
-              item={child}
-              pathname={pathname}
-              search={search}
-              prevSection={index > 0 ? children[index - 1]?.section : undefined}
-              depth={depth + 1}
-            />
+    <div className={`shell-nav-branch${open ? " is-open" : ""}${active ? " is-current" : ""}`}>
+      <div className="shell-nav-row">
+        <button
+          type="button"
+          aria-label={item.label}
+          aria-current={current ? "page" : undefined}
+          className={`shell-nav-item${depth ? " nested" : ""}${rowState}${planned ? " disabled" : ""}`}
+          disabled={planned}
+          title={planned ? `${item.label} · Not in this desktop pass` : item.label}
+          onClick={() => {
+            if (expandable) {
+              expandRail?.();
+              setDisclosure({ page, open: true });
+            }
+            navigate(active ? item.href : recallRoute(item.href, item.href));
+          }}
+        >
+          {depth === 0 && <NavIcon name={item.icon ?? "overview"} className="shell-nav-icon" />}
+          <span className="shell-nav-label">{item.label}</span>
+          {item.tag && <span className="shell-nav-tag">{item.tag}</span>}
+        </button>
+        {expandable && !expandRail && (
+          <button type="button" className="shell-nav-toggle" aria-label={toggle} title={toggle}
+            aria-controls={groupId} aria-expanded={open}
+            onClick={(event) => {
+              const branch = event.currentTarget.closest(".shell-nav-branch");
+              setDisclosure({ page, open: !open });
+              if (!open) requestAnimationFrame(() => branch?.scrollIntoView({ block: "nearest" }));
+            }}>
+            <NavIcon name="chevron" />
+          </button>
+        )}
+      </div>
+      {expandable && (
+        <div id={groupId} className="shell-nav-children" role="group" aria-label={item.label} hidden={!open}>
+          {open && children.map((child, index) => (
+            <Fragment key={child.href}>
+              {child.section && child.section !== children[index - 1]?.section &&
+                (index > 0 || (depth === 0 && child.section !== "Inventory")) && (
+                  <div className="shell-nav-subheading">{child.section}</div>
+                )}
+              <NavBranch item={child} page={page} depth={depth + 1} />
+            </Fragment>
           ))}
         </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** Top-level row in the context panel; expands its children when it is on the active path. */
-function NavTopItem({
-  item,
-  pathname,
-  search,
-  hubOnly = false,
-}: {
-  item: NavItem;
-  pathname: string;
-  search: URLSearchParams;
-  /** Render only the row (the panel lists the children itself). */
-  hubOnly?: boolean;
-}) {
-  const active = isActive(pathname, search, item);
-  const leaf = isLeafActive(pathname, search, item);
-  const children = hubOnly ? [] : item.children ?? [];
-  const planned = item.status === "planned";
-  // `active` means "some child is showing"; `leaf` means this row is the page.
-  const currentItem = leaf || (active && children.length === 0 && !hubOnly);
-  return (
-    <div>
-      <button
-        type="button"
-        className={`shell-nav-item ${currentItem ? "active" : ""} ${
-          active && !currentItem && !hubOnly ? "ancestor" : ""
-        } ${planned ? "disabled" : ""}`}
-        disabled={planned}
-        title={planned ? "Not in this desktop pass" : undefined}
-        onClick={() => {
-          if (!planned) navigate(active ? item.href : recallRoute(item.href, item.href));
-        }}
-      >
-        <NavIcon name={item.icon ?? "overview"} className="shell-nav-icon" />
-        <span className="shell-nav-label">{hubOnly ? "Overview" : item.label}</span>
-        {children.length && !planned ? (
-          <span className={`shell-nav-chevron ${active ? "open" : ""}`}>
-            <NavIcon name="chevron" />
-          </span>
-        ) : null}
-      </button>
-      {active && children.length
-        ? children.map((child, index) => (
-            <NavChild
-              key={child.href}
-              item={child}
-              pathname={pathname}
-              search={search}
-              prevSection={index > 0 ? children[index - 1]?.section : undefined}
-            />
-          ))
-        : null}
+      )}
     </div>
   );
 }
 
 /* ---- Sidebar ----
-   One sidebar for the active module (chosen in the titlebar). A module with a single
+   One sidebar for the active module. A module with a single
    hub item lists that hub's children; Intune groups its items by section. */
 
-const SECTION_ORDER = ["Workspace", "Get Started", "Manage", "Library", "Tools"];
+const SECTION_ORDER = ["Workspace", "Manage", "Library", "Get Started", "Tools"];
 
 function moduleSections(nav: NavItem[]): Array<[string, NavItem[]]> {
   const sections = new Map<string, NavItem[]>();
@@ -409,6 +251,8 @@ function accountInitials(accountName: string | null): string {
 
 export function AppShell({
   children,
+  tenantSwitcher,
+  onPortfolio,
   route,
   accountName,
   organizationName,
@@ -437,6 +281,8 @@ export function AppShell({
   onCompareClientSnapshots,
 }: {
   children: ReactNode;
+  tenantSwitcher: ReactNode;
+  onPortfolio: () => void;
   route: AppRoute;
   accountName: string | null;
   organizationName: string | null;
@@ -463,12 +309,17 @@ export function AppShell({
   onDismissSnapshotIssues?: () => void;
   onSnoozeClientStale?: (days: number) => void;
   onCompareClientSnapshots?: () => void;
-  /** Tenant objects the titlebar search can match. */
 }) {
   const { pathname, search } = route;
   const onAppSettings = pathname === APP_SETTINGS_PATH;
   const activeModule = NAV_MODULES.find((module) => module.id === moduleForPath(pathname)) ?? NAV_MODULES[0];
   const hub = activeModule.nav.length === 1 && activeModule.nav[0].children?.length ? activeModule.nav[0] : null;
+
+  const match = onAppSettings ? undefined : matchingNavItems(pathname, search, ALL_NAV)[0];
+  // Bare module and inventory routes open the same page as their first child.
+  const page = match && (match === hub || match.href === "/intune/devices" || match.href === "/intune/apps")
+    ? match.children?.[0]?.href ?? match.href
+    : match?.href ?? "";
 
   // Remember this route for its module and every nav row it sits under (see navMemory).
   const searchText = search.toString();
@@ -477,14 +328,20 @@ export function AppShell({
     const keys = [moduleKey(activeModule.id)];
     const walk = (items: NavItem[]) =>
       items.forEach((item) => {
-        if (isActive(pathname, search, item)) keys.push(item.href);
+        if (containsPage(item, page)) keys.push(item.href);
         walk(item.children ?? []);
       });
     walk(activeModule.nav);
     rememberRoute(keys, searchText ? `${pathname}?${searchText}` : pathname);
-    // `search` is a new object each render; `searchText` is its value.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname, searchText, onAppSettings, activeModule]);
+  }, [pathname, searchText, page, onAppSettings, activeModule]);
+
+  useEffect(() => {
+    const nav = document.getElementById("client-pages");
+    const current = nav?.querySelector("[aria-current=page]");
+    const group = current?.closest(".shell-nav-group > .shell-nav-branch");
+    const target = group && nav && group.clientHeight <= nav.clientHeight ? group : current;
+    target?.scrollIntoView({ block: "nearest" });
+  }, [page]);
 
   const [panelCollapsed, setPanelCollapsedState] = useState(() => loadPanelCollapsed());
   const setPanelCollapsed = (next: boolean | ((current: boolean) => boolean)) => {
@@ -499,17 +356,19 @@ export function AppShell({
   const [chat, setChat] = useState<"closed" | "open" | "collapsed">("closed");
   const tenantChat = useTenantChat();
 
-  const [openMenu, setOpenMenu] = useState<"client" | "account" | null>(null);
+  type Menu = "client" | "account" | "modules";
+  const [openMenu, setOpenMenu] = useState<Menu | null>(null);
+  const moduleMenuRef = useRef<HTMLDivElement | null>(null);
   const clientMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
-  const toggleMenu = (menu: "client" | "account") =>
+  const toggleMenu = (menu: Menu) =>
     setOpenMenu((open) => (open === menu ? null : menu));
   const clientName = clientContainer?.manifest?.name ?? null;
   const clientActive = Boolean(clientContainer?.active && clientName);
 
   useEffect(() => {
     if (!openMenu) return;
-    const ref = openMenu === "client" ? clientMenuRef : accountMenuRef;
+    const ref = openMenu === "client" ? clientMenuRef : openMenu === "modules" ? moduleMenuRef : accountMenuRef;
     const onPointer = (event: MouseEvent) => {
       if (!ref.current?.contains(event.target as Node)) setOpenMenu(null);
     };
@@ -525,299 +384,191 @@ export function AppShell({
   }, [openMenu]);
 
   const { theme, toggle: toggleTheme } = useTheme();
-  const { density, setDensity } = useDensity();
+  const { density, setDensity } = useDensity("compact");
 
   return (
     <div className="shell">
-      <header className="shell-titlebar">
-        <div className="shell-titlebar-brand">
-          <button
-            type="button"
-            className="axis-btn axis-btn-ghost axis-btn-icon shell-sidebar-toggle"
-            aria-label={panelCollapsed ? "Show sidebar" : "Hide sidebar"}
-            aria-pressed={!panelCollapsed}
-            title={panelCollapsed ? "Show sidebar" : "Hide sidebar"}
-            onClick={() => setPanelCollapsed((collapsed) => !collapsed)}
-          >
-            <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
-            </svg>
-          </button>
-          <span className="shell-mark" aria-hidden="true">
-            AX
-          </span>
-          <nav className="shell-modules" aria-label="Modules">
-            {NAV_MODULES.map((module) => {
-              const isCurrent = !onAppSettings && module.id === activeModule.id;
-              return (
-                <button
-                  key={module.id}
-                  type="button"
-                  className={`shell-module${isCurrent ? " is-active" : ""}`}
-                  aria-current={isCurrent ? "page" : undefined}
-                  onClick={() =>
-                    navigate(isCurrent ? module.nav[0].href : recallRoute(moduleKey(module.id), module.nav[0].href))
-                  }
-                >
-                  {module.label}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-        <GlobalSearch />
-        <div className="shell-titlebar-actions">
-          <div className="shell-client" ref={clientMenuRef}>
+      <div className="shell-body">
+        <aside className={`shell-context${panelCollapsed ? " is-collapsed" : ""}`} aria-label={`${activeModule.label} navigation`}>
+          <div className="shell-context-head">
+            <strong className="shell-wordmark">Axis</strong>
             <button
               type="button"
-              className={`shell-client-switch${clientActive ? " is-active" : ""}${
-                clientContainer?.tenantMismatch ? " is-mismatch" : ""
-              }`}
-              disabled={clientContainerBusy}
-              aria-haspopup="menu"
-              aria-expanded={openMenu === "client"}
-              title={
-                clientActive
-                  ? `${clientName}${clientContainer?.root ? `\n${clientContainer.root}` : ""}`
-                  : "Open or create a client container"
-              }
-              onClick={() => toggleMenu("client")}
+              className="axis-btn axis-btn-ghost shell-back-portfolio"
+              aria-label="Back to Portfolio"
+              title="Back to Portfolio"
+              onClick={onPortfolio}
             >
-              <span className="shell-client-dot" aria-hidden="true" />
-              <span className="shell-client-label">{clientActive ? clientName : "No client"}</span>
-              <span className="shell-client-chevron" aria-hidden="true">
-                ▾
-              </span>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <path d="M14 8H2M7 3L2 8l5 5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>Portfolio</span>
             </button>
-            {openMenu === "client" ? (
-              <div className="shell-client-menu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={clientContainerBusy}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenClientContainer?.();
-                  }}
-                >
-                  Open container…
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={clientContainerBusy}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onCreateClientContainer?.();
-                  }}
-                >
-                  Create container…
-                </button>
-                {clientActive ? (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={clientContainerBusy || clientContainer?.tenantMismatch}
-                      title={
-                        clientContainer?.tenantMismatch
-                          ? "Signed-in tenant does not match this container"
-                          : undefined
-                      }
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onExportClientSnapshot?.();
-                      }}
-                    >
-                      Export snapshot
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onCompareClientSnapshots?.();
-                      }}
-                    >
-                      Compare & restore…
-                    </button>
-                    {clientContainer?.root ? (
+            <button
+              type="button"
+              className="axis-btn axis-btn-ghost axis-btn-icon shell-sidebar-toggle"
+              aria-label={panelCollapsed ? "Expand navigation" : "Collapse navigation"}
+              aria-expanded={!panelCollapsed} aria-controls="client-pages"
+              title={panelCollapsed ? "Expand navigation" : "Collapse navigation"}
+              onClick={() => setPanelCollapsed((collapsed) => !collapsed)}
+            >
+              <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              </svg>
+            </button>
+          </div>
+          <div className="shell-client-context">
+            {tenantSwitcher}
+            <div className="shell-client" ref={clientMenuRef}>
+              <button
+                type="button"
+                className={`shell-client-switch${clientActive ? " is-active" : ""}${
+                  clientContainer?.tenantMismatch ? " is-mismatch" : ""
+                }`}
+                disabled={clientContainerBusy}
+                aria-label={clientActive ? `Client folder · ${clientName}` : "Open or create a client folder"}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "client"}
+                title={
+                  clientActive
+                    ? `${clientName}${clientContainer?.root ? `\n${clientContainer.root}` : ""}`
+                    : "Open or create a client container"
+                }
+                onClick={() => toggleMenu("client")}
+              >
+                <span className="shell-client-dot" aria-hidden="true" />
+                <span className="shell-client-label">{clientActive ? clientName : "No client folder"}</span>
+                <span className="shell-client-chevron" aria-hidden="true">
+                  ▾
+                </span>
+              </button>
+              {openMenu === "client" ? (
+                <div className="shell-client-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={clientContainerBusy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenClientContainer?.();
+                    }}
+                  >
+                    Open container…
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={clientContainerBusy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onCreateClientContainer?.();
+                    }}
+                  >
+                    Create container…
+                  </button>
+                  {clientActive ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={clientContainerBusy || clientContainer?.tenantMismatch}
+                        title={
+                          clientContainer?.tenantMismatch
+                            ? "Signed-in tenant does not match this container"
+                            : undefined
+                        }
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onExportClientSnapshot?.();
+                        }}
+                      >
+                        Export snapshot
+                      </button>
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => {
                           setOpenMenu(null);
-                          void openExternalUrl(clientContainer.root!);
+                          onCompareClientSnapshots?.();
                         }}
                       >
-                        Open folder
+                        Compare & restore…
                       </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={clientContainerBusy}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onCloseClientContainer?.();
-                      }}
-                    >
-                      Close container
-                    </button>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-          <span
-            className={`shell-session-badge ${mode === "read" ? "is-readonly" : "is-admin"}`}
-            title={mode === "read" ? "Write actions are disabled" : "Write actions are enabled"}
-          >
-            {mode === "read" ? "Read-only" : "Read & Write"}
-          </span>
-          <ThrottleIndicator />
-          <TaskTracker />
-          {tenantChat ? (
-          <button
-            type="button"
-            className={`axis-btn axis-btn-ghost axis-btn-icon${chat === "open" ? " is-on" : ""}`}
-            aria-pressed={chat === "open"}
-            aria-label="Tenant chat"
-            title="Tenant chat"
-            onClick={() => setChat(chat === "open" ? "collapsed" : "open")}
-          >
-            <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
-            </svg>
-          </button>
-          ) : null}
-          <div className="shell-view-toggles" role="group" aria-label="View">
-            <button
-              type="button"
-              className={`axis-btn axis-btn-ghost axis-btn-icon${density === "compact" ? " is-on" : ""}`}
-              aria-pressed={density === "compact"}
-              aria-label="Compact view"
-              title={density === "compact" ? "Compact view on" : "Compact view off"}
-              onClick={() => setDensity(density === "compact" ? "comfortable" : "compact")}
-            >
-              <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                {density === "compact" ? (
-                  <path d="M4 5h16M4 9h16M4 13h16M4 17h16" />
-                ) : (
-                  <path d="M4 6h16M4 12h16M4 18h16" />
-                )}
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="axis-btn axis-btn-ghost axis-btn-icon"
-              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              onClick={toggleTheme}
-            >
-              <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                {theme === "dark" ? (
-                  <path d="M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-                ) : (
-                  <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-                )}
-              </svg>
-            </button>
-          </div>
-          <div className="shell-account" ref={accountMenuRef}>
-            <button
-              type="button"
-              className="shell-account-button"
-              aria-haspopup="menu"
-              aria-expanded={openMenu === "account"}
-              aria-label="Account"
-              title={[organizationName, accountName].filter(Boolean).join("\n") || "Account"}
-              onClick={() => toggleMenu("account")}
-            >
-              {accountInitials(accountName)}
-            </button>
-            {openMenu === "account" ? (
-              <div className="shell-client-menu shell-account-menu" role="menu">
-                <div className="shell-account-who">
-                  <span className="shell-session-org">{organizationName ?? "Signed in"}</span>
-                  <span className="shell-session-user">{accountName ?? ""}</span>
+                      {clientContainer?.root ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            void openExternalUrl(clientContainer.root!);
+                          }}
+                        >
+                          Open folder
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={clientContainerBusy}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onCloseClientContainer?.();
+                        }}
+                      >
+                        Close container
+                      </button>
+                    </>
+                  ) : null}
                 </div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={contextSwapBusy}
-                  title={
-                    usesGraphSignIn
-                      ? mode === "read"
-                        ? "Sign in again for Read & Write permissions"
-                        : "Sign in again for read-only permissions"
-                      : mode === "read"
-                        ? "Switch to the saved Read & Write app for this tenant"
-                        : "Switch to the saved read-only app for this tenant"
-                  }
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSwapContext();
-                  }}
-                >
-                  {mode === "read" ? "Switch to Read & Write" : "Switch to read-only"}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    navigate(APP_SETTINGS_PATH);
-                  }}
-                >
-                  Settings
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSignOut();
-                  }}
-                >
-                  Sign out
-                </button>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
+            <GlobalSearch />
+            <div className="shell-module-picker" ref={moduleMenuRef}>
+              <button type="button" className="shell-module-trigger" aria-expanded={openMenu === "modules"}
+                aria-label={`Switch module · ${activeModule.label}`} title={`Switch module · ${activeModule.label}`}
+                onClick={() => toggleMenu("modules")}>
+                <NavIcon name={activeModule.nav[0].icon ?? "overview"} />
+                <span>{activeModule.label}</span>
+                <NavIcon name="chevron" className="shell-module-chevron" />
+              </button>
+              {openMenu === "modules" ? (
+                <nav className="shell-modules" aria-label="Modules">
+                  {NAV_MODULES.map((module) => {
+                    const isCurrent = !onAppSettings && module.id === activeModule.id;
+                    return (
+                      <button
+                        key={module.id}
+                        type="button"
+                        className={`shell-module${isCurrent ? " is-active" : ""}`}
+                        aria-current={isCurrent ? "page" : undefined}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          navigate(isCurrent ? module.nav[0].href : recallRoute(moduleKey(module.id), module.nav[0].href));
+                        }}
+                      >
+                        {module.label}
+                      </button>
+                    );
+                  })}
+                </nav>
+              ) : null}
+            </div>
           </div>
-        </div>
-      </header>
-
-      <div className="shell-body">
-        {panelCollapsed ? null : (
-          <aside className="shell-context" aria-label={`${activeModule.label} navigation`}>
-            <nav className="shell-rail-nav">
-              {hub ? (
-                <>
-                  <NavTopItem item={hub} pathname={pathname} search={search} hubOnly />
-                  {(hub.children ?? []).map((child, index, siblings) => (
-                    <NavChild
-                      key={child.href}
-                      item={child}
-                      pathname={pathname}
-                      search={search}
-                      prevSection={index > 0 ? siblings[index - 1]?.section : undefined}
-                    />
-                  ))}
-                </>
-              ) : (
-                moduleSections(activeModule.nav).map(([section, items]) => (
-                  <div key={section} className="shell-nav-group">
-                    {section !== "Workspace" ? <p className="shell-nav-section">{section}</p> : null}
-                    {items.map((item) => (
-                      <NavTopItem key={item.href} item={item} pathname={pathname} search={search} />
-                    ))}
-                  </div>
-                ))
-              )}
-            </nav>
+          <nav className="shell-rail-nav" id="client-pages" aria-label="Workspace pages">
+            {moduleSections(hub?.children ?? activeModule.nav).map(([section, items]) => (
+              <div key={section} className="shell-nav-group">
+                {section !== "Workspace" && section !== "Overview" && <h2 className="shell-nav-section">{section}</h2>}
+                {items.map((item) => (
+                  <NavBranch key={item.href} item={item} page={page}
+                    expandRail={panelCollapsed ? () => setPanelCollapsed(false) : undefined} />
+                ))}
+              </div>
+            ))}
+          </nav>
+          <footer className="shell-client-footer">
             <button
               type="button"
+              title="Settings" aria-label="Settings"
               className={`shell-nav-item shell-nav-settings${onAppSettings ? " active" : ""}`}
               aria-current={onAppSettings ? "page" : undefined}
               onClick={() => navigate(APP_SETTINGS_PATH)}
@@ -825,9 +576,131 @@ export function AppShell({
               <RailIcon path={RAIL_SETTINGS_ICON} />
               <span className="shell-nav-label">Settings</span>
             </button>
-          </aside>
-        )}
-
+            <div className="shell-client-status">
+              <span
+                className={`shell-session-badge ${mode !== "admin" ? "is-readonly" : "is-admin"}`}
+                title={mode !== "admin" ? "Write actions are disabled" : "Write actions are enabled"}
+              >
+                <span>{mode === "discovery" ? "Discovery" : mode === "read" ? "Read-only" : "Read & Write"}</span>
+                <abbr title={mode === "discovery" ? "Discovery" : mode === "read" ? "Read-only" : "Read & Write"}>
+                  {mode === "discovery" ? "Disc" : mode === "read" ? "RO" : "RW"}
+                </abbr>
+              </span>
+              <ThrottleIndicator />
+              <TaskTracker />
+            </div>
+            <div className="shell-client-tools">
+              {tenantChat ? (
+                <button
+                  type="button"
+                  className={`axis-btn axis-btn-ghost axis-btn-icon${chat === "open" ? " is-on" : ""}`}
+                  aria-pressed={chat === "open"}
+                  aria-label="Tenant chat"
+                  title="Tenant chat"
+                  onClick={() => setChat(chat === "open" ? "collapsed" : "open")}
+                >
+                  <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
+                  </svg>
+                </button>
+              ) : null}
+              <div className="shell-view-toggles" role="group" aria-label="View">
+                <button
+                  type="button"
+                  className={`axis-btn axis-btn-ghost axis-btn-icon${density === "compact" ? " is-on" : ""}`}
+                  aria-pressed={density === "compact"}
+                  aria-label="Compact view"
+                  title={density === "compact" ? "Compact view on" : "Compact view off"}
+                  onClick={() => setDensity(density === "compact" ? "comfortable" : "compact")}
+                >
+                  <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                    {density === "compact" ? (
+                      <path d="M4 5h16M4 9h16M4 13h16M4 17h16" />
+                    ) : (
+                      <path d="M4 6h16M4 12h16M4 18h16" />
+                    )}
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="axis-btn axis-btn-ghost axis-btn-icon"
+                  aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                  title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                  onClick={toggleTheme}
+                >
+                  <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {theme === "dark" ? (
+                      <path d="M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+                    ) : (
+                      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+                    )}
+                  </svg>
+                </button>
+              </div>
+              <div className="shell-account" ref={accountMenuRef}>
+                <button
+                  type="button"
+                  className="shell-account-button"
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu === "account"}
+                  aria-label="Account"
+                  title={[organizationName, accountName].filter(Boolean).join("\n") || "Account"}
+                  onClick={() => toggleMenu("account")}
+                >
+                  {accountInitials(accountName)}
+                </button>
+                {openMenu === "account" ? (
+                  <div className="shell-client-menu shell-account-menu" role="menu">
+                    <div className="shell-account-who">
+                      <span className="shell-session-org">{organizationName ?? "Signed in"}</span>
+                      <span className="shell-session-user">{accountName ?? ""}</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={contextSwapBusy}
+                      title={
+                        usesGraphSignIn
+                          ? mode !== "admin"
+                            ? "Sign in again for Read & Write permissions"
+                            : "Sign in again for read-only permissions"
+                          : mode !== "admin"
+                            ? "Switch to the saved Read & Write app for this tenant"
+                            : "Switch to the saved read-only app for this tenant"
+                      }
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onSwapContext();
+                      }}
+                    >
+                      {mode !== "admin" ? "Switch to Read & Write" : "Switch to read-only"}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        navigate(APP_SETTINGS_PATH);
+                      }}
+                    >
+                      Settings
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onSignOut();
+                      }}
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </footer>
+        </aside>
       <div className="shell-workspace">
         {mode === "read" && readOnlyScopeExceedsRequest ? (
           <ScopeBanner
@@ -839,6 +712,10 @@ export function AppShell({
             Microsoft Graph Command Line Tools
             {exceededWriteScopes.length ? <> ({exceededWriteScopes.join(", ")})</> : null}. The UI
             stays locked down so no write actions can run.
+          </ScopeBanner>
+        ) : mode === "discovery" ? (
+          <ScopeBanner variant="info" dismissKey={SHELL_BANNER_DISMISS_KEYS.readonlyInfo}>
+            <strong>Discovery mode.</strong> Usage reports are included. Write actions and device recovery are disabled.
           </ScopeBanner>
         ) : mode === "read" ? (
           <ScopeBanner variant="info" dismissKey={SHELL_BANNER_DISMISS_KEYS.readonlyInfo}>
@@ -924,6 +801,7 @@ export function AppShell({
               updateStatus={updateStatus}
               onAutoCheckChange={onAutoCheckChange}
               onCheckForUpdate={onCheckForUpdate}
+              onViewActivity={() => navigate("/intune/activity")}
             />
           ) : (
             children

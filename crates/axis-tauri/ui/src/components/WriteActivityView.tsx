@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { IntuneAuditEvent, UndoOutcome, WriteLogEntry } from "../types/glance";
+import { auditActor, auditEventKey, type IntuneAuditEvent, type UndoOutcome, type WriteLogEntry } from "../types/glance";
 import { hrefWithParam, navigate } from "../lib/route";
 import { listIntuneAuditEvents, listWriteLog, saveTextFile, undoWrite } from "../lib/tauri";
 import { READ_ONLY_WRITE_HINT, useReadOnly } from "../lib/readOnly";
+import { fromPolicySet } from "../lib/assignmentSummary";
+import { formatCatalogSettingRows } from "../lib/catalogSettingDisplay";
+import { requestObjectRefresh } from "../lib/inspectorCache";
 import { SettingValueDiff } from "./workbench/SettingValueDiff";
+import { CloseButton } from "./ui/CloseButton";
+import { PageHeader } from "./ui/PageChrome";
 import {
   CompactObjectList,
   InspectorEmpty,
@@ -17,20 +22,66 @@ type ActivitySource = "axis" | "intune";
 const RESULT_OPTIONS = [
   { value: "all", label: "All results" },
   { value: "success", label: "Success" },
-  { value: "failed", label: "Not success" },
+  { value: "failed", label: "Unsuccessful or unknown" },
 ];
 
 function sourceFilter(pathname: string, search: URLSearchParams, value: ActivitySource) {
   return {
     label: "Source",
     value,
-    onChange: (next: string) =>
-      navigate(hrefWithParam(pathname, search, "source", next === "axis" ? null : next)),
+    onChange: (next: string) => {
+      const params = new URLSearchParams(search);
+      params.delete("event");
+      params.delete("device");
+      navigate(hrefWithParam(pathname, params, "source", next === "axis" ? null : next));
+    },
     options: [
-      { value: "axis", label: "Axis writes (this device)" },
-      { value: "intune", label: "Intune audit log" },
+      { value: "axis", label: "Axis writes" },
+      { value: "intune", label: "Intune audit" },
     ],
   };
+}
+
+function EventNavigation({ ids, selectedId, onSelect }: {
+  ids: string[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+}) {
+  const index = ids.indexOf(selectedId);
+  useEffect(() => {
+    document.querySelector(".workspace-master .device-card.selected")?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
+  return (
+    <nav className="activity-navigation" aria-label="Browse filtered events">
+      <button type="button" className="axis-btn" disabled={index <= 0} onClick={() => onSelect(ids[index - 1])}>← Previous</button>
+      <span className="muted" aria-live="polite">
+        {index < 0 ? "Outside current filter" : `${index + 1} of ${ids.length}`}
+      </span>
+      <button type="button" className="axis-btn" disabled={index < 0 || index >= ids.length - 1} onClick={() => onSelect(ids[index + 1])}>Next →</button>
+    </nav>
+  );
+}
+
+type ChangeRow = { label: string; before: string; after: string };
+
+function ChangeTable({ rows, requested = false }: {
+  rows: ChangeRow[];
+  requested?: boolean;
+}) {
+  return (
+    <table className="axis-table activity-changes">
+      <thead><tr><th>Property</th><th>Before</th><th>{requested ? "Requested" : "After"}</th></tr></thead>
+      <tbody>
+        {rows.map((row, index) => (
+          <tr key={index}>
+            <th scope="row">{row.label}</th>
+            <td>{row.before}</td>
+            <td>{row.after}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }
 
 async function saveJson(name: string, title: string, body: Record<string, unknown>) {
@@ -63,7 +114,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function objectName(entry: WriteLogEntry): string | null {
-  for (const source of [entry.before, entry.requestBody]) {
+  for (const source of [entry.before, entry.requestBody, entry.after]) {
     if (isRecord(source)) {
       // Exchange (Defender for Office) objects are PascalCase.
       const name = source.displayName ?? source.name ?? source.Name ?? source.DomainName ?? source.Identity;
@@ -77,6 +128,7 @@ const looksLikeId = (value: string) => /^[0-9a-f-]{20,}$/i.test(value) || value.
 
 /** "Update configurationPolicies", "Delete mobileApps", "wipe managedDevices" … from method + path. */
 function entryTitle(entry: WriteLogEntry): string {
+  if (entry.recovery?.kind === "settings") return `Removed ${entry.recovery.rows.length} setting${entry.recovery.rows.length === 1 ? "" : "s"}`;
   if (entry.path === "/$batch") return "Batch request";
   // Exchange and Security & Compliance writes are logged as /{exchange|compliance}/{cmdlet}/{identity}.
   if (entry.version === "exchange" || entry.version === "compliance") return entry.path.split("/")[2] ?? entry.path;
@@ -92,27 +144,65 @@ function entryTitle(entry: WriteLogEntry): string {
 }
 
 function entryHaystack(entry: WriteLogEntry): string {
-  return [entryTitle(entry), objectName(entry), entry.path, entry.method, entry.actor, entry.operation, entry.error]
+  return [entryTitle(entry), objectName(entry), entry.id, entry.path, entry.method, entry.actor, entry.operation, entry.error,
+    ...(isRecord(entry.requestBody) ? Object.keys(entry.requestBody) : [])]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
 }
 
 function display(value: unknown): string {
-  if (value === undefined) return "—";
-  if (typeof value === "string") return value.trim() || "—";
-  return JSON.stringify(value);
+  if (value === undefined) return "Not recorded";
+  if (typeof value !== "string") return JSON.stringify(value, null, 2);
+  if (/^\s*[[{]/.test(value)) {
+    try { return JSON.stringify(JSON.parse(value), null, 2); } catch { /* Truncated or plain text. */ }
+  }
+  return value || '""';
 }
 
-/** Top-level fields a PATCH or PUT sent, against what the object held before. */
+function catalogDiff(before: unknown, after: unknown): ChangeRow[] {
+  if (!Array.isArray(before) || !Array.isArray(after)) return [];
+  const index = (values: unknown[]) => {
+    const rows = formatCatalogSettingRows(values.filter(isRecord));
+    const map = new Map(rows.map((row) => [row.definitionId, row]));
+    // Repeated or unrecognised instances need the original arrays to avoid mismatching settings.
+    return map.size === values.length && !map.has("") ? map : null;
+  };
+  const oldSettings = index(before);
+  const newSettings = index(after);
+  if (!oldSettings || !newSettings) return [];
+  const changes: ChangeRow[] = [];
+  for (const id of new Set([...oldSettings.keys(), ...newSettings.keys()])) {
+    const oldRow = oldSettings.get(id);
+    const newRow = newSettings.get(id);
+    if (oldRow?.valueSummary === newRow?.valueSummary) continue;
+    changes.push({
+      label: newRow?.displayName || oldRow?.displayName || id,
+      before: oldRow?.valueSummary ?? "Not configured",
+      after: newRow?.valueSummary ?? "Removed",
+    });
+  }
+  return changes;
+}
+
 function fieldDiff(entry: WriteLogEntry) {
-  if (entry.method !== "PATCH" && entry.method !== "PUT") return [];
-  if (!isRecord(entry.requestBody) || !isRecord(entry.before)) return [];
-  const before = entry.before;
-  return Object.entries(entry.requestBody)
-    .filter(([key]) => !key.startsWith("@odata"))
-    .filter(([key, value]) => JSON.stringify(before[key]) !== JSON.stringify(value))
-    .map(([key, value]) => ({ label: key, before: display(before[key]), after: display(value) }));
+  const recorded: ChangeRow[] = [];
+  const requested: ChangeRow[] = [];
+  const before = isRecord(entry.before) ? entry.before : {};
+  const after = entry.ok && isRecord(entry.after) ? entry.after : {};
+  if (!entry.recovery && isRecord(entry.requestBody)) {
+    for (const [key, value] of Object.entries(entry.requestBody)) {
+      if (key.startsWith("@odata")) continue;
+      const confirmed = Object.prototype.hasOwnProperty.call(after, key);
+      const next = confirmed ? after[key] : value;
+      if (JSON.stringify(before[key]) === JSON.stringify(next) && JSON.stringify(next) === JSON.stringify(value)) continue;
+      const rows = confirmed ? recorded : requested;
+      const settings = key === "settings" ? catalogDiff(before[key], next) : [];
+      if (settings.length) rows.push(...settings);
+      else rows.push({ label: key, before: display(before[key]), after: display(next) });
+    }
+  }
+  return { recorded, requested };
 }
 
 function JsonBlock({ title, value }: { title: string; value: unknown }) {
@@ -127,16 +217,24 @@ function JsonBlock({ title, value }: { title: string; value: unknown }) {
   );
 }
 
-const LINK_BUTTON = { background: "none", border: 0, padding: 0, font: "inherit", cursor: "pointer" } as const;
-
 /** What undo will write, in plain words. */
 function undoSummary(entry: WriteLogEntry): string {
+  if (entry.recovery?.kind === "settings") {
+    return "Restore only the removed settings to the current policy. Later edits stay in place. Recovery stops if any removed setting is already configured again.";
+  }
+  if (entry.recovery?.kind === "recreate") {
+    if (entry.recovery.collection === "/identity/conditionalAccess/policies") {
+      return "Create a disabled Conditional Access policy with a new ID. Review its saved conditions and controls before enabling it.";
+    }
+    return "Create an unassigned copy with a new ID. Assignments, policy set membership and links to the deleted object must be restored separately.";
+  }
   if (entry.createdId) return "Undo deletes the object this write created.";
   if (entry.path.split("?")[0].endsWith("/assign")) {
-    const previous = isRecord(entry.before) && Array.isArray(entry.before.value) ? entry.before.value.length : 0;
+    const previous = isRecord(entry.before) && Array.isArray(entry.before.value)
+      ? entry.before.value.filter((row) => isRecord(row) && !fromPolicySet(row)).length : 0;
     return previous
-      ? `Undo puts back the ${previous} assignment${previous === 1 ? "" : "s"} the object had before.`
-      : "Undo puts back the object’s previous assignments, which were none.";
+      ? `Undo puts back the ${previous} direct assignment${previous === 1 ? "" : "s"} the object had before.`
+      : "Undo clears direct assignments. Policy set assignments stay in place.";
   }
   const fields = isRecord(entry.requestBody)
     ? Object.keys(entry.requestBody).filter((key) => !key.startsWith("@odata")).length
@@ -157,6 +255,8 @@ function UndoPanel({
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<UndoOutcome | null>(null);
   const [done, setDone] = useState(false);
+  const [review, setReview] = useState(false);
+  const recovery = entry.recovery;
 
   async function run(force: boolean) {
     setBusy(true);
@@ -165,6 +265,9 @@ function UndoPanel({
       setOutcome(result);
       if (result.ok) {
         setDone(true);
+        if (recovery?.kind === "settings" && isRecord(entry.before) && typeof entry.before.id === "string") {
+          requestObjectRefresh(entry.before.id);
+        }
         onUndone();
       }
     } catch (error) {
@@ -184,7 +287,7 @@ function UndoPanel({
       {entry.undoes ? (
         <p className="muted" style={{ margin: 0, fontSize: "0.8125rem" }}>
           This write undid{" "}
-          <button type="button" className="axis-link" style={LINK_BUTTON} onClick={() => onSelect(entry.undoes!)}>
+          <button type="button" className="axis-link" onClick={() => onSelect(entry.undoes!)}>
             an earlier write
           </button>
           .
@@ -193,7 +296,7 @@ function UndoPanel({
       {entry.undoneBy ? (
         <p className="muted" style={{ margin: 0, fontSize: "0.8125rem" }}>
           Undone by{" "}
-          <button type="button" className="axis-link" style={LINK_BUTTON} onClick={() => onSelect(entry.undoneBy!)}>
+          <button type="button" className="axis-link" onClick={() => onSelect(entry.undoneBy!)}>
             a later write
           </button>
           .
@@ -205,7 +308,7 @@ function UndoPanel({
   if (done) {
     return (
       <div className="axis-alert axis-alert-info">
-        Undone. The reverse write is at the top of the list.
+        {review ? "Recovery completed. The new write is linked in the activity log." : "Undone. The reverse write is at the top of the list."}
       </div>
     );
   }
@@ -218,6 +321,41 @@ function UndoPanel({
             {entry.undoBlocked}
           </p>
         ) : null}
+      </section>
+    );
+  }
+
+  if (recovery) {
+    const payload = recovery.kind === "settings" ? recovery.rows : recovery.body;
+    const rows = recovery.kind === "settings" ? recovery.rows
+      : Array.isArray(recovery.body.settings) ? recovery.body.settings.filter(isRecord) : [];
+    return (
+      <section className="stack">
+        {links}
+        <strong>{recovery.kind === "settings" ? "Restore removed settings" : "Recreate deleted object"}</strong>
+        <p style={{ margin: 0 }}>{undoSummary(entry)}</p>
+        {review && <>
+          {rows.length > 0 && <div style={{ maxHeight: "18rem", overflow: "auto", overflowWrap: "anywhere" }}>
+            <SettingValueDiff added lines={formatCatalogSettingRows(rows).map((row) => ({
+              label: row.displayName, before: "Not configured", after: row.valueSummary,
+            }))} />
+          </div>}
+          <JsonBlock title={recovery.kind === "settings" ? "Saved settings to restore" : "New object request"} value={payload} />
+          {recovery.kind === "recreate" && <p className="muted">Axis checks for an existing object with the same name or ID before creating a copy.</p>}
+        </>}
+        {outcome?.error && <p role="alert" className="setting-field-error">{outcome.error}</p>}
+        <div className="device-actions">
+          {review && <button type="button" className="axis-btn" disabled={busy} onClick={() => {
+            setReview(false);
+            setOutcome(null);
+          }}>Cancel</button>}
+          <button type="button" className="axis-btn axis-btn-primary" disabled={busy || readOnly}
+            title={readOnly ? READ_ONLY_WRITE_HINT : undefined}
+            onClick={() => review ? void run(false) : setReview(true)}>
+            {busy ? "Recovering…" : !review ? "Review recovery" : recovery.kind === "settings"
+              ? `Restore ${rows.length} setting${rows.length === 1 ? "" : "s"}` : "Create copy"}
+          </button>
+        </div>
       </section>
     );
   }
@@ -269,6 +407,8 @@ function UndoPanel({
 
 function AxisWriteActivity({ pathname, search }: { pathname: string; search: URLSearchParams }) {
   const { query, setQuery } = useListSearchState();
+  const deviceId = search.get("device");
+  useEffect(() => { setQuery(deviceId ?? ""); }, [deviceId, setQuery]);
   const [entries, setEntries] = useState<WriteLogEntry[]>([]);
   const [folder, setFolder] = useState<string | null>(null);
   const [signedIn, setSignedIn] = useState(true);
@@ -302,6 +442,7 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return entries.filter((entry) => {
+      if (resultFilter === "recoverable" && !entry.recovery) return false;
       if (resultFilter === "success" && !entry.ok) return false;
       if (resultFilter === "failed" && entry.ok) return false;
       if (needle && !entryHaystack(entry).includes(needle)) return false;
@@ -310,7 +451,8 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
   }, [entries, query, resultFilter]);
 
   const selected = entries.find((entry) => entry.id === selectedId) ?? null;
-  const diff = selected ? fieldDiff(selected) : [];
+  const diff = useMemo(() => selected ? fieldDiff(selected) : null, [selected]);
+  const select = (id: string) => navigate(hrefWithParam(pathname, search, "event", id || null));
 
   return (
     <WorkspaceSplit
@@ -326,14 +468,15 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
           }
           items={filtered.map((entry) => ({
             id: entry.id,
-            title: `${entry.ok ? "" : "Failed · "}${entry.undoneBy ? "Undone · " : ""}${entry.undoes ? "Undo · " : ""}${entryTitle(entry)}`,
-            meta: [formatRelative(entry.at), objectName(entry), entry.operation, entry.actor]
+            title: [!entry.ok && "Failed", entry.undoneBy && "Undone", entry.undoes && "Undo", objectName(entry), entryTitle(entry)].filter(Boolean).join(" · "),
+            meta: [entry.recovery ? "Recoverable" : null, formatRelative(entry.at), entry.actor, entry.operation,
+              isRecord(entry.requestBody) ? Object.keys(entry.requestBody).filter((k) => !k.startsWith("@odata")).join(", ") : null]
               .filter(Boolean)
               .join(" · "),
             group: entry.at.slice(0, 10),
           }))}
           selectedId={selected?.id ?? null}
-          onSelect={(id) => navigate(hrefWithParam(pathname, search, "event", id || null))}
+          onSelect={select}
           onRefresh={reload}
           loading={loading}
           error={error}
@@ -344,10 +487,10 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
               ? `${filtered.length} shown · newest ${entries.length}`
               : `${filtered.length} write${filtered.length === 1 ? "" : "s"}`
           }
-          searchPlaceholder="Search object, path, actor, or error…"
+          searchPlaceholder="Search object, field, path, actor or error…"
           filters={[
             sourceFilter(pathname, search, "axis"),
-            { label: "Result", value: resultFilter, onChange: setResultFilter, options: RESULT_OPTIONS },
+            { label: "Result", value: resultFilter, onChange: setResultFilter, options: [...RESULT_OPTIONS, { value: "recoverable", label: "Recoverable" }] },
           ]}
           actions={
             <button
@@ -363,17 +506,21 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
       }
       inspector={
         selected ? (
-          <div className="inspector-scroll" style={{ padding: "1rem" }}>
-            <div className="stack">
-              <div>
-                <p className="axis-kicker">{selected.ok ? "Succeeded" : "Failed"}</p>
-                <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.05rem" }}>
-                  {objectName(selected) ?? entryTitle(selected)}
-                </h2>
-                <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.75rem" }}>
-                  {entryTitle(selected)} · {formatRelative(selected.at)} · {new Date(selected.at).toLocaleString()}
-                </p>
-              </div>
+          <div className="stack activity-inspector">
+            <PageHeader
+              platformChips={false}
+              eyebrow={selected.ok ? "Succeeded" : "Failed"}
+              title={objectName(selected) ?? entryTitle(selected)}
+              description={`${entryTitle(selected)} · ${formatRelative(selected.at)} · ${new Date(selected.at).toLocaleString()}`}
+              onRefresh={reload}
+              refreshing={loading}
+              actions={<>
+                <button className="axis-btn" disabled={loading} onClick={reload}>Refresh</button>
+                <CloseButton onClick={() => navigate(hrefWithParam(pathname, search, "event", null))} />
+              </>}
+            />
+            <EventNavigation ids={filtered.map((entry) => entry.id)} selectedId={selected.id} onSelect={select} />
+            <div className="stack inspector-scroll" key={selected.id}>
               <dl className="stat-rows">
                 <div>
                   <dt className="muted">Request</dt>
@@ -400,22 +547,34 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
                     <dd style={{ margin: 0 }}>{selected.status}</dd>
                   </div>
                 ) : null}
+                <div><dt className="muted">Write ID</dt><dd>{selected.id}</dd></div>
               </dl>
               {selected.error ? (
                 <p className="setting-field-error" style={{ margin: 0, fontSize: "0.8125rem", wordBreak: "break-word" }}>
                   {selected.error}
                 </p>
               ) : null}
-              {diff.length > 0 ? (
+              {diff?.recorded.length ? (
                 <section>
-                  <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.8rem" }}>Changed fields</h3>
-                  <SettingValueDiff lines={diff} />
+                  <h3>Recorded values</h3>
+                  <ChangeTable rows={diff.recorded} />
                 </section>
               ) : null}
+              {diff?.requested.length ? (
+                <section>
+                  <h3>{selected.ok ? "Sent to Graph · no recorded result for these fields" : "Requested changes · write failed"}</h3>
+                  <ChangeTable rows={diff.requested} requested />
+                </section>
+              ) : null}
+              {selected.recovery?.kind === "settings" && (
+                <ChangeTable rows={formatCatalogSettingRows(selected.recovery.rows).map((row) => ({
+                  label: row.displayName, before: row.valueSummary, after: "Removed",
+                }))} />
+              )}
               <UndoPanel
                 key={selected.id}
                 entry={selected}
-                onSelect={(id) => navigate(hrefWithParam(pathname, search, "event", id))}
+                onSelect={select}
                 onUndone={reload}
               />
               <JsonBlock title="Sent to Graph" value={selected.requestBody} />
@@ -426,6 +585,8 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
               </p>
             </div>
           </div>
+        ) : selectedId && !loading ? (
+          <p role="status" className="muted">That write is unavailable in the current log. Select another entry.</p>
         ) : (
           <InspectorEmpty label="Select a write to see the request Axis sent, the object as it was before, and any error Graph returned." />
         )
@@ -436,22 +597,14 @@ function AxisWriteActivity({ pathname, search }: { pathname: string; search: URL
 
 /* ── Intune audit log ─────────────────────────────────────────────── */
 
-function actorLabel(event: IntuneAuditEvent): string {
-  return (
-    event.actor.displayName ||
-    event.actor.userPrincipalName ||
-    event.actor.appDisplayName ||
-    "Unknown actor"
-  );
-}
-
 function eventHaystack(event: IntuneAuditEvent): string {
   return [
+    event.id,
     event.activityDisplayName,
     event.category,
     event.result,
     event.operationType,
-    actorLabel(event),
+    auditActor(event),
     ...(event.targetResources ?? []),
     ...(event.changes ?? []).map((change) => change.displayName),
   ]
@@ -491,31 +644,34 @@ function IntuneAuditActivity({ pathname, search }: { pathname: string; search: U
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return events.filter((event) => {
-      if (resultFilter === "success" && event.result !== "Success") return false;
-      if (resultFilter === "failed" && event.result === "Success") return false;
+      if (resultFilter === "success" && event.result?.toLowerCase() !== "success") return false;
+      if (resultFilter === "failed" && event.result?.toLowerCase() === "success") return false;
       if (needle && !eventHaystack(event).includes(needle)) return false;
       return true;
     });
   }, [events, query, resultFilter]);
 
-  const selected = filtered.find((event) => event.id === selectedId) ?? events.find((event) => event.id === selectedId) ?? null;
+  const selected = events.find((event) => auditEventKey(event) === selectedId) ?? null;
+  const select = (id: string) => navigate(hrefWithParam(pathname, search, "event", id || null));
 
   return (
     <WorkspaceSplit
       master={
         <CompactObjectList
           title="Write activity"
-          description="Intune audit log for this tenant. Each row is a create, update, or delete Graph recorded against Intune objects, from any tool or person."
+          description="Intune audit log · Changes from all tools and actors in this tenant."
           items={filtered.map((event) => ({
-            id: event.id,
-            title: event.activityDisplayName,
-            meta: [formatRelative(event.activityDateTime), event.targetResources?.[0], actorLabel(event)]
+            id: auditEventKey(event),
+            title: [event.result?.toLowerCase() !== "success" && event.result,
+              event.targetResources?.[0], event.activityDisplayName].filter(Boolean).join(" · "),
+            meta: [formatRelative(event.activityDateTime), auditActor(event),
+              event.changes?.map((change) => change.displayName).join(", ")]
               .filter(Boolean)
               .join(" · "),
-            group: event.category ?? undefined,
+            group: event.activityDateTime.slice(0, 10),
           }))}
-          selectedId={selected?.id ?? null}
-          onSelect={(id) => navigate(hrefWithParam(pathname, search, "event", id || null))}
+          selectedId={selectedId}
+          onSelect={select}
           onRefresh={reload}
           loading={loading}
           error={error}
@@ -526,7 +682,7 @@ function IntuneAuditActivity({ pathname, search }: { pathname: string; search: U
               ? `${filtered.length} shown · first 250 from last 30 days`
               : `${filtered.length} event${filtered.length === 1 ? "" : "s"}`
           }
-          searchPlaceholder="Search activity, actor, or object…"
+          searchPlaceholder="Search activity, actor, object or field…"
           filters={[
             sourceFilter(pathname, search, "intune"),
             { label: "Result", value: resultFilter, onChange: setResultFilter, options: RESULT_OPTIONS },
@@ -545,22 +701,27 @@ function IntuneAuditActivity({ pathname, search }: { pathname: string; search: U
       }
       inspector={
         selected ? (
-          <div className="inspector-scroll" style={{ padding: "1rem" }}>
-            <div className="stack">
-              <div>
-                <p className="axis-kicker">{selected.category || selected.operationType || "Intune"}</p>
-                <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.05rem" }}>{selected.activityDisplayName}</h2>
-                <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.75rem" }}>
-                  {formatRelative(selected.activityDateTime)}
-                  {selected.activityDateTime
-                    ? ` · ${new Date(selected.activityDateTime).toLocaleString()}`
-                    : ""}
-                </p>
-              </div>
+          <div className="stack activity-inspector">
+            <PageHeader
+              platformChips={false}
+              eyebrow={selected.category || selected.operationType || "Intune"}
+              title={selected.targetResources?.[0] || selected.activityDisplayName}
+              description={(selected.targetResources?.[0] ? selected.activityDisplayName + " · " : "") +
+                formatRelative(selected.activityDateTime) +
+                (selected.activityDateTime ? ` · ${new Date(selected.activityDateTime).toLocaleString()}` : "")}
+              onRefresh={reload}
+              refreshing={loading}
+              actions={<>
+                <button className="axis-btn" disabled={loading} onClick={reload}>Refresh</button>
+                <CloseButton onClick={() => navigate(hrefWithParam(pathname, search, "event", null))} />
+              </>}
+            />
+            <EventNavigation ids={filtered.map(auditEventKey)} selectedId={auditEventKey(selected)} onSelect={select} />
+            <div className="stack inspector-scroll" key={selected.id}>
               <dl className="stat-rows">
                 <div>
                   <dt className="muted">Actor</dt>
-                  <dd style={{ margin: 0 }}>{actorLabel(selected)}</dd>
+                  <dd style={{ margin: 0 }}>{auditActor(selected)}</dd>
                 </div>
                 <div>
                   <dt className="muted">Result</dt>
@@ -578,25 +739,27 @@ function IntuneAuditActivity({ pathname, search }: { pathname: string; search: U
                     <dd style={{ margin: 0 }}>{selected.targetResources.join(", ")}</dd>
                   </div>
                 ) : null}
+                <div><dt className="muted">Event ID</dt><dd>{selected.id}</dd></div>
               </dl>
-              {selected.changes && selected.changes.length > 0 ? (
+              {selected.changes?.length ? (
                 <section>
-                  <h3 style={{ margin: "0 0 0.4rem", fontSize: "0.8rem" }}>Property changes</h3>
-                  <SettingValueDiff
-                    lines={selected.changes.map((change) => ({
-                      label: change.displayName,
-                      before: change.oldValue?.trim() || "—",
-                      after: change.newValue?.trim() || "—",
-                    }))}
-                  />
+                  <h3>Property changes</h3>
+                  <ChangeTable rows={selected.changes.map((change) => ({
+                    label: change.displayName,
+                    before: display(change.oldValue ?? undefined),
+                    after: display(change.newValue ?? undefined),
+                  }))} />
+                  {selected.changes.length >= 40 || selected.changes.some((change) =>
+                    change.oldValue?.endsWith("…") || change.newValue?.endsWith("…")) ? (
+                    <p className="muted">This audit summary may be partial. Axis includes up to 40 changes and shortens long values.</p>
+                  ) : null}
                 </section>
-              ) : (
-                <p className="muted" style={{ margin: 0, fontSize: "0.8125rem" }}>
-                  Intune did not return property diffs for this event. The action itself is still recorded.
-                </p>
-              )}
+              ) : <p className="muted">No before or after values are available for this event.</p>}
+              <JsonBlock title="Recorded event JSON" value={selected} />
             </div>
           </div>
+        ) : selectedId && !loading ? (
+          <p role="status" className="muted">That event is unavailable in the current Intune log. Select another entry or refresh.</p>
         ) : (
           <InspectorEmpty label="Select an audit event to see who changed what, and the property diffs Intune stored." />
         )

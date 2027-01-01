@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSessionRequest } from "../../hooks/useSessionRequest";
 import { fetchRemediationDeviceStatus } from "../../lib/tauri";
-import { readCachedRunStatus, writeCachedRunStatus } from "../../lib/inspectorCache";
+import { clearCachedObject, readCachedRunStatus, writeCachedRunStatus } from "../../lib/inspectorCache";
 import type {
   RemediationDeviceRunState,
   RemediationDeviceStatusReport,
@@ -135,16 +135,16 @@ export function ScriptRunStatus({ kind, scriptId }: { kind: string; scriptId: st
         writeCachedRunStatus(kind, scriptId, response.report);
         setReport(response.report);
         setError(response.error);
-      } else if (!readCachedRunStatus(kind, scriptId)) {
+      } else {
+        clearCachedObject(kind, scriptId);
         setReport(null);
-        setError(response.error);
+        setError(response.error || "Run status unavailable.");
       }
     } catch (err) {
       if (!current()) return;
-      if (!readCachedRunStatus(kind, scriptId)) {
-        setReport(null);
-        setError(err instanceof Error ? err.message : "Failed to load run status.");
-      }
+      clearCachedObject(kind, scriptId);
+      setReport(null);
+      setError(err instanceof Error ? err.message : "Failed to load run status.");
     } finally {
       if (current()) setLoading(false);
     }
@@ -158,6 +158,7 @@ export function ScriptRunStatus({ kind, scriptId }: { kind: string; scriptId: st
       void load(true);
       return;
     }
+    setReport(null);
     setPane("devices");
     void load(false);
   }, [scriptId, kind]);

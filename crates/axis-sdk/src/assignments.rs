@@ -1312,7 +1312,7 @@ async fn assign_autopilot_profile_assignments(
     Ok(())
 }
 
-fn assignment_from_policy_set(row: &Value) -> bool {
+pub(crate) fn assignment_from_policy_set(row: &Value) -> bool {
     row.get("source")
         .and_then(Value::as_str)
         .unwrap_or("")

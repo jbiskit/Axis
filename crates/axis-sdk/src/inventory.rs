@@ -22,12 +22,21 @@ where
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoleCoverage {
+    pub schedules: bool,
+    pub eligibility: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InventoryList<T> {
     pub items: Vec<T>,
     pub truncated: bool,
     pub fetched_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_coverage: Option<RoleCoverage>,
 }
 
 impl<T> InventoryList<T> {
@@ -41,6 +50,7 @@ impl<T> InventoryList<T> {
             truncated,
             fetched_at: Utc::now().to_rfc3339(),
             warning: None,
+            role_coverage: None,
         }
     }
 
@@ -50,6 +60,7 @@ impl<T> InventoryList<T> {
             truncated: false,
             fetched_at: Utc::now().to_rfc3339(),
             warning: None,
+            role_coverage: None,
         }
     }
 

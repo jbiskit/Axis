@@ -10,9 +10,16 @@ const DEVICE_SELECT: &str = "id,deviceName,userPrincipalName,operatingSystem,osV
 pub async fn fetch_managed_device_list(
     access_token: &str,
 ) -> Result<ManagedDeviceList, GraphError> {
+    fetch_managed_device_list_with_limit(access_token, MANAGED_DEVICE_LIST_MAX).await
+}
+
+pub async fn fetch_managed_device_list_with_limit(
+    access_token: &str,
+    max_devices: usize,
+) -> Result<ManagedDeviceList, GraphError> {
     let client = GraphClient::new();
     let path = |size: u32| format!("/deviceManagement/managedDevices?$select={DEVICE_SELECT}&$top={size}");
-    let limit = MANAGED_DEVICE_LIST_MAX + 1;
+    let limit = max_devices.saturating_add(1);
     let mut devices = match client
         .fetch_all_pages::<ManagedDeviceSummary>(access_token, &path(MANAGED_DEVICE_LIST_PAGE_SIZE), "beta", limit)
         .await
@@ -31,9 +38,9 @@ pub async fn fetch_managed_device_list(
         }
     }
 
-    let truncated = devices.len() > MANAGED_DEVICE_LIST_MAX;
+    let truncated = devices.len() > max_devices;
     if truncated {
-        devices.truncate(MANAGED_DEVICE_LIST_MAX);
+        devices.truncate(max_devices);
     }
 
     devices.sort_by_cached_key(|device| device.device_name.to_lowercase());

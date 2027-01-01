@@ -4,7 +4,7 @@ import { useWriteGate, WriteActionButton } from "../../lib/readOnly";
 import { navigate } from "../../lib/route";
 import { importPackJsonDocument, pickJsonFiles, previewPolicySetImport } from "../../lib/tauri";
 import type { PickedJsonFile } from "../../types/inventory";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export type NativeJsonImportCreated = {
   id: string;
@@ -209,14 +209,6 @@ export function NativeJsonImportDialog({
     }
   }, [onClose]);
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) closeDialog();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeDialog, saving]);
-
   const policySets = Boolean(acceptKinds?.includes("policySet"));
   const [queue, setQueue] = useState<DraftRow[]>([]);
   useEffect(() => {
@@ -318,12 +310,7 @@ export function NativeJsonImportDialog({
   }
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) closeDialog();
-      }}
-    >
+    <ModalBackdrop onDismiss={closeDialog} disabled={saving} dirty={!!pasteText || files.length > 0 || rows.length > 0}>
       <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -334,7 +321,7 @@ export function NativeJsonImportDialog({
                 "Choose Axis pack JSON or Graph Export JSON from an object inspector. Objects are created unassigned."}
             </p>
           </div>
-          <CloseButton onClick={closeDialog} disabled={saving} />
+          <ModalClose />
         </div>
 
         <div className="axis-seg" role="tablist" aria-label="Import source" style={{ marginBottom: "0.85rem" }}>
@@ -457,9 +444,7 @@ export function NativeJsonImportDialog({
               setRows(next);
               setQueue(next);
             }}>Check again</button>}
-            <button type="button" className="axis-btn" disabled={saving} onClick={closeDialog}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <WriteActionButton
               type="button"
               className="axis-btn axis-btn-primary"
@@ -476,7 +461,7 @@ export function NativeJsonImportDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 export function CreateClientContainerDialog({
   folderPath,
@@ -21,21 +22,14 @@ export function CreateClientContainerDialog({
   const containerPath = folderName ? joinPath(folderPath, folderName) : "";
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
-      }}
-    >
+    <ModalBackdrop onDismiss={onCancel} disabled={busy} draft={[name, domain]}>
       <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="create-client-title">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Client container</p>
             <h2 id="create-client-title">Create container</h2>
           </div>
-          <button type="button" className="axis-btn" onClick={onCancel} disabled={busy}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
         </div>
         <p className="muted" style={{ margin: 0 }}>
           Axis creates a folder named for this client inside the folder you chose, and stores the
@@ -91,7 +85,7 @@ export function CreateClientContainerDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

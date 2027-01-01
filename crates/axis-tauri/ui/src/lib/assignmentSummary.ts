@@ -3,6 +3,10 @@ import type { AssignmentDraft, AssignmentIntent } from "../types/inventory";
 
 const NULL_ASSIGNMENT_FILTER_ID = "00000000-0000-0000-0000-000000000000";
 
+export function fromPolicySet(row: Record<string, unknown>): boolean {
+  return String(row.source ?? "").toLowerCase() === "policysets";
+}
+
 export function graphHasAllDevicesTarget(assignments: Record<string, unknown>[]): boolean {
   return assignments.some((row) => {
     const target = row.target as Record<string, unknown> | undefined;

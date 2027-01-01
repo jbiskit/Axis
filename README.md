@@ -10,7 +10,9 @@ Microsoft cloud posture console. **Axis** is a **Tauri desktop** app — there i
 | Axis Purview | Planned | |
 | Axis Security | Planned | |
 
-After browser sign-in, the desktop window opens the Intune workspace.
+Axis opens in **Portfolio**. Choose **Tenants** to add a tenant, import saved connections, or sign in to a customer workspace. Use **Back to Portfolio** in the tenant title bar to return without signing out.
+
+**Assessment** runs read-only security, cost, operations and audit checks inside a client or across the tenants in Portfolio scope. Combine checks in **Assessment library**, browse individual checks in **Explore** and investigate results in **Findings**. See the [assessment guide](docs/tenant-reports.md) for access requirements, evidence and exports.
 
 Desktop how-to (auth, env vars, layout): [`crates/axis-tauri/README.md`](crates/axis-tauri/README.md).
 

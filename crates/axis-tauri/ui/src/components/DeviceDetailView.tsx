@@ -1,10 +1,14 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   fetchAppliedPolicySettings,
   fetchManagedDeviceDetail,
   fetchPolicySettingIssues,
   fetchSettingConflictDetails,
+  saveTextFile,
 } from "../lib/tauri";
+import { isMobileAppId } from "../lib/appKinds";
+import { navigate } from "../lib/route";
+import { NavIcon } from "./ui/NavIcon";
 import { catalogConflictValue } from "../lib/catalogSettingDisplay";
 import type {
   DetectedApp,
@@ -19,6 +23,7 @@ import { DeviceActionsBar } from "./devices/DeviceActionsBar";
 import { DeviceBaselineCompare } from "./devices/DeviceBaselineCompare";
 import { ConflictResolutionPanel } from "./devices/ConflictResolutionPanel";
 import { DeviceHardwareDetailsPanel } from "./devices/DeviceHardwareDetailsPanel";
+import { DiscoveryContext } from "../lib/readOnly";
 import { DeviceRecoveryPanel } from "./devices/DeviceRecoveryPanel";
 import { closeThisWindow, popOutObject } from "../lib/popout";
 import { useDebugTools } from "../lib/debugTools";
@@ -95,12 +100,14 @@ function SearchableTableShell({
 export function DeviceDetailView({
   deviceId,
   onClose,
+  onDeleted,
   popout = false,
   cachedEntry,
   onCacheUpdate,
 }: {
   deviceId: string;
   onClose: () => void;
+  onDeleted?: () => void;
   popout?: boolean;
   cachedEntry?: DeviceDetailCacheEntry;
   onCacheUpdate?: (entry: DeviceDetailCacheEntry) => void;
@@ -117,6 +124,9 @@ export function DeviceDetailView({
   const [detectedQuery, setDetectedQuery] = useState("");
   const [groupQuery, setGroupQuery] = useState("");
   const [activeTab, setActiveTab] = useState<DeviceTabId>("details");
+  const [recoverySection, setRecoverySection] = useState<"laps" | "bitlocker">();
+  const [showJson, setShowJson] = useState(false);
+  const discovery = useContext(DiscoveryContext);
   const [expandedPolicyKey, setExpandedPolicyKey] = useState<string | null>(null);
   const [policyDrillLoading, setPolicyDrillLoading] = useState(false);
   const [policyDrillError, setPolicyDrillError] = useState<string | null>(null);
@@ -196,6 +206,8 @@ export function DeviceDetailView({
 
   useEffect(() => {
     setActiveTab("details");
+    setShowJson(false);
+    setRecoverySection(undefined);
     setExpandedPolicyKey(null);
     setPolicyDrillError(null);
     setSettingDetailsKey(null);
@@ -447,19 +459,31 @@ export function DeviceDetailView({
 
   const applied = [...(device.configurationStates ?? []), ...(device.compliancePolicyStates ?? [])];
   const conflictCount = applied.filter((item) => isConflictPolicyState(item.state)).length;
-  const tabs: Array<{ id: DeviceTabId; label: string; count?: number }> = [
-    { id: "details", label: "Device details" },
-    { id: "recovery", label: "Recovery" },
-    { id: "managed-apps", label: "Managed apps", count: device.managedApps?.length ?? 0 },
-    { id: "detected-apps", label: "Detected apps", count: device.detectedApps?.length ?? 0 },
+  const warnings = device.enrichmentWarnings ?? [];
+  const managedUnavailable = warnings.some((text) => /^managed apps/i.test(text));
+  const detectedUnavailable = warnings.some((text) => /^detected apps/i.test(text));
+  const failedApps = device.managedApps.filter((app) => /fail|error/i.test(app.installState ?? "")).length;
+  const problemCount = applied.filter((item) => isProblemPolicyState(item.state)).length;
+  const tabs: Array<{ id: DeviceTabId; label: string; short?: string; count?: number }> = [
+    { id: "details", label: "Details" },
+    { id: "policies", label: "Policies", count: applied.length },
+    { id: "managed-apps", label: "Managed apps", short: "Apps", count: managedUnavailable ? undefined : device.managedApps.length },
+    { id: "detected-apps", label: "Detected apps", short: "Detected", count: detectedUnavailable ? undefined : device.detectedApps.length },
+    ...(!discovery ? [{ id: "recovery" as const, label: "Recovery" }] : []),
     { id: "groups", label: "Groups", count: allGroups.length },
     { id: "baselines", label: "Policy packs" },
-    {
-      id: "policies",
-      label: conflictCount > 0 ? `Policies (${conflictCount} conflict)` : "Policies",
-      count: applied.length,
-    },
   ];
+
+  const deviceJson = () => JSON.stringify(device, (key, value) =>
+    key === "activationLockBypassCode" && value ? "[redacted]" : value, 2);
+
+  const exportDevice = async () => {
+    try {
+      await saveTextFile({ contents: deviceJson(), suggestedName: "axis-device.json", title: "Export device details" });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   return (
     <div className="stack device-inspector">
@@ -512,48 +536,29 @@ export function DeviceDetailView({
         deviceId={device.id}
         deviceName={device.deviceName}
         disabled={loading}
+        onRecovery={discovery ? undefined : (section) => {
+          setRecoverySection(section);
+          setActiveTab("recovery");
+        }}
         onActionMessage={(message, err) => {
           setActionMessage(message);
           setActionError(err ?? null);
         }}
         onDeleted={() => {
           if (popout) void closeThisWindow();
-          else onClose();
+          else (onDeleted ?? onClose)();
         }}
       />
 
       {actionError ? <div className="axis-alert axis-alert-danger">{actionError}</div> : null}
       {actionMessage ? <div className="axis-alert axis-alert-info">{actionMessage}</div> : null}
       {error ? <div className="axis-alert axis-alert-warning">{error}</div> : null}
-      {(device.enrichmentWarnings ?? []).length > 0 ? (
-        <div className="axis-alert axis-alert-warning">
-          <p style={{ margin: 0, fontWeight: 500 }}>Some device enrichment calls failed</p>
-          <ul style={{ margin: "0.4rem 0 0", paddingLeft: "1.1rem" }}>
-            {device.enrichmentWarnings.map((warning) => (
-              <li key={warning}>{warning}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      <div className="signal-row">
-        {[
-          ["Compliance", device.complianceState ?? "unknown"],
-          [
-            "Last sync",
-            device.lastSyncDateTime ? new Date(device.lastSyncDateTime).toLocaleString() : "—",
-          ],
-          ["Hardware", [device.manufacturer, device.model].filter(Boolean).join(" ") || "—"],
-          ["Encrypted", device.isEncrypted == null ? "—" : device.isEncrypted ? "Yes" : "No"],
-        ].map(([label, value]) => (
-          <div key={label} className="axis-panel" style={{ padding: "0.65rem 0.75rem" }}>
-            <p className="muted" style={{ margin: 0, fontSize: "0.625rem", letterSpacing: "0.12em", textTransform: "uppercase" }}>
-              {label}
-            </p>
-            <p style={{ margin: "0.35rem 0 0", fontSize: "0.8125rem", fontWeight: 500 }}>{value}</p>
-          </div>
-        ))}
-      </div>
+      {warnings.length > 0 && (
+        <details className="axis-alert axis-alert-warning">
+          <summary>Some device data is unavailable ({warnings.length})</summary>
+          <ul>{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+        </details>
+      )}
 
       <div className="tab-row" aria-label="Device sections">
         {tabs.map((tab) => (
@@ -561,19 +566,69 @@ export function DeviceDetailView({
             key={tab.id}
             type="button"
             className={`tab-btn ${activeTab === tab.id ? "active" : ""}`}
-            onClick={() => setActiveTab(tab.id)}
+            aria-pressed={activeTab === tab.id}
+            title={tab.label} aria-label={tab.label}
+            onClick={() => { setRecoverySection(undefined); setActiveTab(tab.id); }}
           >
-            {tab.label}
+            {tab.short ? <>
+              <span className="device-tab-long">{tab.label}</span>
+              <span className="device-tab-short">{tab.short}</span>
+            </> : tab.label}
             {typeof tab.count === "number" ? <span className="tab-count">{tab.count}</span> : null}
           </button>
         ))}
+        {!popout && !discovery && (
+          <button type="button" className="tab-btn" title="Open Axis writes for this device"
+            onClick={() => navigate("/intune/activity?device=" + encodeURIComponent(device.id))}>
+            Activity
+          </button>
+        )}
       </div>
       </div>
 
-      <div className="inspector-scroll">
-      {activeTab === "details" ? <DeviceHardwareDetailsPanel device={device} /> : null}
-      {activeTab === "recovery" ? (
+      <div className="inspector-scroll" key={activeTab}>
+      {activeTab === "details" && (
+        <div className="stack device-summary">
+          <dl className="device-vitals">
+            <div><dt>Compliance</dt><dd className={/^(noncompliant|error|failed)$/i.test(device.complianceState ?? "") ? "is-bad" : ""}>
+              {humanizeAppToken(device.complianceState)}</dd></div>
+            <div><dt>Encryption</dt><dd className={device.isEncrypted === false ? "is-warn" : ""}>
+              {device.isEncrypted == null ? "Unreported" : device.isEncrypted ? "On" : "Off"}</dd></div>
+            <div><dt>Last check-in</dt><dd>{device.lastSyncDateTime ? new Date(device.lastSyncDateTime).toLocaleDateString() : "—"}</dd></div>
+          </dl>
+          <div className="device-links">
+            <button type="button" className="axis-link" onClick={() => setActiveTab("policies")}>
+              <NavIcon name="policies" />
+              <span><strong>{applied.length} policies</strong>
+                <small className={problemCount ? "is-warn" : ""}>
+                  {conflictCount ? `${conflictCount} in conflict` : problemCount ? `${problemCount} need attention` : "View policy states"}
+                </small>
+              </span>
+              <NavIcon name="chevron" />
+            </button>
+            <button type="button" className="axis-link" onClick={() => setActiveTab("managed-apps")}>
+              <NavIcon name="apps" />
+              <span><strong>{managedUnavailable ? "Managed apps" : `${device.managedApps.length} managed apps`}</strong>
+                <small className={failedApps || managedUnavailable ? "is-warn" : ""}>
+                  {managedUnavailable ? "Unavailable" : failedApps ? `${failedApps} failed` : "View install states"}
+                </small>
+              </span>
+              <NavIcon name="chevron" />
+            </button>
+          </div>
+          <DeviceHardwareDetailsPanel device={device} />
+          <div className="device-actions">
+            <button type="button" className="axis-btn" aria-expanded={showJson} onClick={() => setShowJson(!showJson)}>
+              {showJson ? "Hide JSON" : "Raw JSON"}
+            </button>
+            <button type="button" className="axis-btn" onClick={() => void exportDevice()}>Export JSON</button>
+          </div>
+          {showJson && <pre className="inspector-code">{deviceJson()}</pre>}
+        </div>
+      )}
+      {!discovery && activeTab === "recovery" ? (
         <DeviceRecoveryPanel
+          focusSection={recoverySection}
           managedDeviceId={device.id}
           entraDeviceId={device.azureADDeviceId}
           deviceName={device.deviceName}
@@ -600,7 +655,12 @@ export function DeviceDetailView({
             <tbody>
               {filteredManagedApps.map((app: ManagedApp) => (
                 <tr key={app.applicationId}>
-                  <td>{app.displayName}</td>
+                  <td>{!popout && !discovery && isMobileAppId(app.applicationId) ? (
+                    <button type="button" className="axis-link" onClick={() =>
+                      navigate("/intune/apps/tenant?app=" + encodeURIComponent(app.applicationId))}>
+                      {app.displayName}
+                    </button>
+                  ) : app.displayName}</td>
                   <td className="muted">{humanizeAppToken(app.mobileAppIntent)}</td>
                   <td className="muted">{humanizeAppToken(app.installState)}</td>
                   <td className="muted">{app.displayVersion ?? "—"}</td>
@@ -861,7 +921,7 @@ export function DeviceDetailView({
                                             <button
                                               type="button"
                                               className="axis-link"
-                                              style={{ marginTop: "0.4rem", background: "none", border: 0, padding: 0, cursor: "pointer" }}
+                                              style={{ marginTop: "0.4rem" }}
                                               onClick={(event) => {
                                                 event.stopPropagation();
                                                 void openSettingConflictDetails(policyKey, item, issue);

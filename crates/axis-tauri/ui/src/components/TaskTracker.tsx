@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import {
-  dismissFinishedUploads,
-  getUploadTasks,
-  overallUploadPercent,
-  subscribeUploadTasks,
-} from "../lib/uploadTasks";
+import { dismissFinishedTasks, getTasks, subscribeTasks } from "../lib/tasks";
 
 export function TaskTracker() {
-  const tasks = useSyncExternalStore(subscribeUploadTasks, getUploadTasks, getUploadTasks);
+  const tasks = useSyncExternalStore(subscribeTasks, getTasks, getTasks);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const percent = overallUploadPercent(tasks);
-  const running = percent != null;
+  const active = tasks.filter((task) => task.status === "running");
+  const running = active.length > 0;
+  const single = active.length === 1 ? active[0] : null;
+  const percent = single?.upload
+    ? Math.round((single.upload.step * 100 + (single.percent ?? 0)) / single.upload.total)
+    : single?.percent;
+  const summary = percent != null ? `${percent}%` : `${active.length} running`;
   const failed = tasks.some((task) => task.status === "failed");
   const finished = tasks.some((task) => task.status !== "running");
 
@@ -37,36 +37,40 @@ export function TaskTracker() {
         type="button"
         className={`task-tracker-toggle${running ? " is-running" : ""}${failed && !running ? " is-failed" : ""}`}
         aria-expanded={open}
-        aria-label={running ? `Upload tasks ${percent}%` : "Upload tasks"}
+        aria-label={running ? `Tasks, ${summary}` : failed ? "Tasks, failures" : "Tasks"}
         onClick={() => setOpen((current) => !current)}
       >
         <span>Tasks</span>
-        {running ? <span className="tabular">{percent}%</span> : null}
+        {running ? <span className="tabular">{summary}</span> : null}
       </button>
       {open ? (
-        <div className="task-tracker-panel" role="region" aria-label="Upload tasks">
+        <div className="task-tracker-panel" role="region" aria-label="Tasks">
           {tasks.length === 0 ? (
-            <p className="muted">No upload tasks this session.</p>
+            <p className="muted">No tasks this session.</p>
           ) : (
             <ul>
               {tasks.map((task) => (
                 <li key={task.id} className={`is-${task.status}`}>
                   <div className="task-tracker-row">
-                    <span className="task-tracker-label">{task.label}</span>
+                    <span className="task-tracker-label" title={task.label}>{task.label}</span>
                     <span className="tabular task-tracker-pct">
-                      {task.status === "failed" ? "Failed" : `${task.percent}%`}
+                      {task.status === "running" && task.percent != null
+                        ? `${task.percent}%`
+                        : task.status}
                     </span>
                   </div>
-                  <div className="task-tracker-track" aria-hidden="true">
-                    <span style={{ width: `${Math.min(task.percent, 100)}%` }} />
-                  </div>
-                  <p className="muted">{task.message}</p>
+                  {task.status === "running" && task.percent != null && (
+                    <div className="task-tracker-track" aria-hidden="true">
+                      <span style={{ width: `${Math.min(task.percent, 100)}%` }} />
+                    </div>
+                  )}
+                  {task.message && <p className="muted">{task.message}</p>}
                 </li>
               ))}
             </ul>
           )}
           {finished ? (
-            <button type="button" className="axis-btn axis-btn-ghost" onClick={dismissFinishedUploads}>
+            <button type="button" className="axis-btn axis-btn-ghost" onClick={dismissFinishedTasks}>
               Clear finished
             </button>
           ) : null}

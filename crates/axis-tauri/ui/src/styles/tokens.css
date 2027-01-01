@@ -144,6 +144,25 @@ body {
   outline-offset: 2px;
 }
 
+/* A missing component class should never expose the system button face.
+   Zero specificity lets every control supply its own colors and geometry. */
+:where(button) {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+:where(button:enabled) {
+  cursor: pointer;
+}
+
+:where(button:disabled) {
+  color: var(--axis-muted);
+  cursor: not-allowed;
+}
+
 /* Shared selection controls — custom checkboxes and radios */
 input[type="checkbox"],
 input[type="radio"] {
@@ -722,7 +741,16 @@ select:disabled {
   text-decoration: none;
 }
 
-.axis-link:hover {
+:where(button).axis-link {
+  padding: 0;
+  text-align: start;
+}
+
+.axis-link:disabled {
+  color: var(--axis-muted);
+}
+
+.axis-link:hover:not(:disabled) {
   text-decoration: underline;
 }
 

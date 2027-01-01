@@ -28,6 +28,7 @@ export function PurviewOverview({ signedIn }: { signedIn: boolean }) {
 
   const kpis: Kpi[] = [
     {
+      source: sensitivity,
       label: "Sensitivity labels",
       base: "Information Protection",
       value: sensitivity.error ? "—" : count(labels.length),
@@ -40,6 +41,7 @@ export function PurviewOverview({ signedIn }: { signedIn: boolean }) {
       href: SENSITIVITY_PATH,
     },
     {
+      source: sensitivity,
       label: "Encrypting",
       base: "Labels",
       value: sensitivity.error ? "—" : count(encrypting),
@@ -52,6 +54,7 @@ export function PurviewOverview({ signedIn }: { signedIn: boolean }) {
       href: SENSITIVITY_PATH,
     },
     {
+      source: retention,
       label: "Retention labels",
       base: "Data lifecycle",
       value: retention.error ? "—" : count(retention.items.length),
@@ -64,6 +67,7 @@ export function PurviewOverview({ signedIn }: { signedIn: boolean }) {
       href: RETENTION_PATH,
     },
     {
+      source: retention,
       label: "Records",
       base: "Retention",
       value: retention.error ? "—" : count(records),
@@ -76,6 +80,7 @@ export function PurviewOverview({ signedIn }: { signedIn: boolean }) {
       href: RETENTION_PATH,
     },
     {
+      source: retention,
       label: "Auto delete",
       base: "After retention",
       value: retention.error ? "—" : count(deleting),
@@ -121,7 +126,8 @@ export function PurviewOverview({ signedIn }: { signedIn: boolean }) {
       />
       <KpiTiles kpis={kpis} />
       <div className="ov-split">
-        <AttentionTable issues={issues} countLabel="Labels" loading={loading && !sensitivity.fetchedAt && !retention.fetchedAt} />
+        <AttentionTable issues={issues} countLabel="Labels" loading={loading}
+          incomplete={sources.some(source => !!source.error || source.truncated)} />
         <ShareCard className="ov-health" title="Label scope" base="Share of labels" of={labels.length} rows={shareRows(scopes, 5)} />
       </div>
       <div className="ov-shares">

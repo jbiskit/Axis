@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createEnrollmentPlatformRestriction } from "../../lib/tauri";
 import { BooleanToggle } from "./BooleanToggle";
 import type { CatalogPolicySummary } from "../../types/inventory";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 type PlatformType = "windows" | "ios" | "android" | "androidForWork" | "mac";
 
@@ -99,13 +100,11 @@ export function CreateEnrollmentRestrictionDialog({
 
   if (!open) return null;
 
+  const hasChanges = !!name || !!description || platformType !== "windows" || platformBlocked ||
+    !personalBlocked || !!osMinimumVersion || !!osMaximumVersion || !!blockedManufacturers || !!blockedSkus;
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={hasChanges}>
       <div className="axis-modal axis-modal-wide create-script-dialog" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -223,14 +222,12 @@ export function CreateEnrollmentRestrictionDialog({
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button type="button" className="axis-btn axis-btn-primary" disabled={!canSave} onClick={() => void create()}>
             {busy ? "Saving…" : "Save"}
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

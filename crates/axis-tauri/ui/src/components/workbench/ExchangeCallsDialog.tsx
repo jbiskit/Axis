@@ -1,5 +1,5 @@
 import type { ExchangeCall } from "../../lib/tauri";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 function psValue(value: unknown): string {
   if (value === null || value === undefined) return "$null";
@@ -37,19 +37,14 @@ export function ExchangeCallsDialog({
   onClose: () => void;
 }) {
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Review</p>
             <h2>{title}</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
         <p className="muted">Axis sends these Exchange Online PowerShell calls, in this order.</p>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
@@ -63,15 +58,13 @@ export function ExchangeCallsDialog({
         <div className="object-action-footer">
           <span />
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button type="button" className="axis-btn axis-btn-primary" disabled={busy} onClick={onConfirm}>
               {busy ? "Working…" : confirmLabel}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

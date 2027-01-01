@@ -13,7 +13,7 @@ import {
 } from "../../lib/tauri";
 import type { AssignmentDraft, PickedJsonFile } from "../../types/inventory";
 import { AssignmentsEditor } from "./AssignmentsEditor";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 const EMPTY_GRAPH_ASSIGNMENTS: Record<string, unknown>[] = [];
 const IMPORT_ASSIGNMENT_TARGETS = [{ id: "catalog-import-draft", title: "Imported policies" }];
@@ -134,14 +134,6 @@ export function CatalogFileImportDialog({
     setRows(rowsFromFiles(files, defaultPlatform));
   }, [defaultPlatform, files]);
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) closeDialog();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeDialog, saving]);
-
   const ready = useMemo(
     () => rows.filter((row) => row.include && !row.error && row.name.trim() && row.settings.length > 0),
     [rows],
@@ -206,12 +198,7 @@ export function CatalogFileImportDialog({
   }
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={closeDialog} disabled={saving} draft={rows.map(row => [row.include, row.name, row.platform])}>
       <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -222,7 +209,7 @@ export function CatalogFileImportDialog({
               you import.
             </p>
           </div>
-          <CloseButton onClick={closeDialog} disabled={saving} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {progress ? <p className="muted">{progress}</p> : null}
@@ -297,9 +284,7 @@ export function CatalogFileImportDialog({
                 : `${ready.length} polic${ready.length === 1 ? "y" : "ies"}, unassigned.`}
           </p>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={saving} onClick={closeDialog}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
@@ -311,7 +296,7 @@ export function CatalogFileImportDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

@@ -1,8 +1,8 @@
-import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import type { CatalogSettingDetail } from "../../types/inventory";
 import { SettingDraftEditor } from "./SettingDraftEditor";
 import type { SettingValueDraft } from "../../lib/catalog";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 /**
  * A wide modal for configuring one catalog setting. The three-pane catalog view
@@ -30,39 +30,17 @@ export function SettingConfigureDialog({
   onApply: () => void;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
-
   const context = [source, path].filter(Boolean).join(" · ");
 
   return createPortal(
-    <div
-      className="setting-dialog-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop className="setting-dialog-backdrop" onDismiss={onClose} disabled={busy} draft={draft}>
       <div className="setting-dialog" role="dialog" aria-modal="true" aria-label={detail.displayName}>
         <header className="setting-dialog-head">
           <div style={{ minWidth: 0, flex: 1 }}>
             <h2>{detail.displayName}</h2>
             {context ? <p className="setting-dialog-path">{context}</p> : null}
           </div>
-          <button
-            type="button"
-            className="axis-btn axis-btn-ghost"
-            disabled={busy}
-            onClick={onClose}
-            aria-label="Close"
-          >
-            Close
-          </button>
+          <ModalClose className="axis-btn axis-btn-ghost">Close</ModalClose>
         </header>
 
         <div className="setting-dialog-body">
@@ -85,15 +63,13 @@ export function SettingConfigureDialog({
             {detail.id}
           </span>
           <span className="spacer" />
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button type="button" className="axis-btn axis-btn-primary" disabled={busy} onClick={onApply}>
             {busy ? "Saving…" : "Apply"}
           </button>
         </footer>
       </div>
-    </div>,
+    </ModalBackdrop>,
     document.body,
   );
 }

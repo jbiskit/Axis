@@ -1,0 +1,48 @@
+export type AccessPolicy = {
+  state?: string; clients?: string[]; grants?: string[]; universal?: boolean;
+  everyone?: boolean; roles?: string[]; allApps?: boolean; simple?: boolean; userRisk?: string[]; signInRisk?: string[];
+  flow?: string; operator?: string; strength?: string; alternative?: boolean; register?: boolean;
+  portals?: boolean; intune?: boolean; enroll?: boolean;
+};
+type Feature = { state?: string; all?: boolean; excluded?: boolean };
+type Method = { id: string; state: string; softwareOath?: boolean; app?: Feature; location?: Feature };
+type Restriction = { type?: string; state?: string; lifetime?: string; since?: string };
+type Restrictions = { passwordCredentials?: Restriction[]; keyCredentials?: Restriction[] };
+type Rule = { id: string; approved?: boolean; level?: string; channel?: string; recipients?: number };
+type Scalar = string | boolean | number;
+export type Protection = {
+  settings: Record<string, { standard: Scalar; strict: Scalar; actual: Scalar | null }>;
+  fileTypes?: boolean; default?: boolean; rule?: string; builtIn?: boolean; preset?: string; strict?: boolean; enabled?: boolean; exceptions?: number;
+};
+export type ProtectedPolicy = { protection?: Protection };
+type DlpRule = { disabled?: boolean; advanced?: boolean; block?: boolean; scope?: string; notifications?: number; sensitiveTypes?: number; requiredTypes?: number[] };
+export type SettingComparison = { id: string; name: string; expected: string; status: string; observed?: string };
+export type CoreEvidence = {
+  coreMethods?: { migration?: string; methods?: Method[] }[];
+  appRestrictions?: { enabled?: boolean; apps?: Restrictions; principals?: Restrictions;
+    overrides?: { enabled?: boolean; targets: number; rules: Restrictions }[]; overrideError?: number }[];
+  roleIdentities?: { id: string; linked: boolean; reported: boolean }[];
+  agentAccess?: { enabled: boolean; high: boolean; block: boolean; broad: boolean }[];
+  domainPolicy?: { type?: string; verified?: boolean; root?: boolean; reported?: boolean; days?: number | null }[];
+  eligibleRoles?: { roleDefinitionId: string; principalId: string; memberType: string }[];
+  roleRules?: { role: string; rules?: Rule[] }[];
+  approvalPolicies?: { kind?: string; approvers?: number }[];
+  enrollmentPolicies?: { kind: string; priority?: number; limit?: number; targets?: number; all?: boolean; channels?: number }[];
+  baselineSettings?: { id: string; version: string; template: string; direct: boolean; policies: number; settings: SettingComparison[] }[];
+  orgSecurity?: { auditDisabled?: boolean; ewsEnabled?: boolean }[];
+  transportSecurity?: { smtpDisabled?: boolean }[];
+  remoteForwarding?: { wildcard: boolean; forward?: boolean }[];
+  mailSharing?: { contacts?: boolean; calendar?: boolean }[];
+  externalSender?: { enabled?: boolean; exceptions?: number }[];
+  mailWarnings?: { active: boolean; scope?: string; prefix: boolean }[];
+  auditIngestion?: { enabled?: boolean }[];
+  connectionFiltering?: { allowed?: number; safe?: boolean }[];
+  mailThreats?: ProtectedPolicy[];
+  teamsThreats?: ProtectedPolicy[];
+  inboundSpam?: ProtectedPolicy[];
+  malwareFiltering?: ProtectedPolicy[];
+  mailPresets?: { layer: string; state?: string; strict: boolean; domains?: number; exceptions?: number }[];
+  coreDlp?: { enabled?: boolean; mode?: string; distribution?: string; locations: Record<string, number | null>; all: string[]; rules?: DlpRule[] }[];
+  protectionAlerts?: { name: string; required: boolean; present: boolean; disabled?: boolean; recipients?: number }[];
+  domainAuthentication?: { domain: string; spf?: boolean; dkim?: boolean; dmarc?: boolean; reject?: boolean; contacts?: boolean }[];
+};

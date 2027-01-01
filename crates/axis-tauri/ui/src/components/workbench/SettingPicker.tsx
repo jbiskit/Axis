@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { listCatalogCategories, searchCatalogSettings } from "../../lib/tauri";
-import { settingUsageLabel } from "../../hooks/useSettingUsage";
-import type { SettingUsage } from "../../lib/tauri";
+import { settingUsageLabel, type SettingUsageLookup } from "../../hooks/useSettingUsage";
 import type {
   CatalogCategory,
   CatalogSettingSummary,
@@ -26,6 +25,7 @@ export function SettingPicker({
   disabledIds,
   disabledLabel = "On policy",
   usage,
+  indexComplete,
   categories: categoriesProp,
   browseSettings,
   browseLabel,
@@ -44,7 +44,8 @@ export function SettingPicker({
   disabledIds?: ReadonlySet<string>;
   disabledLabel?: string;
   /** Definition id → tenant usage; shows an "In tenant" column when present. */
-  usage?: ReadonlyMap<string, SettingUsage>;
+  usage?: SettingUsageLookup;
+  indexComplete?: boolean;
   categories?: CatalogCategory[];
   browseSettings?: CatalogSettingSummary[];
   browseLabel?: string;
@@ -52,6 +53,8 @@ export function SettingPicker({
   placeholder?: string;
 }) {
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(25);
+  const [more, setMore] = useState(false);
   const [results, setResults] = useState<CatalogSettingSummary[]>([]);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,28 +76,32 @@ export function SettingPicker({
   const searchingCatalog = trimmed.length >= 2;
 
   useEffect(() => {
+    setMore(false);
+    setError(null);
     if (!searchingCatalog) {
       setResults([]);
       setSearching(false);
-      setError(null);
       return;
     }
     let cancelled = false;
+    setSearching(true);
     const timer = window.setTimeout(() => {
-      setSearching(true);
-      setError(null);
-      void searchCatalogSettings(trimmed, platform).then((response) => {
+      void searchCatalogSettings(trimmed, platform, limit + 1).then((response) => {
         if (cancelled) return;
-        setResults(response.result.settings);
-        setSearching(false);
+        setResults(response.result.settings.slice(0, limit));
+        setMore(response.result.settings.length > limit);
         if (response.error) setError(response.error);
+      }).catch(err => {
+        if (!cancelled) setError(String(err));
+      }).finally(() => {
+        if (!cancelled) setSearching(false);
       });
     }, 220);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [platform, searchingCatalog, trimmed]);
+  }, [platform, searchingCatalog, trimmed, limit, indexComplete]);
 
   const rows = searchingCatalog ? results : browseSettings ?? [];
   const pickable = useMemo(() => rows.filter((row) => !disabledIds?.has(row.id)), [rows, disabledIds]);
@@ -119,7 +126,13 @@ export function SettingPicker({
           placeholder={placeholder ?? "Search settings by name, description or Graph ID"}
           value={query}
           autoFocus={autoFocus}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            if (event.target.value.trim() !== trimmed) {
+              setResults([]);
+              setLimit(25);
+            }
+          }}
         />
       </label>
 
@@ -146,7 +159,7 @@ export function SettingPicker({
         {rows.map((setting) => {
           const disabled = disabledIds?.has(setting.id) ?? false;
           const isPicked = picked.has(setting.id);
-          const settingUsage = usage?.get(setting.id);
+          const settingUsage = usage?.byDefinition.get(setting.id);
           return (
             <li
               key={setting.id}
@@ -175,7 +188,7 @@ export function SettingPicker({
                         settingUsage?.conflict ? " is-conflict" : settingUsage ? " is-used" : ""
                       }`}
                     >
-                      {settingUsageLabel(settingUsage)}
+                      {settingUsageLabel(usage, settingUsage)}
                     </span>
                   ) : disabled ? (
                     <span className="muted setting-picker-usage">{disabledLabel}</span>
@@ -187,7 +200,8 @@ export function SettingPicker({
           );
         })}
       </ul>
-      {searchingCatalog && !searching && results.length === 0 ? (
+      {more && <button type="button" className="axis-btn" onClick={() => setLimit(limit + 50)}>Show more settings</button>}
+      {searchingCatalog && !searching && !error && results.length === 0 ? (
         <p className="muted setting-picker-empty">No settings matched “{trimmed}”.</p>
       ) : null}
     </div>

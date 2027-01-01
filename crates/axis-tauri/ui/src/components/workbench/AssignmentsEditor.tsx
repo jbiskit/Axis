@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PolicySetAssignments } from "./PolicySetAssignments";
 import { BooleanToggle } from "./BooleanToggle";
 import { AppAssignmentFields, appAssignmentError } from "./AppAssignmentFields";
 import {
   assignmentFingerprint,
+  fromPolicySet,
   assignmentTargetLabel,
   graphHasAllDevicesTarget,
   graphHasAllUsersTarget,
@@ -230,7 +232,7 @@ export function AssignmentsEditor({
     setSaveMessage(null);
     void loadAssignmentWorkspace(
       kind,
-      isBulk || draftMode ? [] : assignments,
+      isBulk || draftMode ? [] : assignments.filter((row) => !fromPolicySet(row)),
       objectOdataType,
       !draftMode,
     )
@@ -608,8 +610,8 @@ export function AssignmentsEditor({
             ? `Updated assignments on ${okCount} of ${resolvedTargets.length} selected objects.`
             : `Updated assignments (${drafts.length}).`
           : isBulk
-            ? `Cleared all assignments on ${okCount} policies.`
-            : "Cleared all assignments.",
+            ? `Cleared direct assignments on ${okCount} policies.`
+            : "Cleared direct assignments.",
       );
       setBaselineFingerprint(assignmentFingerprint(drafts));
       setBaselineDrafts(drafts);
@@ -637,7 +639,14 @@ export function AssignmentsEditor({
       : "axis-btn axis-btn-danger";
 
   return (
-    <section className="axis-panel assignment-editor">
+    <section className="axis-panel assignment-editor" data-dismiss-busy={saveBusy} data-prevent-dismiss={
+      dirty || (isBulk && method !== "add") || !!fromGroup || !!toGroup
+    }>
+      {!draftMode && !isBulk && resolvedTargets[0] && (
+        <PolicySetAssignments kind={kind} id={resolvedTargets[0].id} title={title} assignments={assignments}
+          disabled={saveBusy || Boolean(review) || dirty} onRemoved={onSaved} />
+      )}
+      {!draftMode && <strong>Direct assignments</strong>}
       <div className="assignment-editor-head">
         <div>
           <p className="muted" style={{ margin: 0 }}>
@@ -651,8 +660,8 @@ export function AssignmentsEditor({
                 ? "Update matching targets only. The draft replaces their include or exclude mode, filters, intent and schedules."
                 : swapping
                 ? "Swap one group wherever it is assigned. Keep each inclusion, exclusion, filter, intent and schedule."
-                : "Replace every selected assignment list. An empty list clears all assignments."
-              : `${title} — save writes the assignment list below to Intune (includes and excludes). Leave empty and save to clear all assignments.`}
+                : "Replace direct assignments on each selection. Policy set assignments stay in place."
+              : `Saving changes only the direct assignments on ${title}. Policy set assignments are managed separately.`}
           </p>
           {isBulk && (
             <label className="device-field">
@@ -682,7 +691,7 @@ export function AssignmentsEditor({
             ? "Saving…"
             : isBulk
               ? `Review changes · ${resolvedTargets.length}`
-              : rows.length > 0 ? `Update assignments (${rows.length})` : "Clear all assignments"}
+              : rows.length > 0 ? `Update assignments (${rows.length})` : "Clear direct assignments"}
         </button> : null}
       </div>
 
@@ -849,7 +858,7 @@ export function AssignmentsEditor({
         <ul className="assignment-rows">
           {rows.length === 0 ? (
             <li className="muted">
-              {method !== "replace" ? "Select targets for the draft. You can " : <>No targets — save to <strong>clear all assignments</strong>. Or{" "}</>}
+              {method !== "replace" ? "Select targets for the draft. You can " : <>No targets — save to <strong>clear direct assignments</strong>. Or{" "}</>}
               {supportsAllUsers
                 ? supportsAllDevices
                   ? "add All users, All devices, or include/exclude a group above."

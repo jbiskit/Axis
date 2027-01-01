@@ -36,6 +36,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+mod preview;
+pub use preview::preview_pack_policy;
+
 #[derive(Debug, Error)]
 pub enum PackRestoreError {
     #[error(transparent)]
@@ -109,6 +112,7 @@ pub enum RestoreStep {
 
 #[derive(Default)]
 pub struct RestoreOptions {
+    pub check_similar: bool,
     pub restore_assignments: bool,
     pub expected_live_ids: HashMap<String, String>,
     pub retry_step: Option<RestoreStep>,
@@ -116,7 +120,16 @@ pub struct RestoreOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AssignmentReview {
+    pub expected: Option<BTreeSet<String>>,
+    pub live: Option<BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RestorePlanItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_review: Option<AssignmentReview>,
     pub key: String,
     pub kind: String,
     pub display_name: String,
@@ -504,10 +517,11 @@ pub async fn plan_restore(
     snapshot_id: &str,
     mode: RestoreMode,
     selected_keys: &[String],
+    check_similar: bool,
 ) -> Result<RestorePlan, PackRestoreError> {
     let targets = select_payloads(load_restore_payloads(pack_root)?, selected_keys)?;
     let mut warnings = Vec::new();
-    let live = load_live_index(access_token, admin, &targets).await?;
+    let live = load_live_index(access_token, admin, &targets, check_similar).await?;
     let items = plan_items(access_token, &targets, mode, &live, &mut warnings).await;
 
     Ok(RestorePlan {
@@ -548,7 +562,7 @@ async fn apply_targets(
     options: RestoreOptions,
     mut on_progress: impl FnMut(String),
 ) -> Result<RestoreApplyResult, PackRestoreError> {
-    let RestoreOptions { restore_assignments, expected_live_ids, retry_step } = options;
+    let RestoreOptions { restore_assignments, expected_live_ids, retry_step, check_similar } = options;
     if retry_step.is_some() && targets.len() != 1 {
         return Err(PackRestoreError::Message("Retry one failed step at a time.".into()));
     }
@@ -560,7 +574,7 @@ async fn apply_targets(
     let mut failed = 0u32;
     let mut missing_assignment_records = 0u32;
     dependency_order(&mut targets);
-    let live = load_live_index(access_token, admin, &targets).await?;
+    let live = load_live_index(access_token, admin, &targets, check_similar).await?;
     let total = targets.len();
     let mut filter_ids = if restore_assignments {
         resolve_assignment_filters(access_token, &targets, filter_sources, &mut warnings).await
@@ -1049,6 +1063,7 @@ fn select_kit_apply_targets(
         }
         let reason = unsupported_reason_for_include(pack_root, rel);
         unsupported.push(RestorePlanItem {
+            assignment_review: None,
             key: format!("unsupported::{rel}"),
             kind: "unsupported".into(),
             display_name: rel.clone(),
@@ -1078,7 +1093,7 @@ pub async fn plan_kit_apply(
     mode: RestoreMode,
 ) -> Result<KitApplyPlan, PackRestoreError> {
     let selection = select_kit_apply_targets(pack_root, kit_rel_path)?;
-    let live = load_live_index(access_token, admin, &selection.payloads).await?;
+    let live = load_live_index(access_token, admin, &selection.payloads, false).await?;
     let mut warnings = selection.warnings;
     let mut items =
         plan_items(access_token, &selection.payloads, mode, &live, &mut warnings).await;
@@ -1146,6 +1161,8 @@ pub fn kit_apply_selection_preview(
 
 #[derive(Clone)]
 struct LiveIndex {
+    check_similar: bool,
+    similar: Arc<HashMap<String, Vec<String>>>,
     families: Arc<HashMap<String, Result<LiveFamily, String>>>,
     exchange: Option<Arc<ExchangeLive>>,
 }
@@ -1164,9 +1181,7 @@ impl LiveFamily {
         self.by_id.insert(row.id.clone(), row);
     }
 
-    fn resolve(&self, payload: &RestorePayload) -> Result<Option<String>, String> {
-        let name = payload.display_name().trim();
-        let compatible = |row: &CatalogPolicySummary| {
+    fn compatible(payload: &RestorePayload, row: &CatalogPolicySummary) -> bool {
             let same = |left: &str, right: &str| left.trim().trim_start_matches('#')
                 .eq_ignore_ascii_case(right.trim().trim_start_matches('#'));
             if let Some(expected) = payload.assignment_odata_type() {
@@ -1191,7 +1206,11 @@ impl LiveFamily {
                     .is_none_or(|expected| row.platforms.as_deref().is_some_and(|actual| same(expected, actual))),
                 _ => true,
             }
-        };
+    }
+
+    fn resolve(&self, payload: &RestorePayload) -> Result<Option<String>, String> {
+        let name = payload.display_name().trim();
+        let compatible = |row: &CatalogPolicySummary| Self::compatible(payload, row);
         if let Some(row) = payload.source_id().and_then(|id| self.by_id.get(id.trim())) {
             return if compatible(row) {
                 Ok(Some(row.id.clone()))
@@ -1333,6 +1352,7 @@ async fn load_live_index(
     access_token: &str,
     admin: &AdminTokens,
     payloads: &[RestorePayload],
+    check_similar: bool,
 ) -> Result<LiveIndex, PackRestoreError> {
     let kinds: BTreeSet<_> = payloads.iter()
         .filter(|payload| !matches!(payload, RestorePayload::Defender { .. }))
@@ -1359,10 +1379,166 @@ async fn load_live_index(
             )));
         }
     }
+    let similar = if check_similar {
+        let mut found = scan_similar(access_token, payloads, &families).await;
+        for payload in payloads {
+            let RestorePayload::Defender { kind, object, .. } = payload else { continue };
+            let Some(Ok(rows)) = exchange.as_ref().and_then(|live| live.rows.get(kind)) else { continue };
+            let name = crate::exchange_write::pack_name(kind, object);
+            if rows.iter().any(|row| crate::exchange_write::pack_name(kind, row).eq_ignore_ascii_case(&name)
+                || payload.source_id().is_some_and(|id| row["id"].as_str() == Some(id))) {
+                continue;
+            }
+            let wanted = defender_settings(object);
+            for row in rows {
+                if crate::exchange_write::plan_update(kind, row, &wanted).is_ok_and(|calls| calls.is_empty()) {
+                    found.entry(payload.key()).or_default().push(format!(
+                        "Matching writable settings under another name — {}", crate::exchange_write::pack_name(kind, row)));
+                }
+            }
+        }
+        found
+    } else {
+        HashMap::new()
+    };
     Ok(LiveIndex {
+        check_similar,
+        similar: Arc::new(similar),
         families: Arc::new(families),
         exchange,
     })
+}
+
+// Read each candidate once per tenant. A content match is evidence for review, never an update target.
+async fn scan_similar(
+    token: &str,
+    payloads: &[RestorePayload],
+    families: &HashMap<String, Result<LiveFamily, String>>,
+) -> HashMap<String, Vec<String>> {
+    let mut findings: HashMap<String, Vec<String>> = HashMap::new();
+    for (kind, family) in families {
+        let Ok(family) = family else { continue };
+        let missing: Vec<_> = payloads.iter().filter(|p| p.assignment_graph_kind() == kind
+            && matches!(family.resolve(p), Ok(None))).collect();
+        if missing.is_empty() { continue; }
+        let mut rows: Vec<_> = family.by_id.values().filter(|row|
+            missing.iter().any(|p| LiveFamily::compatible(p, row))).collect();
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        if kind == "endpointSecurityIntent" || kind == "assignmentFilter" {
+            for payload in missing {
+                for row in rows.iter().filter(|row| LiveFamily::compatible(payload, row)) {
+                    let reason = if kind == "endpointSecurityIntent" {
+                        "Same endpoint security template. Review separately".to_string()
+                    } else {
+                        let RestorePayload::Named { object, .. } = payload else { continue };
+                        let path = format!("{}/{}", crate::assignment_filters::FILTERS_PATH, urlencoding::encode(&row.id));
+                        match GraphClient::new().fetch::<Value>(token, &path, "beta").await {
+                            Ok(value) if ["platform", "assignmentFilterManagementType", "rule"].iter()
+                                .all(|key| value[*key] == object[*key]) => "Matching assignment filter rule".to_string(),
+                            Ok(_) => continue,
+                            Err(e) => format!("Could not verify assignment filter ({e})"),
+                        }
+                    };
+                    findings.entry(payload.key()).or_default().push(format!("{reason} — {} ({})", row.name, row.id));
+                }
+            }
+            continue;
+        }
+        let detail_kind = match missing[0] {
+            RestorePayload::Script { .. } => format!("script:{}", normalize_script_kind(kind)),
+            _ => kind.clone(),
+        };
+        for chunk in rows.chunks(crate::graph::READ_CONCURRENCY) {
+            let reads = chunk.iter().map(|row| fetch_graph_object_detail(token, &detail_kind, &row.id)).collect();
+            let details = crate::graph::read_in_order(reads).await;
+            for (row, detail) in chunk.iter().zip(details) {
+                for payload in &missing {
+                    if !LiveFamily::compatible(payload, row) { continue; }
+                    let reason = match &detail {
+                        Ok(detail) => content_overlap(payload, detail),
+                        Err(error) => Some(format!("Could not verify settings ({error})")),
+                    };
+                    if let Some(reason) = reason {
+                        findings.entry(payload.key()).or_default().push(
+                            format!("{reason} — {} ({})", row.name, row.id));
+                    }
+                }
+            }
+        }
+    }
+    findings
+}
+
+fn content_overlap(payload: &RestorePayload, detail: &crate::object_detail::GraphObjectDetail) -> Option<String> {
+    match payload {
+        RestorePayload::Catalog { settings, .. } => {
+            let Some(live) = detail.settings.as_deref() else {
+                return Some("Could not verify live settings".into());
+            };
+            if crate::settings_catalog::validate_setting_collection(live).is_err()
+                || crate::settings_catalog::validate_setting_collection(settings).is_err()
+                || detail.object["settingCount"].as_u64().is_some_and(|n| n != live.len() as u64) {
+                return Some("Incomplete settings comparison".into());
+            }
+            let proposed = settings_map_for_compare(settings);
+            let current = settings_map_for_compare(live);
+            if proposed == current {
+                return Some(format!("Equivalent settings under another name ({} settings)", current.len()));
+            }
+            let shared: Vec<_> = proposed.keys().filter(|k| current.contains_key(*k)).collect();
+            if shared.is_empty() { return None; }
+            let changed: Vec<_> = shared.iter().filter(|k| proposed[**k] != current[**k])
+                .map(|k| k.as_str()).collect();
+            let conflicts = if changed.is_empty() { String::new() } else { format!(": {}", changed.join(", ")) };
+            Some(format!("Overlap: {} of {} proposed settings also configured here, {} different{conflicts}",
+                shared.len(), proposed.len(), changed.len()))
+        }
+        RestorePayload::Script { script_text, detection_script_text, remediation_script_text, .. } => {
+            if detail.warnings.iter().any(|w| w.starts_with("Script:"))
+                || (script_text.is_some() && detail.script_text.is_none())
+                || (detection_script_text.is_some() && detail.detection_script_text.is_none())
+                || (remediation_script_text.is_some() && detail.remediation_script_text.is_none()) {
+                return Some("Could not verify script content".into());
+            }
+            script_content_equivalent(script_text.as_deref(), detection_script_text.as_deref(),
+                remediation_script_text.as_deref(), detail.script_text.as_deref(),
+                detail.detection_script_text.as_deref(), detail.remediation_script_text.as_deref())
+                .then(|| "Equivalent script content under another name".into())
+        }
+        RestorePayload::Named { graph_kind, settings, .. } if graph_kind == "groupPolicyConfiguration" => {
+            let Some(live) = &detail.settings else { return Some("Could not verify definitions".into()) };
+            let ids = |values: &[Value]| values.iter().filter_map(|v| v.pointer("/definition/id")
+                .or_else(|| v.get("definitionId")).and_then(Value::as_str).map(str::to_owned))
+                .collect::<BTreeSet<_>>();
+            let (a, b) = (ids(settings), ids(live));
+            if a.len() != settings.len() || b.len() != live.len() { return Some("Incomplete policy definitions".into()); }
+            let count = a.intersection(&b).count();
+            (count > 0).then(|| format!("Overlap: {count} shared ADMX definitions"))
+        }
+        RestorePayload::Named { object, .. } => {
+            let fields = |value: &Value| {
+                let mut body = named_settings(value);
+                if let Some(map) = body.as_object_mut() {
+                    for key in ["name", "displayName", "description", "roleScopeTagIds", "scheduledActionsForRule"] {
+                        map.remove(key);
+                    }
+                    map.retain(|_, v| !v.is_null());
+                }
+                body
+            };
+            let proposed = fields(object);
+            let current = fields(&detail.object);
+            let entries = proposed.as_object()?;
+            let count = entries.iter().filter(|(key, _)| !key.starts_with('@')).count();
+            let equal = entries.iter().filter(|(k, v)| !k.starts_with('@') && current.get(k.as_str()) == Some(*v)).count();
+            if count > 0 && proposed == current {
+                Some("Matching policy properties under another name".into())
+            } else if count >= 3 && equal * 5 >= count * 4 {
+                Some(format!("Similar policy: {equal} of {count} proposed properties match"))
+            } else { None }
+        }
+        RestorePayload::EndpointSecurity { .. } | RestorePayload::Defender { .. } => None,
+    }
 }
 
 async fn load_live_family(client: &GraphClient, access_token: &str, kind: &str) -> Result<LiveFamily, String> {
@@ -1422,6 +1598,7 @@ fn plan_defender_item(
     live: &LiveIndex,
 ) -> RestorePlanItem {
     let item = |status, live_id: Option<String>, message: String| RestorePlanItem {
+        assignment_review: None,
         retry_step: None,
         key: payload.key(),
         kind: kind.to_string(),
@@ -1567,6 +1744,7 @@ async fn plan_item(
     }
     let kind = payload.assignment_graph_kind();
     let blocked = |message: String, live_id: Option<String>| RestorePlanItem {
+        assignment_review: None,
         retry_step: None,
         key: payload.key(),
         kind: payload.kind_label().into(),
@@ -1575,6 +1753,9 @@ async fn plan_item(
         message: Some(message),
         live_id,
     };
+    if let Some(reasons) = live.similar.get(&payload.key()) {
+        return blocked(reasons.join("\n"), None);
+    }
     let lookup = match live.families.get(kind) {
         Some(Ok(family)) => family.resolve(payload),
         Some(Err(reason)) => Err(reason.clone()),
@@ -1597,8 +1778,14 @@ async fn plan_item(
         }
         return item;
     }
+    let mut comparison = None;
+    let mut assignment_review = (live.check_similar && !is_filter(payload) && kind != "policySet").then(|| AssignmentReview {
+        expected: payload.captured_assignments().and_then(|rows|
+            crate::policy_facts::scope(kind, payload.assignment_odata_type(), rows)),
+        live: None,
+    });
     let content = if let Some(id) = match_live.as_deref() {
-        match compare_payload_to_live(access_token, payload, id).await {
+        match compare_payload_to_live(access_token, payload, id, live.check_similar.then_some(&mut comparison), assignment_review.as_mut()).await {
             Ok(equal) => Some(equal),
             Err(error) => {
                 let message = format!("{}: could not compare live content ({error}). No changes made.", payload.display_name());
@@ -1646,13 +1833,14 @@ async fn plan_item(
     };
 
     RestorePlanItem {
+        assignment_review,
         retry_step: None,
         key: payload.key(),
         kind: payload.kind_label().to_string(),
         display_name: payload.display_name().to_string(),
         status,
         live_id: match_live,
-        message,
+        message: comparison.or(message),
     }
 }
 
@@ -1660,17 +1848,44 @@ async fn compare_payload_to_live(
     access_token: &str,
     payload: &RestorePayload,
     live_id: &str,
+    review: Option<&mut Option<String>>,
+    assignments: Option<&mut AssignmentReview>,
 ) -> Result<bool, PackRestoreError> {
+    let record_targets = |detail: &crate::object_detail::GraphObjectDetail| {
+        if let Some(review) = assignments {
+            if !detail.warnings.iter().any(|w| w.starts_with("Assignments:"))
+                && detail.object.get("assignments@odata.nextLink").is_none()
+                && detail.object.get("assignments@odata.count").is_none_or(|n| n.as_u64() == Some(detail.assignments.len() as u64))
+            {
+                review.live = crate::policy_facts::scope(payload.assignment_graph_kind(), payload.assignment_odata_type(), &detail.assignments);
+            }
+        }
+    };
     match payload {
         RestorePayload::Catalog { settings, .. } => {
             let detail =
                 fetch_graph_object_detail(access_token, "configurationPolicy", live_id).await?;
+            record_targets(&detail);
             let live_settings = detail.settings.ok_or_else(|| PackRestoreError::Message(
                 format!("Could not read live settings. {}", detail.warnings.join(" "))
             ))?;
             crate::settings_catalog::validate_setting_collection(&live_settings)?;
             if detail.object["settingCount"].as_u64().is_some_and(|count| count != live_settings.len() as u64) {
                 return Err(PackRestoreError::Message("Incomplete live settings collection.".into()));
+            }
+            if let Some(summary) = review {
+                crate::settings_catalog::validate_setting_collection(settings)?;
+                let proposed = settings_map_for_compare(settings);
+                let current = settings_map_for_compare(&live_settings);
+                let shared = proposed.keys().filter(|key| current.contains_key(*key)).count();
+                if shared == 0 && proposed != current {
+                    return Err(PackRestoreError::Message(format!(
+                        "Policy {} ({live_id}) has no settings in common with the pack. Review separately.", detail.title)));
+                }
+                let changed = proposed.iter().filter(|(key, value)| current.get(*key).is_some_and(|v| v != *value)).count();
+                *summary = Some(format!("{} · {} shared, {} changed, {} added, {} removed", detail.title,
+                    shared, changed, proposed.len() - shared, current.len() - shared));
+                return Ok(proposed == current);
             }
             Ok(catalog_settings_equivalent(settings, &live_settings))
         }
@@ -1684,6 +1899,7 @@ async fn compare_payload_to_live(
             // Object detail keys script kinds as `script:<kind>`; the bare form is only for matching.
             let detail_kind = format!("script:{}", normalize_script_kind(kind));
             let detail = fetch_graph_object_detail(access_token, &detail_kind, live_id).await?;
+            record_targets(&detail);
             if detail.warnings.iter().any(|warning| warning.starts_with("Script:"))
                 || (script_text.is_some() && detail.script_text.is_none())
                 || (detection_script_text.is_some() && detail.detection_script_text.is_none())
@@ -1712,6 +1928,7 @@ async fn compare_payload_to_live(
             graph_kind, object, ..
         } => {
             let detail = fetch_graph_object_detail(access_token, graph_kind, live_id).await?;
+            record_targets(&detail);
             if graph_kind == "compliancePolicy" {
                 // The compliance settings PATCH cannot change scheduled actions.
                 if let Some(actions) = object.get("scheduledActionsForRule") {

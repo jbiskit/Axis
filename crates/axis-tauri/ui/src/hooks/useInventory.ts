@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { currentSessionGeneration } from "./useSessionRequest";
-import type { InventoryResponse } from "../types/inventory";
+import type { InventoryList, InventoryResponse } from "../types/inventory";
 
 export const INVENTORY_TTL_MS = 60 * 60 * 1000;
 const MAX_CACHED_LISTS = 48;
@@ -8,6 +8,9 @@ const MAX_CACHED_LISTS = 48;
 type Loader = () => Promise<InventoryResponse<unknown>>;
 type Key = Loader | string;
 type Snapshot = {
+  roleCoverage?: InventoryList<unknown>["roleCoverage"];
+  attemptedAt?: string;
+  stale?: boolean;
   items: unknown[];
   truncated: boolean;
   fetchedAt: string | null;
@@ -15,6 +18,7 @@ type Snapshot = {
   loading: boolean;
 };
 type Entry = {
+  invalidated?: boolean;
   loader: Loader;
   snapshot: Snapshot;
   freshUntil: number;
@@ -25,17 +29,44 @@ type Entry = {
 
 const EMPTY: Snapshot = { items: [], truncated: false, fetchedAt: null, error: null, loading: false };
 const cache = new Map<Key, Entry>();
+const observers = new Map<Key, Set<() => void>>();
+
+/** Read an inspector's cached result without loading it or keeping it alive on list refresh. */
+export function useCachedInventory<T>(key: string) {
+  const [session] = useState(currentSessionGeneration);
+  const subscribe = useCallback((notify: () => void) => {
+    const listeners = observers.get(key) ?? new Set<() => void>();
+    listeners.add(notify);
+    observers.set(key, listeners);
+    return () => {
+      listeners.delete(notify);
+      if (!listeners.size) observers.delete(key);
+    };
+  }, [key]);
+  const snapshot = useSyncExternalStore(subscribe, () => {
+    const entry = cache.get(key);
+    return session === currentSessionGeneration() && entry && entry.freshUntil > Date.now()
+      ? entry.snapshot : null;
+  });
+  return snapshot as (Omit<Snapshot, "items"> & { items: T[] }) | null;
+}
+
+function discard(key: Key) {
+  cache.delete(key);
+  observers.get(key)?.forEach(notify => notify());
+}
 
 /** Called immediately after the session generation changes. Old jobs cannot publish into a new entry. */
 export function clearInventoryCache(): void {
   cache.clear();
+  observers.forEach(listeners => listeners.forEach(notify => notify()));
 }
 
 function trimCache() {
   const now = Date.now();
   for (const [key, entry] of cache) {
     if (entry.pending || entry.listeners.size) continue;
-    if (entry.freshUntil <= now || cache.size > MAX_CACHED_LISTS) cache.delete(key);
+    if (entry.freshUntil <= now || cache.size > MAX_CACHED_LISTS) discard(key);
   }
 }
 
@@ -50,21 +81,23 @@ function entryFor(key: Key, loader: Loader): Entry {
   return entry;
 }
 
-function publish(entry: Entry, snapshot: Snapshot) {
+function publish(key: Key, entry: Entry, snapshot: Snapshot) {
   entry.snapshot = snapshot;
   entry.listeners.forEach((listener) => listener());
+  observers.get(key)?.forEach(notify => notify());
 }
 
 /** Discard unused lists and revalidate only visible ones, including reads that started before a write. */
 export function invalidateInventories(matches: (key: Key) => boolean = () => true): void {
   for (const [key, entry] of [...cache]) {
     if (!matches(key)) continue;
+    entry.invalidated = true;
+    entry.freshUntil = 0;
     if (!entry.listeners.size) {
-      cache.delete(key);
+      discard(key);
     } else if (entry.pending) {
       entry.refreshQueued = true;
     } else {
-      entry.freshUntil = 0;
       void loadInventory(key, entry.loader, false, currentSessionGeneration());
     }
   }
@@ -88,23 +121,33 @@ async function loadInventory(key: Key, loader: Loader, force: boolean, session: 
   entry.pending = Promise.resolve().then(async () => {
     while (current()) {
       entry.refreshQueued = false;
+      const attemptedAt = new Date().toISOString();
       let next: Snapshot;
       try {
-        const { list, error } = await loader();
-        next = { ...list, error, loading: false };
+        const { list, error, transient } = await loader();
+        const last = entry.snapshot;
+        if (error && transient && !entry.invalidated && last.fetchedAt && (!last.error || last.stale)) {
+          next = { ...last, stale: true, loading: false,
+            error: `Refresh failed. Showing data from ${new Date(last.fetchedAt).toLocaleString()}. ${error}` };
+        } else {
+          next = { ...list, error, loading: false };
+          if (error && !list.items.length && !list.roleCoverage) next.fetchedAt = null;
+        }
       } catch (error) {
         next = { ...EMPTY, error: error instanceof Error ? error.message : "Failed to load inventory" };
       }
       if (!current()) return;
       if (entry.refreshQueued) continue;
       delete entry.pending;
+      entry.invalidated = false;
+      next.attemptedAt = attemptedAt;
       entry.freshUntil = next.error ? 0 : Date.now() + INVENTORY_TTL_MS;
-      publish(entry, next);
+      publish(key, entry, next);
       trimCache();
       return;
     }
   });
-  publish(entry, { ...entry.snapshot, loading: true });
+  publish(key, entry, { ...entry.snapshot, loading: true });
   return entry.pending;
 }
 
@@ -138,6 +181,24 @@ export function useInventory<T>(
   useEffect(() => {
     if (active) void load(false);
   }, [active, load]);
+
+  useEffect(() => {
+    if (!active || snapshot.loading || snapshot === EMPTY) return;
+    const revalidate = () => {
+      if (!document.hidden && !cache.get(key)?.pending) void load(false);
+    };
+    const until = cache.get(key)?.freshUntil;
+    const timer = until ? window.setTimeout(revalidate, Math.max(0, until - Date.now())) : undefined;
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("online", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("online", revalidate);
+      document.removeEventListener("visibilitychange", revalidate);
+    };
+  }, [active, key, load, snapshot]);
 
   return useMemo(() => ({
     ...snapshot,

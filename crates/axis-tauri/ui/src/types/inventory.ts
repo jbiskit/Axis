@@ -1,10 +1,12 @@
 export type InventoryList<T> = {
+  roleCoverage?: { schedules: boolean; eligibility: boolean };
   items: T[];
   truncated: boolean;
   fetchedAt: string;
 };
 
 export type InventoryResponse<T> = {
+  transient?: boolean;
   list: InventoryList<T>;
   error: string | null;
   mode: "live";
@@ -955,10 +957,11 @@ export type ComplianceSettingsReportState = {
 export type CompliancePolicyStatusReport = {
   policyId: string;
   devices: ComplianceDeviceStatus[];
+  deviceError?: string;
   users?: ComplianceUserStatus[];
+  userError?: string;
   settings?: ComplianceSettingStatusSummary[];
-  truncated: boolean;
-  usersTruncated?: boolean;
+  settingsError?: string;
   fetchedAt: string;
   overview?: ComplianceDeviceStatusOverview | null;
   settingsReport?: ComplianceSettingsReportState | null;

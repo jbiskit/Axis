@@ -12,10 +12,8 @@ import {
   browserLoginWait,
   deviceSessionStatus,
   fetchGlance,
-  forgetStoredSignIn,
   listStoredSignIns,
   rememberTenantName,
-  openExternalUrl,
   refreshGlance,
   signOut,
   useStoredSignIn,
@@ -29,14 +27,16 @@ import {
   saveLastSignInApp,
 } from "../lib/loginPrefs";
 import { clearShellBannerDismissals } from "../lib/readOnly";
+import { clearNavMemory } from "../lib/navMemory";
 import { clearInventoryCache } from "./useInventory";
 import { clearSettingUsage } from "./useSettingUsage";
 import { currentSessionGeneration, invalidateSessionReads } from "./useSessionRequest";
 import { clearInspectorCache } from "../lib/inspectorCache";
+import { clearTasks } from "../lib/tasks";
 import { cancelPendingLeave, discardUnsavedInspectorChanges } from "../lib/inspectorDrafts";
 import { clearClientCompareCache } from "../lib/clientCompareCache";
 import { closeThisWindow, isPopoutRoute } from "../lib/popout";
-import { parseHash } from "../lib/route";
+import { parseHash, PORTFOLIO_TENANTS } from "../lib/route";
 
 function currentIsPopout() {
   return typeof window !== "undefined" && isPopoutRoute(parseHash().pathname);
@@ -64,10 +64,11 @@ export function useSession() {
   const [readOnlyScopeExceedsRequest, setReadOnlyScopeExceedsRequest] = useState(false);
   const [exceededWriteScopes, setExceededWriteScopes] = useState<string[]>([]);
   const [browserSignIn, setBrowserSignIn] = useState<BrowserSignIn | null>(null);
-  const [storedSignIns, setStoredSignIns] = useState<StoredSignIn[]>([]);
   const [contextSwapTarget, setContextSwapTarget] = useState<SessionMode | null>(null);
   const [missingContextTarget, setMissingContextTarget] = useState<SessionMode | null>(null);
+  const [contextError, setContextError] = useState("");
   const [glance, setGlance] = useState<TenantGlance | null>(null);
+  const [glanceTenantId, setGlanceTenantId] = useState<string | null>(null);
   const [glanceLoading, setGlanceLoading] = useState(false);
   const [glanceError, setGlanceError] = useState<string | null>(null);
   const loginGeneration = useRef(0);
@@ -78,6 +79,7 @@ export function useSession() {
 
   const resetSessionReads = useCallback(() => {
     setSessionGeneration(invalidateSessionReads());
+    clearTasks();
     glanceRequest.current++;
     clearInventoryCache();
     clearInspectorCache();
@@ -86,7 +88,9 @@ export function useSession() {
     discardUnsavedInspectorChanges();
     cancelPendingLeave();
     setGlance(null);
+    setGlanceTenantId(null);
     setGlanceError(null);
+    setContextError("");
     setGlanceLoading(false);
   }, []);
 
@@ -109,14 +113,6 @@ export function useSession() {
     };
   }, [resetSessionReads]);
 
-  const reloadStoredSignIns = useCallback(async () => {
-    try {
-      setStoredSignIns(await listStoredSignIns());
-    } catch {
-      setStoredSignIns([]);
-    }
-  }, []);
-
   const loadGlance = useCallback(async (refresh = false): Promise<GlanceResponse | null> => {
     const request = ++glanceRequest.current;
     setGlanceLoading(true);
@@ -124,6 +120,7 @@ export function useSession() {
       const response = await (refresh ? refreshGlance() : fetchGlance());
       if (request !== glanceRequest.current) return null;
       setGlance(response.glance);
+      if (response.tenantId) setGlanceTenantId(response.tenantId.trim().toLowerCase());
       setGlanceError(response.error);
       return response;
     } catch (error) {
@@ -161,6 +158,7 @@ export function useSession() {
         setExceededWriteScopes(status.exceededWriteScopes ?? []);
         setClientId(status.clientId ?? null);
         tenantId = status.tenantId ?? null;
+        setGlanceTenantId(tenantId?.trim().toLowerCase() || null);
         if (status.mode === "admin") {
           clearShellBannerDismissals();
         }
@@ -198,6 +196,7 @@ export function useSession() {
         setExceededWriteScopes(status.exceededWriteScopes ?? []);
         setClientId(status.clientId ?? null);
         if (status.signedIn && !currentIsPopout()) {
+          setGlanceTenantId(status.tenantId?.trim().toLowerCase() || null);
           // Full-fleet aggregation can take several pages. Let the workspace
           // open once the session is known and show its normal loading state.
           setRestoring(false);
@@ -206,8 +205,6 @@ export function useSession() {
           if (generation === loginGeneration.current && status.tenantId && tenantName) {
             await rememberTenantName(status.tenantId, tenantName).catch(() => undefined);
           }
-        } else if (!status.signedIn) {
-          await reloadStoredSignIns();
         }
       } catch {
         /* browser-only preview */
@@ -216,7 +213,7 @@ export function useSession() {
       }
     })();
     return () => { loginGeneration.current++; glanceRequest.current++; };
-  }, [loadGlance, reloadStoredSignIns]);
+  }, [loadGlance]);
 
   const cancelLogin = useCallback(async () => {
     const generation = ++loginGeneration.current;
@@ -232,52 +229,25 @@ export function useSession() {
     }
   }, [browserSignIn, signedIn, loadGlance]);
 
-  const login = useCallback(
-    async (
-      requestedMode?: SessionMode,
-      extraScopes?: string,
-      options?: { deferModeUntilSignedIn?: boolean; clientId?: string | null },
-    ) => {
+  const switchBrowserContext = useCallback(
+    async (targetMode: SessionMode, appId: string | null, extras = loadLastExtraScopes()) => {
       const generation = ++loginGeneration.current;
-      const targetMode = requestedMode ?? loadLastSessionMode();
-      saveLastSessionMode(targetMode);
-      const requestedClientId = options?.clientId?.trim() || null;
-      if (!options?.deferModeUntilSignedIn) {
-        if (requestedClientId) {
-          saveLastSignInApp("registration");
-          saveLastClientId(requestedClientId);
-        } else {
-          saveLastSignInApp("graph");
-        }
-      }
-      if (options?.deferModeUntilSignedIn) {
-        setContextSwapTarget(targetMode);
-      } else {
-        setContextSwapTarget(null);
-        setMode(targetMode);
-      }
-
-      const extras = extraScopes ?? loadLastExtraScopes();
-      if (extraScopes !== undefined) {
-        saveLastExtraScopes(extraScopes);
-      }
-      if (options?.deferModeUntilSignedIn) {
-        resetSessionReads();
-        setSwitching(true);
-      }
+      setContextSwapTarget(targetMode);
+      resetSessionReads();
+      setSwitching(true);
       let start: BrowserSignIn | undefined;
       try {
-        start = await browserLoginStart(targetMode, extras, requestedClientId);
+        start = await browserLoginStart(targetMode, extras, appId);
         if (generation !== loginGeneration.current) {
           await browserLoginCancel(start.flowId).catch(() => undefined);
           return;
         }
         setBrowserSignIn(start);
-        await openExternalUrl(start.authorizeUrl);
-        if (generation !== loginGeneration.current) return;
         const result = await browserLoginWait(start.flowId);
         if (generation !== loginGeneration.current) return;
         if (result.status === "signedIn") {
+          saveLastSessionMode(result.mode ?? targetMode);
+          saveLastExtraScopes(extras);
           await finishSignIn(result.accountName ?? null, result.mode);
           return;
         }
@@ -286,7 +256,7 @@ export function useSession() {
         }
         throw new Error("Sign-in did not finish. Try again.");
       } catch (err) {
-        if (generation === loginGeneration.current && options?.deferModeUntilSignedIn) {
+        if (generation === loginGeneration.current) {
           void loadGlance();
         }
         throw err;
@@ -302,32 +272,35 @@ export function useSession() {
     [finishSignIn, loadGlance, resetSessionReads],
   );
 
-  const useStored = useCallback(
-    async (client: StoredSignIn) => {
-      const generation = ++loginGeneration.current;
-      const outcome = await useStoredSignIn(client.clientId);
-      if (generation !== loginGeneration.current) return;
-      if (outcome.status === "signedIn") {
-        await finishSignIn(outcome.accountName ?? null, outcome.mode);
-        return;
-      }
-      await login(outcome.mode, outcome.extraScopes.join(" "), {
-        clientId: client.graphCommandLine ? null : outcome.clientId,
-      });
+  const showConnection = useCallback(
+    async (client: StoredSignIn, destination: "workspace" | "portfolio", workspacePath = "/intune") => {
+      loginGeneration.current++;
+      saveLastSessionMode(client.mode);
+      saveLastExtraScopes(client.extraScopes.join(" "));
+      saveLastSignInApp(client.graphCommandLine ? "graph" : "registration");
+      saveLastClientId(client.graphCommandLine ? "" : client.clientId);
+      clearShellBannerDismissals();
+      clearNavMemory();
+      window.location.hash = destination === "workspace" ? workspacePath : PORTFOLIO_TENANTS;
+      await finishSignIn(client.accountName ?? null, client.mode);
     },
-    [finishSignIn, login],
+    [finishSignIn],
   );
 
-  const forgetStored = useCallback(
-    async (clientId: string) => {
-      await forgetStoredSignIn(clientId);
-      await reloadStoredSignIns();
+  const useStored = useCallback(
+    async (client: StoredSignIn, workspacePath?: string) => {
+      const generation = ++loginGeneration.current;
+      const outcome = await useStoredSignIn(client.clientId, client.tenantId);
+      if (generation !== loginGeneration.current) return;
+      if (outcome.status === "needsBrowser") return outcome;
+      await showConnection({ ...client, mode: outcome.mode, accountName: outcome.accountName }, "workspace", workspacePath);
     },
-    [reloadStoredSignIns],
+    [showConnection],
   );
 
   const logout = useCallback(async () => {
     const generation = ++loginGeneration.current;
+    clearNavMemory();
     resetSessionReads();
     channel.current?.postMessage("signed-out");
     setRestoring(true);
@@ -342,46 +315,32 @@ export function useSession() {
     setClientId(null);
     try {
       await signOut();
-      if (generation === loginGeneration.current) await reloadStoredSignIns();
     } finally {
       if (generation === loginGeneration.current) setRestoring(false);
     }
-  }, [reloadStoredSignIns, resetSessionReads]);
+  }, [resetSessionReads]);
 
-  const swapContext = useCallback(async () => {
+  const changeAccess = useCallback(async () => {
     const generation = ++loginGeneration.current;
-    const targetMode: SessionMode = mode === "read" ? "admin" : "read";
+    const targetMode: SessionMode = mode === "admin" ? "read" : "admin";
     let currentClient = clientId;
-    let tenantId: string | null = null;
+    let tenantId = glanceTenantId;
     try {
       const status = await deviceSessionStatus();
       currentClient = status.clientId ?? currentClient;
-      tenantId = status.tenantId ?? null;
+      tenantId = status.tenantId ?? tenantId;
     } catch {
       /* use the client id already on the session */
     }
     if (generation !== loginGeneration.current) return;
+    if (!tenantId) throw new Error("Refresh the current tenant before changing access, or sign in from Portfolio → Tenants.");
+    setGlanceTenantId(tenantId.toLowerCase());
     if (isGraphSignIn(currentClient)) {
-      await login(targetMode, undefined, {
-        deferModeUntilSignedIn: true,
-        clientId: currentClient,
-      });
+      await switchBrowserContext(targetMode, currentClient);
       return;
     }
-    if (!tenantId || !currentClient) {
-      setMissingContextTarget(targetMode);
-      return;
-    }
-    let saved: StoredSignIn[] = [];
-    try {
-      saved = await listStoredSignIns();
-      if (generation !== loginGeneration.current) return;
-      setStoredSignIns(saved);
-    } catch {
-      if (generation !== loginGeneration.current) return;
-      setMissingContextTarget(targetMode);
-      return;
-    }
+    const saved = await listStoredSignIns();
+    if (generation !== loginGeneration.current) return;
     const match = saved.find(
       (entry) =>
         !entry.graphCommandLine &&
@@ -396,16 +355,13 @@ export function useSession() {
     resetSessionReads();
     setSwitching(true);
     try {
-      const outcome = await useStoredSignIn(match.clientId);
+      const outcome = await useStoredSignIn(match.clientId, tenantId);
       if (generation !== loginGeneration.current) return;
       if (outcome.status === "signedIn") {
         await finishSignIn(outcome.accountName ?? null, outcome.mode);
         return;
       }
-      await login(outcome.mode, outcome.extraScopes.join(" "), {
-        deferModeUntilSignedIn: true,
-        clientId: outcome.clientId,
-      });
+      await switchBrowserContext(outcome.mode, outcome.clientId, outcome.extraScopes.join(" "));
     } catch (err) {
       if (generation === loginGeneration.current) {
         setSwitching(false);
@@ -413,30 +369,21 @@ export function useSession() {
       }
       throw err;
     }
-  }, [clientId, finishSignIn, login, mode, resetSessionReads, loadGlance]);
+  }, [clientId, glanceTenantId, finishSignIn, switchBrowserContext, mode, resetSessionReads, loadGlance]);
+
+  const swapContext = useCallback(async () => {
+    setContextError("");
+    try {
+      await changeAccess();
+    } catch (error) {
+      setContextError(error instanceof Error ? error.message : String(error));
+    }
+  }, [changeAccess]);
 
   const dismissMissingContext = useCallback(() => {
     setMissingContextTarget(null);
+    setContextError("");
   }, []);
-
-  const signInMissingContextWithGraph = useCallback(async () => {
-    const targetMode = missingContextTarget;
-    setMissingContextTarget(null);
-    if (!targetMode) return;
-    await login(targetMode, undefined, {
-      deferModeUntilSignedIn: true,
-      clientId: null,
-    });
-  }, [login, missingContextTarget]);
-
-  const signOutToCreateRegistration = useCallback(async () => {
-    const targetMode = missingContextTarget ?? "admin";
-    setMissingContextTarget(null);
-    saveLastSignInApp("registration");
-    saveLastSessionMode(targetMode);
-    saveLastClientId("");
-    await logout();
-  }, [logout, missingContextTarget]);
 
   const contextSwapActive = signedIn && browserSignIn != null && contextSwapTarget != null;
 
@@ -448,24 +395,23 @@ export function useSession() {
       restoring,
       accountName,
       mode,
+      clientId,
       usesGraphSignIn: isGraphSignIn(clientId),
-      isReadOnly: mode === "read",
+      isReadOnly: mode !== "admin",
       readOnlyScopeExceedsRequest,
       exceededWriteScopes,
       browserSignIn,
-      storedSignIns,
       contextSwapActive,
       contextSwapTargetMode: contextSwapTarget,
+      contextError,
       missingContextTarget,
       dismissMissingContext,
-      signInMissingContextWithGraph,
-      signOutToCreateRegistration,
       glance,
+      glanceTenantId,
       glanceLoading,
       glanceError,
-      login,
       useStored,
-      forgetStored,
+      showConnection,
       logout,
       cancelLogin,
       swapContext,
@@ -476,16 +422,15 @@ export function useSession() {
       cancelLogin,
       contextSwapActive,
       contextSwapTarget,
+      contextError,
       dismissMissingContext,
       missingContextTarget,
       browserSignIn,
-      storedSignIns,
       exceededWriteScopes,
-      forgetStored,
       glance,
+      glanceTenantId,
       glanceError,
       glanceLoading,
-      login,
       logout,
       clientId,
       mode,
@@ -495,9 +440,8 @@ export function useSession() {
       sessionGeneration,
       switching,
       signedIn,
-      signInMissingContextWithGraph,
-      signOutToCreateRegistration,
       swapContext,
+      showConnection,
       useStored,
     ],
   );

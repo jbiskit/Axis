@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { assignmentFingerprint, summarizeAssignmentDraft } from "../../lib/assignmentSummary";
+import { assignmentFingerprint, fromPolicySet, summarizeAssignmentDraft } from "../../lib/assignmentSummary";
 import { readAssignmentsForEdit, loadAssignmentWorkspace } from "../../lib/tauri";
 import type { AssignmentDraft, DirectoryGroup } from "../../types/inventory";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 /** Graph accepts the full list for each object. */
 export type AssignmentDiff = {
@@ -102,6 +102,7 @@ type TargetReview = {
   id: string;
   title: string;
   plan?: ReviewedTarget;
+  inherited?: number;
   diff: AssignmentDiff | null;
   error: string | null;
 };
@@ -155,7 +156,8 @@ export function AssignmentReviewDialog({
               try {
                 const { assignments, appType } = await readAssignmentsForEdit(kind, target.id);
                 const odataType = appType ?? target.odataType ?? objectOdataType;
-                const workspace = await loadAssignmentWorkspace(kind, assignments, odataType, true);
+                const direct = assignments.filter((row) => !fromPolicySet(row));
+                const workspace = await loadAssignmentWorkspace(kind, direct, odataType, true);
                 if (workspace.error || !workspace.capabilities.writable) {
                   return { ...target, diff: null, error: workspace.error || "Assignments are read-only." };
                 }
@@ -164,7 +166,7 @@ export function AssignmentReviewDialog({
                 const plan = diff.added.length || diff.removed.length || diff.changed.length
                   ? { ...target, odataType, drafts: next, version: assignmentVersion(assignments) }
                   : undefined;
-                return { ...target, plan, diff, error: null };
+                return { ...target, plan, diff, inherited: assignments.length - direct.length, error: null };
               } catch (error) {
                 return {
                   ...target,
@@ -199,22 +201,17 @@ export function AssignmentReviewDialog({
   const plans = reviews?.flatMap((review) => review.plan ? [review.plan] : []) ?? [];
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
-      }}
-    >
+    <ModalBackdrop onDismiss={onCancel} disabled={busy}>
       <div className="axis-modal axis-modal-wide object-action-pane" role="alertdialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
-            <p className="axis-kicker">Review assignments</p>
+            <p className="axis-kicker">Review direct assignments</p>
             <h2>
-              {clearing ? "Clear all assignments" : assignmentMethods[method]} on {targets.length}{" "}
+              {clearing ? "Clear direct assignments" : assignmentMethods[method]} on {targets.length}{" "}
               {targets.length === 1 ? "object" : "objects"}?
             </h2>
           </div>
-          <CloseButton onClick={onCancel} disabled={busy} />
+          <ModalClose />
         </div>
         <p style={{ margin: 0 }}>
           {method === "swap" && swap
@@ -243,6 +240,7 @@ export function AssignmentReviewDialog({
               {reviews.map((review) => (
                 <section key={review.id}>
                   <h3 style={{ margin: "0 0 0.3rem", fontSize: "0.85rem" }}>{review.title}</h3>
+                  {Boolean(review.inherited) && <p className="muted">Inherited from policy sets · {review.inherited} unchanged</p>}
                   {review.error ? (
                     <p className="setting-field-error" style={{ margin: 0 }}>
                       {review.error} Retry or remove this object from the selection before saving.
@@ -280,20 +278,18 @@ export function AssignmentReviewDialog({
             This save is recorded in Write activity, where it can be undone while undo is on in Settings.
           </span>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={busy} onClick={onCancel}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className={totals.removed > 0 || clearing ? "axis-btn axis-btn-danger" : "axis-btn axis-btn-primary"}
               disabled={busy || !plans.length || totals.unknown > 0}
               onClick={() => onConfirm(plans)}
             >
-              {busy ? "Saving…" : clearing ? "Clear assignments" : assignmentMethods[method]}
+              {busy ? "Saving…" : clearing ? "Clear direct assignments" : assignmentMethods[method]}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

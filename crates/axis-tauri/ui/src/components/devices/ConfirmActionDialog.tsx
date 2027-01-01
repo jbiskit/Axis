@@ -1,3 +1,4 @@
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 export function ConfirmActionDialog({
   open,
   title,
@@ -19,14 +20,12 @@ export function ConfirmActionDialog({
 }) {
   if (!open) return null;
   return (
-    <div className="axis-modal-backdrop">
+    <ModalBackdrop onDismiss={onCancel} disabled={busy}>
       <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <h2 id="confirm-title">{title}</h2>
         <p className="muted">{message}</p>
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onCancel}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className={danger ? "axis-btn axis-btn-danger" : "axis-btn axis-btn-primary"}
@@ -37,6 +36,6 @@ export function ConfirmActionDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

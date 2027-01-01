@@ -156,7 +156,7 @@ export function StoreAppEditor({
   return (
     <div className="win32-panes">
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
-      {message ? <div className="axis-alert axis-alert-info">{message}</div> : null}
+      {message && <small className="muted" role="status">{message}</small>}
 
       <Pane title="Install behavior" hint={installBehaviorLabel(draft.runAsAccount)} defaultOpen>
         <div className="win32-grid">

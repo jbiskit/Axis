@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSessionRequest } from "../../hooks/useSessionRequest";
-import { fetchCompliancePolicyStatus } from "../../lib/tauri";
+import { fetchCompliancePolicySettings, fetchCompliancePolicyStatus } from "../../lib/tauri";
 import {
+  clearCachedObject,
   readCachedComplianceStatus,
   writeCachedComplianceStatus,
 } from "../../lib/inspectorCache";
@@ -13,6 +14,7 @@ import type {
   ComplianceUserStatus,
 } from "../../types/inventory";
 import { formatRelative } from "./shared";
+import { DeploymentCount, useDeploymentSummary } from "./DeploymentStatus";
 
 /** Intune portal wording for Graph complianceStatus. */
 const STATUS_LABELS: Record<string, string> = {
@@ -22,14 +24,18 @@ const STATUS_LABELS: Record<string, string> = {
   conflict: "Conflict",
   notapplicable: "Not applicable",
   unknown: "Not evaluated",
-  pending: "Not evaluated",
+  pending: "Pending",
   remediated: "Remediated",
   notassigned: "Not assigned",
   ingraceperiod: "In grace period",
 };
 
 function statusKey(value?: string | null): string {
-  return (value ?? "unknown").replace(/[^a-zA-Z]/g, "").toLowerCase();
+  const state = (value ?? "unknown").replace(/[^a-zA-Z]/g, "").toLowerCase();
+  if (state === "success") return "compliant";
+  if (state === "failed") return "noncompliant";
+  if (state === "notevaluated") return "unknown";
+  return state;
 }
 
 function statusLabel(value?: string | null): string {
@@ -50,7 +56,7 @@ function statusPillClass(value?: string | null): string {
   return "axis-pill";
 }
 
-function OverviewPills({
+function ComplianceCounts({
   overview,
   active,
   onSelect,
@@ -65,99 +71,96 @@ function OverviewPills({
     ["error", "Error", overview.errorCount],
     ["conflict", "Conflict", overview.conflictCount],
     ["notapplicable", "Not applicable", overview.notApplicableCount],
-    ["unknown", "Not evaluated", overview.pendingCount],
+    ["pending", "Pending", overview.pendingCount],
+    ["unknown", "Not evaluated", overview.unknownDeviceCount],
     ["ingraceperiod", "In grace period", overview.inGracePeriodCount],
   ] as const;
-  const visible = items.filter(([, , count]) => count != null && count > 0);
-  if (visible.length === 0 && !overview.lastUpdateDateTime) return null;
+  const visible = items.filter(([, , count]) => typeof count === "number" && count >= 0);
+  if (!visible.length) return null;
   return (
-    <div className="script-status-summary">
-      {visible.map(([key, label, count]) => (
-        <button
-          key={key}
-          type="button"
-          className={`${statusPillClass(key)}${active === key ? " is-active" : ""}`}
-          onClick={() => onSelect(active === key ? null : key)}
-        >
-          {label} {count}
-        </button>
-      ))}
-      {overview.lastUpdateDateTime ? (
-        <span className="muted" style={{ fontSize: "0.75rem" }}>
-          Updated {formatRelative(overview.lastUpdateDateTime)}
-        </span>
-      ) : null}
+    <div className="deployment-counts">
+      {visible.map(([key, label, count]) => count != null &&
+        <DeploymentCount key={key} label={label} count={count} active={active === key}
+          onClick={() => onSelect(active === key ? null : key)} />)}
     </div>
   );
 }
 
-export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
-  const cached = readCachedComplianceStatus(policyId);
-  const [report, setReport] = useState<CompliancePolicyStatusReport | null>(cached);
-  const [loading, setLoading] = useState(!cached);
+export function CompliancePolicyStatus({ policyId, summary, overviewOnly, open }: {
+  policyId: string;
+  summary: ComplianceDeviceStatusOverview | null;
+  overviewOnly: boolean;
+  open: () => void;
+}) {
+  const [report, setReport] = useState<CompliancePolicyStatusReport | null>(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [limit, setLimit] = useState(100);
   const [pane, setPane] = useState<"devices" | "users" | "settings">("devices");
   const [generating, setGenerating] = useState(false);
 
   const beginRead = useSessionRequest(policyId);
-  async function load(silent = false, generateSettings = false) {
+  async function load() {
     const current = beginRead();
     if (!current()) return;
-    if (!silent) setLoading(true);
-    if (generateSettings) setGenerating(true);
+    setLoading(true);
     setError(null);
     try {
-      const response = await fetchCompliancePolicyStatus(policyId, generateSettings);
+      const response = await fetchCompliancePolicyStatus(policyId);
       if (!current()) return;
-      if (response.report) {
-        writeCachedComplianceStatus(policyId, response.report);
-        setReport(response.report);
-        setError(response.error);
-      } else if (!readCachedComplianceStatus(policyId)) {
-        setReport(null);
-        setError(response.error);
-      }
+      if (!response.report) throw new Error(response.error || "Compliance status unavailable.");
+      writeCachedComplianceStatus(policyId, response.report);
+      setReport(response.report);
+      setError(response.error);
     } catch (err) {
       if (!current()) return;
-      if (!readCachedComplianceStatus(policyId)) {
-        setReport(null);
-        setError(err instanceof Error ? err.message : "Failed to load compliance status.");
-      }
+      clearCachedObject("compliancePolicy", policyId);
+      setReport(null);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (current()) setLoading(false);
+    }
+  }
+
+  async function loadSettings(generate: boolean) {
+    if (!report || loading || generating) return;
+    const current = beginRead();
+    if (!current()) return;
+    setGenerating(true);
+    try {
+      const [settings, settingsReport] = await fetchCompliancePolicySettings(policyId, generate);
+      if (!current()) return;
+      const next = { ...report, settings, settingsReport, settingsError: undefined };
+      writeCachedComplianceStatus(policyId, next);
+      setReport(next);
+    } catch (err) {
+      if (current()) setReport({ ...report, settingsError: err instanceof Error ? err.message : String(err) });
+    } finally {
       if (current()) setGenerating(false);
     }
   }
 
   useEffect(() => {
-    const hit = readCachedComplianceStatus(policyId);
-    if (hit) {
-      setReport(hit);
-      setLoading(false);
-      void load(true);
-      return;
-    }
-    setPane("devices");
-    setStatusFilter(null);
-    void load(false);
-  }, [policyId]);
+    if (overviewOnly || report || loading) return;
+    setReport(readCachedComplianceStatus(policyId));
+    void load();
+  }, [policyId, overviewOnly]);
 
   const users = report?.users ?? [];
   const settings = report?.settings ?? [];
   const settingsStatus = (report?.settingsReport?.status ?? "missing").toLowerCase();
   const settingsReady = settingsStatus === "completed";
-  const settingsBusy = generating || settingsStatus === "inprogress" || settingsStatus === "notstarted";
-  const showUsers = users.length > 0;
+  const settingsBusy = generating || (!report?.settingsError && (settingsStatus === "inprogress" || settingsStatus === "notstarted"));
+  const showUsers = users.length > 0 || !!report?.userError;
+  useEffect(() => { setLimit(100); }, [pane, statusFilter, query]);
 
   useEffect(() => {
-    if (!settingsBusy || generating) return;
-    const timer = window.setTimeout(() => {
-      void load(true, false);
-    }, 3000);
+    if (overviewOnly || pane !== "settings" || !settingsBusy || generating || loading || error) return;
+    const timer = window.setTimeout(() => void loadSettings(false), 3000);
     return () => window.clearTimeout(timer);
-  }, [generating, policyId, settingsStatus]);
+  }, [generating, loading, error, policyId, report, settingsBusy, overviewOnly, pane]);
 
   const filteredDevices = useMemo(() => {
     const rows = report?.devices ?? [];
@@ -199,26 +202,47 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
     );
   }, [query, settings]);
 
+  const direct = [report?.overview, summary].find(value => value && Object.entries(value).some(
+    ([key, count]) => key.endsWith("Count") && typeof count === "number" && count >= 0,
+  ));
+  const bulk = useDeploymentSummary("compliancePolicy", !direct);
+  const counts = bulk.byId.get(policyId.toLowerCase());
+  const overview: ComplianceDeviceStatusOverview | undefined = direct ?? (counts && {
+    successCount: counts.Compliant, failedCount: counts.Noncompliant, conflictCount: counts.Conflict,
+    errorCount: counts.Error, notApplicableCount: counts["Not applicable"],
+  });
+  if (overviewOnly) {
+    function inspect(key: string | null) {
+      setStatusFilter(key);
+      setQuery("");
+      setPane("devices");
+      open();
+    }
+    return <section className="axis-panel deployment-status">
+      <div className="deployment-heading">
+        <h2>Device compliance</h2>
+        {overview?.lastUpdateDateTime && <small>Updated {formatRelative(overview.lastUpdateDateTime)}</small>}
+        <div className="deployment-actions">
+          <button type="button" className="overview-link" onClick={() => inspect(null)}>View devices</button>
+        </div>
+      </div>
+      {overview ? <ComplianceCounts overview={overview} active={null} onSelect={inspect} />
+        : <p className="muted">{bulk.loading ? "Reading compliance…" : "Summary unavailable. Select View devices for individual results."}</p>}
+    </section>;
+  }
+  const deviceError = error || report?.deviceError || null;
+  const userError = error || report?.userError || null;
+  const matches = pane === "devices" ? filteredDevices.length : pane === "users" ? filteredUsers.length : 0;
   return (
-    <section className="axis-panel" style={{ padding: "0.85rem" }}>
+    <section className="axis-panel deployment-status">
       <div className="device-toolbar">
         <div>
           <p className="muted" style={{ margin: 0 }}>
             Device compliance against this policy, from Graph. Assign the policy and wait for a
             client check-in.
           </p>
-          {report?.truncated && pane === "devices" ? (
-            <p className="muted" style={{ margin: "0.35rem 0 0", color: "var(--axis-warning)" }}>
-              Showing the first {report.devices.length} devices.
-            </p>
-          ) : null}
-          {report?.usersTruncated && pane === "users" ? (
-            <p className="muted" style={{ margin: "0.35rem 0 0", color: "var(--axis-warning)" }}>
-              Showing the first {users.length} users.
-            </p>
-          ) : null}
         </div>
-        <button type="button" className="axis-btn" disabled={loading || generating} onClick={() => void load(false)}>
+        <button type="button" className="axis-btn" disabled={loading || generating} onClick={() => void load()}>
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
@@ -228,7 +252,7 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
           className={`tab-btn${pane === "devices" ? " active" : ""}`}
           onClick={() => setPane("devices")}
         >
-          Devices ({report?.devices.length ?? 0})
+          Devices {report && !deviceError && "(" + report.devices.length + ")"}
         </button>
         {showUsers ? (
           <button
@@ -236,7 +260,7 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
             className={`tab-btn${pane === "users" ? " active" : ""}`}
             onClick={() => setPane("users")}
           >
-            Users ({users.length})
+            Users {!userError && "(" + users.length + ")"}
           </button>
         ) : null}
         <button
@@ -247,13 +271,23 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
           Settings{settingsReady ? ` (${settings.length})` : ""}
         </button>
       </div>
-      {pane === "devices" && report?.overview ? (
-        <OverviewPills
-          overview={report.overview}
+      {pane === "devices" && overview ? (
+        <ComplianceCounts
+          overview={overview}
           active={statusFilter}
-          onSelect={setStatusFilter}
+          onSelect={key => { setStatusFilter(key); setQuery(""); }}
         />
       ) : null}
+      {pane === "devices" && report && !deviceError && (statusFilter || query.trim()) && (
+        <div className="tenant-tools">
+          <span className="muted" role="status">
+            {filteredDevices.length} of {report.devices.length} device reports{statusFilter && " · " + statusLabel(statusFilter)}
+          </span>
+          <button type="button" className="overview-link" onClick={() => { setStatusFilter(null); setQuery(""); }}>
+            Clear filters
+          </button>
+        </div>
+      )}
       <label className="device-field" style={{ marginTop: "0.75rem" }}>
         {pane === "users" ? "Filter users" : pane === "settings" ? "Filter settings" : "Filter devices"}
         <input
@@ -270,22 +304,28 @@ export function CompliancePolicyStatus({ policyId }: { policyId: string }) {
         />
       </label>
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+      {pane === "devices" && report?.deviceError && <div className="axis-alert axis-alert-danger">{report.deviceError}</div>}
+      {pane === "users" && report?.userError && <div className="axis-alert axis-alert-danger">{report.userError}</div>}
+      {pane === "settings" && report?.settingsError && <div className="axis-alert axis-alert-danger">{report.settingsError}</div>}
       {loading && !report ? <p className="muted">Loading compliance status…</p> : null}
       {pane === "users" ? (
-        <UserTable loading={loading} error={error} rows={filteredUsers} />
+        <UserTable loading={loading} error={userError} rows={filteredUsers.slice(0, limit)} />
       ) : pane === "settings" ? (
         <SettingsPane
-          loading={loading}
+          loading={loading || !report}
           generating={settingsBusy}
-          error={error}
+          error={report?.settingsError ?? error}
           status={settingsStatus}
           lastRefresh={report?.settingsReport?.lastRefreshDateTime}
           rows={filteredSettings}
-          onGenerate={() => void load(false, true)}
+          onGenerate={() => void loadSettings(true)}
         />
       ) : (
-        <DeviceTable loading={loading} error={error} rows={filteredDevices} />
+        <DeviceTable loading={loading} error={deviceError} rows={filteredDevices.slice(0, limit)} filtered={!!statusFilter || !!query.trim()} />
       )}
+      {matches > limit && <button type="button" className="axis-btn" onClick={() => setLimit(value => value + 100)}>
+        Show more · {matches - limit} remaining
+      </button>}
     </section>
   );
 }
@@ -294,15 +334,17 @@ function DeviceTable({
   loading,
   error,
   rows,
+  filtered,
 }: {
   loading: boolean;
   error: string | null;
   rows: ComplianceDeviceStatus[];
+  filtered: boolean;
 }) {
   if (!loading && !error && rows.length === 0) {
     return (
       <p className="muted">
-        No device status yet. Assign the policy and wait for a client check-in.
+        {filtered ? "No devices match these filters." : "No devices have reported against this policy yet."}
       </p>
     );
   }
@@ -426,7 +468,7 @@ function SettingsPane({
         <button
           type="button"
           className="axis-btn axis-btn-primary"
-          disabled={generating}
+          disabled={generating || loading}
           onClick={onGenerate}
         >
           {generating ? "Generating…" : rows.length ? "Regenerate report" : "Generate report"}

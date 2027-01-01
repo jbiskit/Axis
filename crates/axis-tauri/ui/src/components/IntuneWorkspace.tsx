@@ -18,10 +18,11 @@ import type {
   AutopilotProfile,
 } from "../types/inventory";
 import { useInventory } from "../hooks/useInventory";
+import { refreshDeployment, useDeploymentSummary } from "./workbench/DeploymentStatus";
 import { useDevices } from "../hooks/useDevices";
 import { useDocumentTabs } from "../hooks/useDocumentTabs";
 import { matchesIntunePlatform, platformFromSearchParam, INTUNE_PLATFORM_LABELS } from "../lib/platforms";
-import { appKindFromSearchParam, APP_KIND_LABELS } from "../lib/appKinds";
+import { appKindFromSearchParam, APP_KIND_LABELS, isMobileAppId } from "../lib/appKinds";
 import {
   AppDependencyGraphDialog,
   appNameMap,
@@ -44,7 +45,9 @@ import {
   type CatalogPolicySortKey,
 } from "../lib/listSelection";
 import { hrefWithParam, navigate, type AppRoute } from "../lib/route";
-import { useWriteGate, WriteActionButton } from "../lib/readOnly";
+import { ReadOnlyProvider, useReadOnly, useWriteGate, WriteActionButton } from "../lib/readOnly";
+import { AUTOPATCH_SCOPE } from "../lib/appRegistrationManifest";
+import { OpenInIntune } from "./intune/OpenInIntune";
 import {
   homogeneousBulkAssignKind,
   inspectorKindForTenantScript,
@@ -136,9 +139,8 @@ import {
 import { BaselineMergeDialog } from "./workbench/BaselineMergeDialog";
 import { BaselineBulkImportDialog, BaselineImportDialog } from "./PackImportDialogs";
 import { ClientContainerDiffView } from "./ClientContainerDiffView";
-import { DevicesList } from "./DevicesList";
+import { attentionFromSearch, DevicesList } from "./DevicesList";
 import { DeviceDetailView, type DeviceDetailCacheEntry } from "./DeviceDetailView";
-import { SettingsSearchView } from "./SettingsSearchView";
 import { SettingsCatalogWorkbench } from "./SettingsCatalogWorkbench";
 import { AssignmentWhatIf } from "./workbench/AssignmentWhatIf";
 import { AutopilotScriptPanel } from "./workbench/AutopilotScriptPanel";
@@ -189,6 +191,8 @@ import { PacksLibrary } from "./packs/PacksLibrary";
 import { PackDriftView } from "./packs/PackDriftView";
 import { GraphObjectInspector } from "./workbench/GraphObjectInspector";
 import { PageHeader } from "./ui/PageChrome";
+import { profilePlatform, profileType } from "../lib/deviceConfiguration";
+import { DeviceConfigurationDialog } from "./workbench/DeviceConfigurationEditor";
 import { CreateCompliancePolicyDialog } from "./workbench/CreateCompliancePolicyDialog";
 import { CreateStoreAppDialog } from "./workbench/CreateStoreAppDialog";
 import { CreateWindowsUpdateRingDialog } from "./workbench/CreateWindowsUpdateRingDialog";
@@ -232,6 +236,9 @@ import {
 } from "./workbench/shared";
 import type { ManagedDeviceSummary } from "../types/glance";
 import { CloseButton } from "./ui/CloseButton";
+
+import { AutopatchView } from "./AutopatchView";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 function LoadedInventoryBanner({ truncated }: { truncated?: boolean }) {
   if (!truncated) return null;
@@ -297,8 +304,9 @@ export function IntuneWorkspace({
     pathname === "/intune/devices/remediations";
   const deviceList = pathname.startsWith("/intune/devices") && !scriptList;
   const catalogList = pathname === "/intune/policies" || pathname === "/intune/policies/settings-catalog" ||
-    pathname === "/intune/policies/browse" || pathname.startsWith("/intune/endpoint-security");
-  const updateList = pathname.startsWith("/intune/windows-update") && !pathname.endsWith("deployment-status");
+    pathname === "/intune/policies/browse" || pathname === "/intune/settings" || pathname.startsWith("/intune/endpoint-security");
+  const autopatch = pathname === "/intune/windows-update/autopatch";
+  const updateList = pathname.startsWith("/intune/windows-update") && !autopatch && !pathname.endsWith("deployment-status");
   const devices = useDevices(deviceList || pathname === "/intune/what-if", signedIn);
   const catalog = useInventory(fetchConfigurationPolicies, catalogList, signedIn);
   const compliance = useInventory(fetchCompliancePolicies, pathname === "/intune/policies/compliance", signedIn);
@@ -566,23 +574,18 @@ export function IntuneWorkspace({
       kind: EnrollmentConfigQueryKind;
       title: string;
       description: string;
-      incomplete?: string;
     } | null =
       pathname === ENROLLMENT_ESP_PATH
         ? {
             kind: "esp",
             title: "Enrollment Status Page",
-            description: "Windows Autopilot Enrollment Status Page configurations.",
-            incomplete:
-              "Existing Enrollment Status Page settings are shown here. Get Started creates and assigns a new page.",
+            description: "View Windows Autopilot enrollment status pages. Create and assign new pages in Get Started.",
           }
         : pathname === ENROLLMENT_WINDOWS_HELLO_PATH
           ? {
               kind: "windowsHello",
               title: "Windows Hello for Business",
               description: "Windows Hello for Business enrolment configurations.",
-              incomplete:
-                "WHfB enrolment authoring is not ported. Live Graph object, assignments, and JSON are shown.",
             }
           : pathname === ENROLLMENT_PLATFORM_RESTRICTIONS_PATH
             ? {
@@ -618,7 +621,6 @@ export function IntuneWorkspace({
             onSelect={(id) => navigate(hrefWithParam(pathname, search, "policy", id))}
             onRefresh={() => void enrollment.reload()}
             objectKind="enrollmentConfiguration"
-            incomplete={enrollmentList.incomplete}
             defaultSortKey="priority"
             showPriority
             showDeviceLimit={canCreateLimit}
@@ -687,7 +689,7 @@ export function IntuneWorkspace({
     );
   }
 
-  if (pathname === "/intune/policies/settings-catalog" || pathname === "/intune/policies/browse") {
+  if (pathname === "/intune/policies/settings-catalog" || pathname === "/intune/policies/browse" || pathname === "/intune/settings") {
     return (
       <SettingsCatalogWorkbench
         platform={platform}
@@ -708,7 +710,7 @@ export function IntuneWorkspace({
       <NamedPolicyList
         eyebrow="Policies"
         title="ADMX Studio"
-        description="Administrative Templates already in the tenant. Local ADMX authoring is not in this pass."
+        description="View the tenant’s Administrative Templates, settings and assignments."
         items={admx.items}
         loading={admx.loading}
         error={admx.error}
@@ -717,7 +719,6 @@ export function IntuneWorkspace({
         onSelect={(id) => navigate(hrefWithParam(pathname, search, "policy", id))}
         onRefresh={() => void admx.reload()}
         objectKind="groupPolicyConfiguration"
-        incomplete="ADMX Studio (template authoring, .admx/.adml export, Monaco) is not ported. Definition values and assignments are live from Graph."
       />
     );
   }
@@ -730,7 +731,7 @@ export function IntuneWorkspace({
       <NamedPolicyList
         eyebrow="Compliance"
         title="Device compliance"
-        description="Classic deviceCompliancePolicies from Graph."
+        description="Set actions for noncompliance when creating a policy. Manage assignments in the inspector."
         items={items}
         loading={compliance.loading}
         error={compliance.error}
@@ -740,7 +741,6 @@ export function IntuneWorkspace({
         onRefresh={() => void compliance.reload()}
         objectKind="compliancePolicy"
         createFamily={platform ?? "windows"}
-        incomplete="Create a policy here, then assign it from the inspector. Actions for noncompliance are set at create time."
       />
     );
   }
@@ -756,12 +756,13 @@ export function IntuneWorkspace({
   }
 
   if (pathname === "/intune/policies/device-configuration") {
+    const profiles = deviceConfig.items.map((item) => ({ ...item, platforms: item.platforms ?? profilePlatform(item.odataType) }));
     return (
       <NamedPolicyList
         eyebrow="Policies"
         title="Device Configuration"
-        description="Classic deviceConfigurations collection."
-        items={deviceConfig.items}
+        description="Manage classic Intune profiles, assignments and device status."
+        items={platform ? profiles.filter((item) => matchesIntunePlatform(item.platforms, platform)) : profiles}
         loading={deviceConfig.loading}
         error={deviceConfig.error}
         truncated={deviceConfig.truncated}
@@ -769,13 +770,9 @@ export function IntuneWorkspace({
         onSelect={(id) => navigate(hrefWithParam(pathname, search, "policy", id))}
         onRefresh={() => void deviceConfig.reload()}
         objectKind="deviceConfiguration"
-        incomplete="Classic profile editors are planned. The full Graph configuration and assignments are shown."
+        createFamily={platform ?? undefined}
       />
     );
-  }
-
-  if (pathname === "/intune/settings") {
-    return <SettingsSearchView />;
   }
 
   if (pathname.startsWith("/intune/endpoint-security")) {
@@ -848,6 +845,9 @@ export function IntuneWorkspace({
     );
   }
 
+  if (autopatch) return signedIn
+    ? <AutopatchWorkspace route={route} scopes={glance?.tokenScopes} />
+    : <p>Sign in to view Windows Autopatch.</p>;
   if (pathname.startsWith("/intune/windows-update")) {
     const family =
       pathname.includes("feature") ? "feature" : pathname.includes("quality") ? "quality" : pathname.includes("driver") ? "drivers" : pathname.includes("rings") ? "rings" : null;
@@ -912,13 +912,7 @@ export function IntuneWorkspace({
       return <LocalCatalogView container={clientContainer} />;
     }
     if (pathname === "/intune/apps/setup") {
-      return (
-        <CapabilityStub
-          title={pathname.split("/").pop() ?? "Apps"}
-          description="Local packaging and catalog sources."
-          reason="Win32 packaging, local catalog folders, and IntuneWinAppUtil still run on the Next.js host. The Tauri shell has not wired local filesystem packaging yet — this is not a silent no-op."
-        />
-      );
+      return <LocalCatalogView container={clientContainer} builder />;
     }
     if (pathname === "/intune/apps/protection") {
       return (
@@ -939,7 +933,9 @@ export function IntuneWorkspace({
     const title =
       pathname === "/intune/apps/store"
         ? "Store apps"
-        : [platformLabel, typeLabel, "applications"].filter(Boolean).join(" ");
+        : platformLabel || typeLabel
+          ? [platformLabel, typeLabel, "applications"].filter(Boolean).join(" ")
+          : "Applications";
     return (
       <AppsList
         title={title}
@@ -948,7 +944,8 @@ export function IntuneWorkspace({
         error={source.error}
         truncated={source.truncated}
         selectedId={search.get("app")}
-        enableStoreCreate={pathname === "/intune/apps/store"}
+        storeOnly={pathname === "/intune/apps/store"}
+        enableStoreCreate={pathname === "/intune/apps/store" || ((!platform || platform === "windows") && (!appKind || appKind === "store"))}
         onSelect={(id) => navigate(hrefWithParam(pathname === "/intune/apps" ? "/intune/apps/tenant" : pathname, search, "app", id))}
         onRefresh={() => void source.reload()}
       />
@@ -968,7 +965,7 @@ function DevicesWorkspace({
   devicesPath,
   search,
   filteredDevices,
-  selectedDevice,
+  selectedDevice: routeDevice,
   devicesLoading,
   devicesError,
   devicesTruncated,
@@ -985,6 +982,8 @@ function DevicesWorkspace({
   devicesFetchedAt: string | null;
   onRefreshDevices: () => void;
 }) {
+  const [initialDevice, setInitialDevice] = useState<string | null>(null);
+  const selectedDevice = routeDevice ?? initialDevice;
   const [detailCache, setDetailCache] = useState<Record<string, DeviceDetailCacheEntry>>({});
   const titleFor = useCallback(
     (id: string) => filteredDevices.find((device) => device.id === id)?.deviceName ?? id,
@@ -992,6 +991,7 @@ function DevicesWorkspace({
   );
   const { tabs, close, reorder } = useDocumentTabs(selectedDevice, titleFor);
   const selectDevice = (id: string | null) => navigate(hrefWithParam(devicesPath, search, "device", id));
+  const attention = search.get("attention");
 
   const updateDetailCache = useCallback((deviceId: string, entry: DeviceDetailCacheEntry) => {
     setDetailCache((current) => ({ ...current, [deviceId]: entry }));
@@ -1006,54 +1006,94 @@ function DevicesWorkspace({
     });
   }, []);
 
-  const closeDeviceTab = useCallback(
-    (deviceId: string) => {
-      evictDetailCache(deviceId);
-      selectDevice(close(deviceId));
-    },
-    [close, evictDetailCache],
-  );
+  const closeDeviceTab = (deviceId: string) => {
+    const next = close(deviceId);
+    if (!next || initialDevice === deviceId) setInitialDevice(null);
+    evictDetailCache(deviceId);
+    selectDevice(next);
+  };
 
   return (
-    <WorkspaceSplit
-      master={
-        <DevicesList
-          devices={filteredDevices}
-          loading={devicesLoading}
-          error={devicesError}
-          truncated={devicesTruncated}
-          fetchedAt={devicesFetchedAt}
-          onRefresh={onRefreshDevices}
-          selectedId={selectedDevice}
-          onSelect={(id) => selectDevice(id)}
-        />
-      }
-      inspector={
-        selectedDevice ? (
-          <div className="inspector-with-tabs">
-            <DocumentTabs
-              tabs={tabs}
-              activeId={selectedDevice}
-              onSelect={(id) => selectDevice(id)}
-              onClose={(id) => closeDeviceTab(id)}
-              onReorder={reorder}
-            />
-            <DeviceDetailView
-              deviceId={selectedDevice}
-              cachedEntry={detailCache[selectedDevice]}
-              onCacheUpdate={(entry) => updateDetailCache(selectedDevice, entry)}
-              onClose={() => closeDeviceTab(selectedDevice)}
-            />
-          </div>
-        ) : (
-          <InspectorEmpty label="Select a device to inspect hardware, policies, apps, groups, and recovery here. Close clears the selection and stays on Devices. Open devices stay as workspace tabs." />
-        )
-      }
+    <DevicesList
+      key={attention}
+      initialAttention={attentionFromSearch(attention)}
+      devices={filteredDevices}
+      loading={devicesLoading}
+      error={devicesError}
+      truncated={devicesTruncated}
+      fetchedAt={devicesFetchedAt}
+      onRefresh={onRefreshDevices}
+      selectedId={selectedDevice}
+      onSelect={selectDevice}
+      onInitialSelect={setInitialDevice}
+      inspector={selectedDevice ? (
+        <div className="inspector-with-tabs">
+          {tabs.length > 1 && <DocumentTabs
+            tabs={tabs}
+            activeId={selectedDevice}
+            onSelect={(id) => selectDevice(id)}
+            onClose={(id) => closeDeviceTab(id)}
+            onReorder={reorder}
+          />}
+          <DeviceDetailView
+            key={selectedDevice}
+            deviceId={selectedDevice}
+            cachedEntry={detailCache[selectedDevice]}
+            onCacheUpdate={(entry) => updateDetailCache(selectedDevice, entry)}
+            onClose={() => closeDeviceTab(selectedDevice)}
+            onDeleted={() => {
+              closeDeviceTab(selectedDevice);
+              onRefreshDevices();
+            }}
+          />
+        </div>
+      ) : null}
     />
   );
 }
 
+function AutopatchWorkspace({ route, scopes }: { route: AppRoute; scopes?: string[] }) {
+  const inventory = useInventory(fetchWindowsUpdatePolicies, true, true);
+  const items = inventory.items.filter(item => /\bautopatch\b/i.test(item.name));
+  const scope = useReadOnly() ? AUTOPATCH_SCOPE.read : AUTOPATCH_SCOPE.admin;
+  const hasScope = scopes?.some(value => Object.values(AUTOPATCH_SCOPE).includes(value));
+  const direct = route.search.get("source") === "graph";
+  const sources = (
+    <div className="page-header-actions" role="group" aria-label="Autopatch source">
+      <button type="button" aria-pressed={!direct} className={direct ? "axis-btn" : "axis-btn axis-btn-primary"}
+        onClick={() => navigate(hrefWithParam(route.pathname, route.search, "source", null))}>
+        Intune profiles{!inventory.loading && !inventory.error && ` (${items.length})`}
+      </button>
+      <button type="button" aria-pressed={direct} className={direct ? "axis-btn axis-btn-primary" : "axis-btn"}
+        onClick={() => navigate(hrefWithParam(route.pathname, route.search, "source", "graph"))}>
+        Direct Graph policies
+      </button>
+    </div>
+  );
+  if (direct) return (
+    <AutopatchView sources={sources} accessHint={hasScope
+      ? "The session has a Windows Updates permission. Check the administrator role and Autopatch licensing."
+      : `Grant admin consent for the delegated Graph permission ${scope} on the Axis app registration. Then sign in again with the same app.`} />
+  );
+  return (
+    <ReadOnlyProvider value={true}>
+      <WindowsUpdateWorkbench
+        family={null}
+        items={items}
+        loading={inventory.loading}
+        error={inventory.error}
+        selectedId={route.search.get("policy")}
+        pathname={route.pathname}
+        search={route.search}
+        onRefresh={() => void inventory.reload()}
+        autopatchSources={sources}
+      />
+    </ReadOnlyProvider>
+  );
+}
+
 function WindowsUpdateWorkbench({
+  autopatchSources,
   family,
   items,
   loading,
@@ -1063,6 +1103,7 @@ function WindowsUpdateWorkbench({
   search,
   onRefresh,
 }: {
+  autopatchSources?: React.ReactNode;
   family: string | null;
   items: WindowsUpdatePolicy[];
   loading: boolean;
@@ -1076,6 +1117,11 @@ function WindowsUpdateWorkbench({
   const [creating, setCreating] = useState<"rings" | "feature" | null>(null);
   const [ringAction, setRingAction] = useState<RingAction | null>(null);
   const showRingState = family === null || family === "rings";
+  const ringStatus = useDeploymentSummary("windowsUpdate:rings", showRingState && items.some(item => item.family === "rings"));
+  function refreshUpdates() {
+    if (showRingState) refreshDeployment("windowsUpdate:rings");
+    onRefresh();
+  }
   const listed = useMemo(() => withTransientItem(items, overlay), [items, overlay]);
   const selectPolicy = (id: string) => navigate(hrefWithParam(pathname, search, "policy", id || null));
   const packImport = useNativeJsonImport({
@@ -1248,24 +1294,31 @@ function WindowsUpdateWorkbench({
           <div className="stack">
             <PageHeader
               eyebrow="Windows Update"
-              title={family ?? "Overview"}
-              description="Update rings, feature, quality, and driver profiles from Graph."
-              onRefresh={onRefresh}
+              title={autopatchSources ? "Windows Autopatch" : family ?? "Overview"}
+              description={autopatchSources ? "Read-only Intune update rings and profiles with Autopatch in their name." : "Update rings, feature, quality, and driver profiles from Graph."}
+              onRefresh={refreshUpdates}
               refreshing={loading}
               actions={
                 <>
-                  {createButton}
-                  {importButton}
-                  <button type="button" className="axis-btn" onClick={onRefresh} disabled={loading}>
+                  {!autopatchSources && createButton}
+                  {!autopatchSources && importButton}
+                  <button type="button" className="axis-btn" onClick={refreshUpdates} disabled={loading}>
                     {loading ? "Refreshing…" : "Refresh"}
                   </button>
                 </>
               }
             />
+            {autopatchSources}
+            {autopatchSources && <div className="muted">
+              Configure Autopatch groups in Intune under Tenant administration → Windows Autopatch → Autopatch groups.{" "}
+              <OpenInIntune href="https://intune.microsoft.com/" />
+            </div>}
+            {autopatchSources && !loading && !error && !items.length && <p>No matching Intune profiles found. Check Direct Graph policies for separately configured updates.</p>}
             {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+            {ringStatus.notice}
             {bulkBar}
-            <section className="axis-panel" style={{ overflow: "hidden" }}>
-              <table className="axis-table">
+            <section className="axis-panel workspace-scroll">
+              <table className="axis-table inventory-table">
                 <thead>
                   <tr>
                     <th className="axis-table-check">
@@ -1278,7 +1331,7 @@ function WindowsUpdateWorkbench({
                       />
                     </th>
                     <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="family" label="Family" sort={sort} onSort={toggleSort} />
+                    <SortableTh column="family" label="Family" sort={sort} onSort={toggleSort} className="col-context" />
                     {showRingState ? (
                       <>
                         <th>Quality</th>
@@ -1292,7 +1345,7 @@ function WindowsUpdateWorkbench({
                   {sorted.map((item) => (
                     <tr
                       key={item.id}
-                      className="row-link"
+                      className={`row-link${selectedId === item.id ? " selected" : ""}`}
                       onClick={() => navigate(hrefWithParam(pathname, search, "policy", item.id))}
                       {...listTargetProps(item.id, item.name, `windowsUpdate:${item.family}`)}
                     >
@@ -1303,8 +1356,10 @@ function WindowsUpdateWorkbench({
                           onChange={() => selection.toggle(item.id)}
                         />
                       </td>
-                      <td>{item.name}</td>
-                      <td className="muted">{item.family}</td>
+                      <td><span className="list-name" title={item.name}>{item.name}</span>
+                        {item.family === "rings" && ringStatus.line(item.id)}
+                      </td>
+                      <td className="muted col-context">{item.family}</td>
                       {showRingState ? (
                         <>
                           <td className={item.ringState?.quality.paused || item.ringState?.quality.rollingBack ? "ring-state is-held" : "ring-state muted"}>
@@ -1346,7 +1401,7 @@ function WindowsUpdateWorkbench({
                 kind={`windowsUpdate:${selected.family}`}
                 id={selected.id}
                 fallbackTitle={selected.name}
-                incomplete="Quality and driver profiles are read-only here. Rings and feature update deployments are editable on the Overview tab."
+                eyebrow={autopatchSources || !["rings", "feature"].includes(selected.family) ? "Read-only profile" : undefined}
                 onClose={closeActive}
               />
             ) : null
@@ -1499,8 +1554,8 @@ function AppProtectionWorkbench({
             />
             {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
             {bulkBar}
-            <section className="axis-panel" style={{ overflow: "hidden" }}>
-              <table className="axis-table">
+            <section className="axis-panel workspace-scroll">
+              <table className="axis-table inventory-table">
                 <thead>
                   <tr>
                     <th className="axis-table-check">
@@ -1513,7 +1568,7 @@ function AppProtectionWorkbench({
                       />
                     </th>
                     <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="type" label="Type" sort={sort} onSort={toggleSort} />
+                    <SortableTh column="type" label="Type" sort={sort} onSort={toggleSort} className="col-context" />
                     <SortableTh column="modified" label="Modified" sort={sort} onSort={toggleSort} className="col-secondary" />
                   </tr>
                 </thead>
@@ -1521,7 +1576,7 @@ function AppProtectionWorkbench({
                   {sorted.map((item) => (
                     <tr
                       key={item.id}
-                      className="row-link"
+                      className={`row-link${selectedId === item.id ? " selected" : ""}`}
                       onClick={() => navigate(hrefWithParam(pathname, search, "policy", item.id))}
                       {...listTargetProps(item.id, item.displayName, "appProtection")}
                     >
@@ -1532,8 +1587,8 @@ function AppProtectionWorkbench({
                           onChange={() => selection.toggle(item.id)}
                         />
                       </td>
-                      <td>{item.displayName}</td>
-                      <td className="muted">{item.odataType ?? "—"}</td>
+                      <td><span className="list-name" title={item.displayName}>{item.displayName}</span></td>
+                      <td className="muted col-context">{item.odataType ?? "—"}</td>
                       <td className="muted col-secondary">{formatRelative(item.lastModifiedDateTime)}</td>
                     </tr>
                   ))}
@@ -1560,7 +1615,6 @@ function AppProtectionWorkbench({
                 kind="appProtection"
                 id={selected.id}
                 fallbackTitle={selected.displayName}
-                incomplete="App protection editors are not ported. The full Graph policy and assignments are shown."
                 onClose={closeActive}
               />
             ) : null
@@ -1685,7 +1739,6 @@ function NamedPolicyList({
   selectedId,
   onSelect,
   onRefresh,
-  incomplete,
   objectKind,
   createFamily,
   templateFamily,
@@ -1704,7 +1757,6 @@ function NamedPolicyList({
   selectedId: string | null;
   onSelect: (id: string) => void;
   onRefresh: () => void;
-  incomplete?: string;
   objectKind: string;
   createFamily?: "windows" | "macos" | "ios" | "android";
   /** Endpoint Security family: load Graph templates and show a Profile column. */
@@ -1725,7 +1777,14 @@ function NamedPolicyList({
   const [overlay, setOverlay] = useState<CatalogPolicySummary | null>(null);
   const [creating, setCreating] = useState(false);
   const [templates, setTemplates] = useState<ConfigurationPolicyTemplateSummary[] | null>(null);
-  const showProfile = Boolean(templateFamily);
+  const classic = objectKind === "deviceConfiguration";
+  const policyStatus = useDeploymentSummary(objectKind, items.length > 0);
+  function refreshPolicies() {
+    refreshDeployment(objectKind);
+    onRefresh();
+  }
+  const [profileDialog, setProfileDialog] = useState<"create" | "import" | "rings" | null>(null);
+  const showProfile = classic || Boolean(templateFamily);
   const packAcceptKinds = packImportAcceptKinds(objectKind);
   const packImport = useNativeJsonImport({
     title: packImportTitle(objectKind, title),
@@ -1759,16 +1818,20 @@ function NamedPolicyList({
   }, [templateFamily]);
 
   const profileName = useCallback(
-    (item: CatalogPolicySummary) => catalogPolicyProfileName(item, templates),
-    [templates],
+    (item: CatalogPolicySummary) => classic ? profileType(item.odataType) : catalogPolicyProfileName(item, templates),
+    [classic, templates],
   );
   const canCreate = objectKind === "compliancePolicy";
-  const importButton = packAcceptKinds ? (
+  const importButton = classic ? (
+    <WriteActionButton type="button" className="axis-btn" onClick={() => setProfileDialog("import")}>Import JSON</WriteActionButton>
+  ) : packAcceptKinds ? (
     <WriteActionButton type="button" className="axis-btn" onClick={() => packImport.openDialog()}>
       Import
     </WriteActionButton>
   ) : null;
-  const createButton = canCreate ? (
+  const createButton = classic ? (
+    <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setProfileDialog("create")}>Create profile</WriteActionButton>
+  ) : canCreate ? (
     <WriteActionButton
       type="button"
       className="axis-btn axis-btn-primary"
@@ -1853,21 +1916,21 @@ function NamedPolicyList({
               eyebrow={eyebrow}
               title={title}
               description={description}
-              onRefresh={onRefresh}
+              onRefresh={refreshPolicies}
               refreshing={loading}
               actions={
                 <>
                   {createButton}
                   {importButton}
-                  <button type="button" className="axis-btn" onClick={onRefresh} disabled={loading}>
+                  <button type="button" className="axis-btn" onClick={refreshPolicies} disabled={loading}>
                     {loading ? "Refreshing…" : "Refresh"}
                   </button>
                 </>
               }
             />
-            {incomplete ? <IncompleteBanner>{incomplete}</IncompleteBanner> : null}
             <LoadedInventoryBanner truncated={truncated} />
             {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+            {policyStatus.notice}
             <BulkAssignBar
               count={checkedPolicies.length}
               onEdit={selection.openBulkEditor}
@@ -1887,7 +1950,7 @@ function NamedPolicyList({
               countLabel={`${filtered.length} of ${items.length}`}
               placeholder={showProfile ? "Name, profile, platform, assigned…" : "Name, platform, assigned…"}
             >
-              <table className="axis-table list-table">
+              <table className="axis-table inventory-table">
                 <thead>
                   <tr>
                     <th className="axis-table-check">
@@ -1901,7 +1964,7 @@ function NamedPolicyList({
                     </th>
                     <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
                     {showProfile ? (
-                      <SortableTh column="profile" label="Profile" sort={sort} onSort={toggleSort} />
+                      <SortableTh column="profile" label="Profile" sort={sort} onSort={toggleSort} className="col-context" />
                     ) : null}
                     <SortableTh column="platform" label="Platform" sort={sort} onSort={toggleSort} className="col-secondary" />
                     {showPriority ? (
@@ -1909,7 +1972,7 @@ function NamedPolicyList({
                     ) : null}
                     {showDeviceLimit ? (
                       <SortableTh column="settings" label="Device limit" sort={sort} onSort={toggleSort} className="col-secondary" />
-                    ) : !showPriority ? (
+                    ) : !showPriority && !classic ? (
                       <SortableTh column="settings" label="Settings" sort={sort} onSort={toggleSort} className="col-secondary" />
                     ) : null}
                     <SortableTh column="assigned" label="Assigned" sort={sort} onSort={toggleSort} />
@@ -1931,16 +1994,16 @@ function NamedPolicyList({
                           onChange={() => selection.toggle(item.id)}
                         />
                       </td>
-                      <td><span className="list-name">{item.name}</span></td>
-                      {showProfile ? <td className="muted">{profileName(item)}</td> : null}
+                      <td><span className="list-name" title={item.name}>{item.name}</span>{policyStatus.line(item.id)}</td>
+                      {showProfile ? <td className="muted col-context">{profileName(item)}</td> : null}
                       <td className="muted col-secondary">{item.platforms ?? "—"}</td>
                       {showPriority ? (
                         <td className="muted">{item.priority ?? "—"}</td>
                       ) : null}
-                      {showDeviceLimit || !showPriority ? (
+                      {showDeviceLimit || (!showPriority && !classic) ? (
                         <td className="muted col-secondary">{item.settingCount ?? "—"}</td>
                       ) : null}
-                      <td className="muted">{item.isAssigned ? "Yes" : "No"}</td>
+                      <td className="muted">{item.isAssigned == null ? "Unknown" : item.isAssigned ? "Yes" : "No"}</td>
                       <td className="muted col-secondary">{formatRelative(item.lastModifiedDateTime)}</td>
                     </tr>
                   ))}
@@ -1985,6 +2048,21 @@ function NamedPolicyList({
         selection.clear();
       }}
     />
+    {classic && profileDialog && (profileDialog === "rings" ? (
+      <CreateWindowsUpdateRingDialog open onClose={() => setProfileDialog(null)} onCreated={(created) => {
+        setProfileDialog(null);
+        onSelect(created.id);
+        onRefresh();
+      }} />
+    ) : (
+      <DeviceConfigurationDialog mode={profileDialog} platform={createFamily} onClose={() => setProfileDialog(null)}
+        onRing={() => setProfileDialog("rings")} onCreated={(id, name, odataType) => {
+          setProfileDialog(null);
+          setOverlay({ id, name, odataType, platforms: profilePlatform(odataType), isAssigned: false });
+          onSelect(id);
+          onRefresh();
+        }} />
+    ))}
     {canCreate ? (
       <CreateCompliancePolicyDialog
         open={creating}
@@ -2017,6 +2095,7 @@ function AppsList({
   truncated,
   selectedId,
   enableStoreCreate,
+  storeOnly,
   onSelect,
   onRefresh,
 }: {
@@ -2026,12 +2105,14 @@ function AppsList({
   error: string | null;
   truncated?: boolean;
   selectedId: string | null;
-  enableStoreCreate?: boolean;
+  enableStoreCreate: boolean;
+  storeOnly: boolean;
   onSelect: (id: string) => void;
   onRefresh: () => void;
 }) {
   const [createStoreOpen, setCreateStoreOpen] = useState(false);
   const [createdStoreApp, setCreatedStoreApp] = useState<MobileAppSummary | null>(null);
+  const installStatus = useDeploymentSummary("mobileApp", items.length > 0);
   const rows = useMemo(() => {
     if (!createdStoreApp || items.some((item) => item.id === createdStoreApp.id)) return items;
     return [createdStoreApp, ...items];
@@ -2042,6 +2123,7 @@ function AppsList({
   const knownAppIds = useMemo(() => new Set(rows.map((item) => item.id.toLowerCase())), [rows]);
   const [graph, setGraph] = useState<{ focusId: string | null } | null>(null);
   function refreshApps() {
+    refreshDeployment("mobileApp");
     setRelationshipReload((value) => value + 1);
     onRefresh();
   }
@@ -2081,7 +2163,9 @@ function AppsList({
       }
     });
   }, [appNames, assignedFilter, query, relationships.links, rows, sort]);
-  const selected = rows.find((item) => item.id === selectedId);
+  // An app linked from a device may be beyond the tenant inventory's first page.
+  const selected = rows.find(item => item.id === selectedId);
+  const inspectId = selected?.id ?? (selectedId && isMobileAppId(selectedId) ? selectedId : null);
   const createButton = enableStoreCreate ? (
     <WriteActionButton type="button" className="axis-btn axis-btn-primary" onClick={() => setCreateStoreOpen(true)}>
       Add Store app
@@ -2122,21 +2206,19 @@ function AppsList({
   }));
   return (
     <>
-    <WorkspaceSplit
+    <WorkspaceSplit widthKey="axis.appInspectorWidth" maxShare={0.75}
       master={
-          <div className="stack">
+          <div className="stack tenant-apps">
             <PageHeader
-              eyebrow="Apps"
               title={title}
-              description={
-                enableStoreCreate
-                  ? "Microsoft Store apps in this tenant. Add one from the Store catalog, then assign it from the inspector."
-                  : "Live Graph inventory. Select a row to inspect it. Checked apps can update assignments or be deleted together."
-              }
+              description={storeOnly ? "Microsoft Store · Windows" : undefined}
               onRefresh={refreshApps}
               refreshing={loading}
               actions={
                 <>
+                  <button type="button" className="axis-btn" onClick={() => navigate("/intune/apps/setup")}>
+                    Win32 app builder
+                  </button>
                   {graphButton}
                   {createButton}
                   <button type="button" className="axis-btn" onClick={refreshApps} disabled={loading}>
@@ -2146,6 +2228,7 @@ function AppsList({
               }
             />
             {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
+            {installStatus.notice}
             {relationships.error ? <p className="muted">{relationshipErrorText(relationships.error)}</p> : null}
             <LoadedInventoryBanner truncated={truncated} />
             <BulkAssignBar
@@ -2171,7 +2254,7 @@ function AppsList({
               countLabel={`${filtered.length} of ${rows.length}`}
               placeholder={relationships.enabled ? "Name, publisher, dependency…" : "Name, publisher, assigned…"}
             >
-              <table className="axis-table">
+              <table className="axis-table inventory-table app-inventory">
                 <thead>
                   <tr>
                     <th className="axis-table-check">
@@ -2184,13 +2267,14 @@ function AppsList({
                       />
                     </th>
                     <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="type" label="Type" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="platform" label="Platform" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="publisher" label="Publisher" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="version" label="Version" sort={sort} onSort={toggleSort} />
+                    <SortableTh column="type" label="Type" sort={sort} onSort={toggleSort} className="col-context" />
+                    <SortableTh column="platform" label="Platform" sort={sort} onSort={toggleSort} className="col-context" />
+                    <SortableTh column="publisher" label="Publisher" sort={sort} onSort={toggleSort} className="col-secondary" />
+                    <SortableTh column="version" label="Version" sort={sort} onSort={toggleSort} className="col-secondary" />
                     {relationships.enabled ? (
-                      <SortableTh column="dependencies" label="Dependencies" sort={sort} onSort={toggleSort} />
+                      <SortableTh column="dependencies" label="Dependencies" sort={sort} onSort={toggleSort} className="col-secondary" />
                     ) : null}
+                    <th className="app-install-column">Install status</th>
                     <SortableTh column="assigned" label="Assigned" sort={sort} onSort={toggleSort} />
                     <SortableTh column="modified" label="Last modified" sort={sort} onSort={toggleSort} className="col-secondary" />
                   </tr>
@@ -2209,14 +2293,22 @@ function AppsList({
                           onChange={() => selection.toggle(item.id)}
                         />
                       </td>
-                      <td>{item.displayName}</td>
-                      <td className="muted">{item.appTypeLabel ?? item.kind ?? "—"}</td>
-                      <td className="muted">{item.platform ?? "—"}</td>
-                      <td className="muted">{item.publisher ?? "—"}</td>
-                      <td className="muted">{item.displayVersion ?? "—"}</td>
+                      <td>
+                        <button type="button" className="axis-link list-name" title={item.displayName}
+                          onClick={event => { event.stopPropagation(); onSelect(item.id); }}>
+                          {item.displayName}
+                        </button>
+                        <span className="list-context muted">
+                          {[item.appTypeLabel ?? item.kind, item.platform, item.displayVersion].filter(Boolean).join(" · ")}
+                        </span>
+                      </td>
+                      <td className="muted col-context">{item.appTypeLabel ?? item.kind ?? "—"}</td>
+                      <td className="muted col-context">{item.platform ?? "—"}</td>
+                      <td className="muted col-secondary">{item.publisher ?? "—"}</td>
+                      <td className="muted col-secondary">{item.displayVersion ?? "—"}</td>
                       {relationships.enabled ? (
                         <td
-                          className="muted app-dep-cell"
+                          className="muted app-dep-cell col-secondary"
                           title={dependencySummary(item.id, relationships.links, appNames)}
                         >
                           {!relationships.ready
@@ -2224,7 +2316,10 @@ function AppsList({
                             : dependencySummary(item.id, relationships.links, appNames) || "—"}
                         </td>
                       ) : null}
-                      <td className="muted">{item.isAssigned ? "Yes" : "No"}</td>
+                      <td className="app-install-column">
+                        {installStatus.line(item.id)}
+                      </td>
+                      <td className="muted">{item.isAssigned == null ? "—" : item.isAssigned ? "Yes" : "No"}</td>
                       <td className="muted col-secondary">{formatRelative(item.lastModifiedDateTime)}</td>
                     </tr>
                   ))}
@@ -2239,17 +2334,12 @@ function AppsList({
           </div>
       }
       inspector={
-        selected ? (
+        inspectId ? (
           <GraphObjectInspector
-            key={selected.id}
+            key={inspectId}
             kind="mobileApp"
-            id={selected.id}
-            fallbackTitle={selected.displayName}
-            incomplete={
-              selected.kind === "winget" || selected.appKind === "store"
-                ? undefined
-                : "Win32 metadata and detection rules save from Overview. Content replace and intunewin packaging are still next. Assignments can be updated from this inspector or bulk-selected apps."
-            }
+            id={inspectId}
+            fallbackTitle={selected?.displayName ?? "Application"}
             onClose={() => onSelect("")}
             tenantApps={rows}
             appLinks={relationships.links}
@@ -2528,7 +2618,7 @@ function ScriptsWorkbench({
               placeholder={searchPlaceholder}
               secondaryFilter={kindSecondaryFilter}
             >
-              <table className="axis-table">
+              <table className="axis-table inventory-table">
                 <thead>
                   <tr>
                     <th className="axis-table-check">
@@ -2541,8 +2631,8 @@ function ScriptsWorkbench({
                       />
                     </th>
                     <SortableTh column="name" label="Name" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="kind" label="Kind" sort={sort} onSort={toggleSort} />
-                    <SortableTh column="runAs" label="Run as" sort={sort} onSort={toggleSort} />
+                    <SortableTh column="kind" label="Kind" sort={sort} onSort={toggleSort} className="col-context" />
+                    <SortableTh column="runAs" label="Run as" sort={sort} onSort={toggleSort} className="col-context" />
                     <SortableTh column="assignments" label="Assignments" sort={sort} onSort={toggleSort} />
                     <SortableTh column="modified" label="Last modified" sort={sort} onSort={toggleSort} className="col-secondary" />
                   </tr>
@@ -2566,9 +2656,9 @@ function ScriptsWorkbench({
                           onChange={() => selection.toggle(item.id)}
                         />
                       </td>
-                      <td>{item.displayName}</td>
-                      <td className="muted">{tenantScriptKindLabel(item.kind)}</td>
-                      <td className="muted">{item.runAsAccount ?? "—"}</td>
+                      <td><span className="list-name" title={item.displayName}>{item.displayName}</span></td>
+                      <td className="muted col-context">{tenantScriptKindLabel(item.kind)}</td>
+                      <td className="muted col-context">{item.runAsAccount ?? "—"}</td>
                       <td className="muted">{item.assignmentCount ?? "—"}</td>
                       <td className="muted col-secondary">{formatRelative(item.lastModifiedDateTime)}</td>
                     </tr>
@@ -2895,7 +2985,7 @@ function AutopilotDevicesView({
                 placeholder="Serial, tag, model, state, user…"
                 filters={listFilters}
               >
-                <table className="axis-table">
+                <table className="axis-table inventory-table">
                   <thead>
                     <tr>
                       <th className="axis-table-check">
@@ -2908,8 +2998,8 @@ function AutopilotDevicesView({
                         />
                       </th>
                       <SortableTh column="serial" label="Serial" sort={sort} onSort={toggle} />
-                      <SortableTh column="tag" label="Group tag" sort={sort} onSort={toggle} />
-                      <SortableTh column="model" label="Model" sort={sort} onSort={toggle} />
+                      <SortableTh column="tag" label="Group tag" sort={sort} onSort={toggle} className="col-context" />
+                      <SortableTh column="model" label="Model" sort={sort} onSort={toggle} className="col-context" />
                       <SortableTh column="state" label="State" sort={sort} onSort={toggle} />
                     </tr>
                   </thead>
@@ -2928,9 +3018,9 @@ function AutopilotDevicesView({
                             onChange={() => selection.toggle(item.id)}
                           />
                         </td>
-                        <td>{deviceTitle(item)}</td>
-                        <td className="muted">{item.groupTag ?? "—"}</td>
-                        <td className="muted">
+                        <td><span className="list-name" title={deviceTitle(item)}>{deviceTitle(item)}</span></td>
+                        <td className="muted col-context">{item.groupTag ?? "—"}</td>
+                        <td className="muted col-context">
                           {[item.manufacturer, item.model].filter(Boolean).join(" ") || "—"}
                         </td>
                         <td className="muted">{item.enrollmentState ?? "—"}</td>
@@ -2956,7 +3046,6 @@ function AutopilotDevicesView({
             kind="autopilotDevice"
             id={selected.id}
             fallbackTitle={deviceTitle(selected)}
-            incomplete="Profile assignment writes are not in this pass. Use the list to update group tags or delete devices in bulk."
             onClose={() => onSelect("")}
           />
         ) : (
@@ -3152,7 +3241,7 @@ function AutopilotProfilesView({
                 placeholder="Name, join type, description…"
                 filters={listFilters}
               >
-                <table className="axis-table">
+                <table className="axis-table inventory-table">
                   <thead>
                     <tr>
                       <th className="axis-table-check">
@@ -3165,7 +3254,7 @@ function AutopilotProfilesView({
                         />
                       </th>
                       <SortableTh column="name" label="Name" sort={sort} onSort={toggle} />
-                      <SortableTh column="join" label="Join type" sort={sort} onSort={toggle} />
+                      <SortableTh column="join" label="Join type" sort={sort} onSort={toggle} className="col-context" />
                       <SortableTh column="modified" label="Modified" sort={sort} onSort={toggle} className="col-secondary" />
                     </tr>
                   </thead>
@@ -3184,8 +3273,8 @@ function AutopilotProfilesView({
                             onChange={() => selection.toggle(item.id)}
                           />
                         </td>
-                        <td>{item.displayName}</td>
-                        <td className="muted">{autopilotProfileJoinLabel(item)}</td>
+                        <td><span className="list-name" title={item.displayName}>{item.displayName}</span></td>
+                        <td className="muted col-context">{autopilotProfileJoinLabel(item)}</td>
                         <td className="muted col-secondary">{formatRelative(item.lastModifiedDateTime)}</td>
                       </tr>
                     ))}
@@ -3282,7 +3371,9 @@ function GitHubLeastPrivilegePatHelp() {
   );
 }
 
-function PolicyPacksWorkbench({
+export function PolicyPacksWorkbench({
+  libraryHref = "/intune/packs",
+  expandedSource,
   selectedId,
   onSelect,
   signedIn,
@@ -3294,6 +3385,8 @@ function PolicyPacksWorkbench({
   signedIn: boolean;
   organizationName: string | null;
   onManageKits: (sourceId?: string) => void;
+  libraryHref?: string;
+  expandedSource?: string;
 }) {
   const { writeDisabled } = useWriteGate();
   const [sourceEntries, setSourceEntries] = useState<BaselineReferenceSourceInput[]>([]);
@@ -3333,7 +3426,7 @@ function PolicyPacksWorkbench({
     Array<E8BaselineReference & { sourceId: string; sourceName: string }>
   >([]);
   /** null = use defaults (single pack expanded, or pack with selection; else collapsed). */
-  const [expandedPackIds, setExpandedPackIds] = useState<Set<string> | null>(null);
+  const [expandedPackIds, setExpandedPackIds] = useState<Set<string> | null>(() => expandedSource ? new Set([expandedSource]) : null);
   const [exportResolved, setExportResolved] = useState<PolicyExportResolved | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportProgress, setExportProgress] = useState<PackExportProgress | null>(null);
@@ -3631,15 +3724,15 @@ function PolicyPacksWorkbench({
           <div className="stack">
             <PageHeader
               eyebrow={
-                <button type="button" className="axis-link packs-back" onClick={() => navigate("/intune/packs")}>
+                <button type="button" className="axis-link packs-back" onClick={() => navigate(libraryHref)}>
                   ← Policy Packs
                 </button>
               }
               title="All pack items"
-              description="GitHub or local packs in kit shape (axis-pack.json) or flat packs. Import creates objects in this tenant. Open a device to grade a policy set from a pack."
+              description={signedIn ? "GitHub or local packs in kit shape (axis-pack.json) or flat packs. Import creates objects in this tenant. Open a device to grade a policy set from a pack." : "Browse shared GitHub and local pack contents."}
               actions={
                 <div className="baseline-actions">
-                  <WriteActionButton
+                  {signedIn && <WriteActionButton
                     type="button"
                     className="axis-btn axis-btn-primary"
                     onClick={() => void runTenantExport()}
@@ -3647,7 +3740,7 @@ function PolicyPacksWorkbench({
                     title={signedIn ? undefined : "Sign in to export this tenant"}
                   >
                     {exportBusy ? "Exporting…" : "Export tenant pack"}
-                  </WriteActionButton>
+                  </WriteActionButton>}
                   <WriteActionButton type="button" className="axis-btn" onClick={addGitHubSource}>
                     Add GitHub pack
                   </WriteActionButton>
@@ -3968,7 +4061,7 @@ function PolicyPacksWorkbench({
                     <p className="baseline-pack-kicker baseline-pack-section-label">
                       {section.label}
                     </p>
-                    <table className="axis-table">
+                    <table className="axis-table inventory-table pack-inventory">
                       <thead>
                         <tr>
                           {sectionImportable ? (
@@ -3983,7 +4076,7 @@ function PolicyPacksWorkbench({
                           ) : null}
                           <th>Name</th>
                           <th>Version</th>
-                          <th>Modified</th>
+                          <th className="col-secondary">Modified</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -3992,7 +4085,7 @@ function PolicyPacksWorkbench({
                           return (
                           <tr
                             key={`${reference.sourceId}:${reference.id}`}
-                            className="row-link"
+                            className={`row-link${selectedId === rowId ? " selected" : ""}`}
                             onClick={() => onSelect(rowId)}
                           >
                             {sectionImportable ? (
@@ -4004,9 +4097,9 @@ function PolicyPacksWorkbench({
                                 />
                               </td>
                             ) : null}
-                            <td>{reference.name}</td>
+                            <td><span className="list-name" title={reference.name}>{reference.name}</span></td>
                             <td className="muted">{reference.version ?? "—"}</td>
-                            <td className="muted">
+                            <td className="muted col-secondary">
                               {reference.repositoryLastModifiedDateTime
                                 ? formatRelative(reference.repositoryLastModifiedDateTime)
                                 : reference.policyExportedDateTime
@@ -4042,7 +4135,7 @@ function PolicyPacksWorkbench({
               title={exportResolved?.name ?? selectedReference.name}
               actions={
                 <div className="device-actions">
-                  {isImportablePackArtifact(selectedReference.artifactKind) ? (
+                  {signedIn && isImportablePackArtifact(selectedReference.artifactKind) ? (
                     <WriteActionButton
                       type="button"
                       className="axis-btn axis-btn-primary"
@@ -4116,11 +4209,11 @@ function PolicyPacksWorkbench({
                     </button>
                   </div>
                 </section>
-                <IncompleteBanner>
+                {signedIn && <IncompleteBanner>
                   {isImportablePackArtifact(selectedReference.artifactKind)
                     ? "Import creates a new tenant object from this export."
                     : "This item is listed from a policy pack. Axis does not import this artifact kind."}
-                </IncompleteBanner>
+                </IncompleteBanner>}
               </>
             )}
             {importOpen && isImportablePackArtifact(selectedReference.artifactKind) ? (
@@ -4208,12 +4301,7 @@ function ConfirmRemoveSourceDialog({
   );
   if (!entry) return null;
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel();
-      }}
-    >
+    <ModalBackdrop onDismiss={onCancel}>
       <div className="axis-modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-source-title">
         <h2 id="remove-source-title">Remove {packTitle(entry)}?</h2>
         <p className="muted">
@@ -4223,15 +4311,13 @@ function ConfirmRemoveSourceDialog({
             : "The repository is not touched."}
         </p>
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" onClick={onCancel}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button type="button" className="axis-btn axis-btn-danger" onClick={onConfirm}>
             Remove store
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -4272,12 +4358,7 @@ function TemplateSourceDialog({
   };
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose}>
       <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="template-source-title">
         <div className="assignment-dialog-head">
           <div>
@@ -4425,11 +4506,9 @@ function TemplateSourceDialog({
           >
             {isLocalSource(entry) ? "Open folder" : "Open repository"}
           </button>
-          <button type="button" className="axis-btn axis-btn-primary" onClick={onClose}>
-            Done
-          </button>
+          <ModalClose className="axis-btn axis-btn-primary">Done</ModalClose>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

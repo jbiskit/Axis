@@ -1,0 +1,1976 @@
+<!doctype html>
+<!-- Throwaway Axis client prototype. A, B and C compare Overview and Devices using ?variant=A|B|C.
+     Open this file directly. All data and actions are simulated. No live client or production route. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src 'self' file: data:; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Axis · Client workspace prototype</title>
+<style>
+@font-face{font-family:Plex;src:local("IBM Plex Sans"),url("../../crates/axis-tauri/ui/node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2") format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Plex;src:local("IBM Plex Sans Medium"),url("../../crates/axis-tauri/ui/node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2") format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:Plex;src:local("IBM Plex Sans SemiBold"),url("../../crates/axis-tauri/ui/node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2") format("woff2");font-weight:600;font-display:swap}
+:root {
+  color-scheme:dark;
+  --base:#101319; --bar:#151920; --panel:#1a1f28; --field:#11161d; --raised:#202733;
+  --line:#2d3542; --soft:#272e39; --ink:#edf2f9; --sub:#afbace; --dim:#91a0b5;
+  --accent:#6adce6; --active:#183b44; --on:#06272d; --hover:#222b37;
+  --red:#ff939c; --amber:#f0bd73; --green:#63d4a9; --blue:#87b5ff; --violet:#b2a1fb;
+  --win:#5fcad9; --mac:#a899ec; --ios:#77a4ef; --android:#e6b875;
+  --shadow:0 16px 46px #0004; --r:5px; --gap:9px;
+}
+:root[data-theme=light] {
+  color-scheme:light;
+  --base:#f1f4f7; --bar:#f9fafc; --panel:#fff; --field:#fbfcfe; --raised:#eaf0f6;
+  --line:#d4dde6; --soft:#e2e8ef; --ink:#162538; --sub:#45596e; --dim:#57697d;
+  --accent:#006e7a; --active:#ddf3f4; --on:white; --hover:#eef5f8;
+  --red:#b33448; --amber:#965b09; --green:#107553; --blue:#245fb8; --violet:#6249b3;
+  --win:#138997; --mac:#8571cb; --ios:#487bcd; --android:#b77b22;
+  --shadow:0 14px 44px #19375220;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--base);color:var(--ink);font:12.5px/1.4 Plex,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;overflow:hidden}
+:where(button,input,select){font:inherit;color:inherit;margin:0}
+button{cursor:pointer;appearance:none;border:0;padding:0;background:none;text-align:inherit;line-height:inherit}
+button:hover{color:var(--accent)}
+button:disabled{cursor:default;opacity:.47;color:var(--dim)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+input[type=checkbox]{width:13px;height:13px;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
+::selection{background:var(--active);color:var(--accent)}
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+h1,h2,h3,p,dl,dd,figure{margin:0}
+h1{font-size:19px;font-weight:600;letter-spacing:-.45px;line-height:1.17}
+h2{font-size:14px;font-weight:600;letter-spacing:-.2px;line-height:1.28}
+h3{font-size:14px;font-weight:600;line-height:1.4}
+strong,b{font-weight:600}
+small,.meta{color:var(--sub);font-size:12px;line-height:1.45}
+small{display:block}
+.dim{color:var(--dim)}
+.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.row,.btn,.inline,.status,.link,.mark,.filters,.iconbtn,.switcher,.tray{display:flex;align-items:center;gap:8px}
+.between{justify-content:space-between}
+.grow{flex:1;min-width:0}
+.end{margin-left:auto}
+.wrap{flex-wrap:wrap}
+.stacked{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+.trunc{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+svg.i{display:inline-block;vertical-align:middle;width:17px;height:17px;flex:none;stroke-width:1.7}
+svg.sm{width:14px;height:14px}
+svg.lg{width:21px;height:21px}
+.kicker{color:var(--dim);text-transform:uppercase;font-size:10.5px;letter-spacing:1.15px;font-weight:600}
+.muted{color:var(--sub)}
+.green{color:var(--green)} .red{color:var(--red)} .amber{color:var(--amber)} .accent{color:var(--accent)} .violet{color:var(--violet)} .blue{color:var(--blue)}
+.link{display:inline-flex;gap:5px;color:var(--accent);font-weight:500;line-height:1.35}
+.link:hover{text-decoration:underline;text-underline-offset:3px}
+.btn,.iconbtn,select,.input{display:inline-flex;justify-content:center;min-height:27px;font-size:12px;line-height:1.2;padding:0 9px;gap:5px;font-weight:500;border-radius:4px;border:1px solid var(--line);background:var(--panel);white-space:nowrap}
+.btn:hover:enabled,.iconbtn:hover:enabled,select:hover{color:var(--ink);border-color:var(--dim);background:var(--hover)}
+.btn.primary{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+.btn.primary:hover:enabled{background:var(--accent);color:var(--on);filter:brightness(1.06)}
+.iconbtn{width:27px;min-width:27px;padding:0}
+.btn.flat,.iconbtn.flat{background:none;border-color:transparent;color:var(--sub)}
+.btn.mini{min-height:28px;font-size:12px;padding:0 9px}
+.status{display:inline-flex;align-self:center;gap:5px;font-size:11.5px;line-height:1.35;font-weight:500;white-space:nowrap;border-radius:4px;padding:2px 5px;background:color-mix(in srgb,currentColor 10%,transparent)}
+.status .i{width:13px;height:13px}
+.flag{display:inline-block;border-radius:50%;width:7px;height:7px;background:currentColor;flex:none}
+.badge{display:inline-grid;place-items:center;border-radius:6px;background:var(--raised);color:var(--sub);min-width:22px;min-height:21px;padding:0 6px;font-size:12px;font-weight:500}
+.input,select{background:var(--field);font-weight:400;min-height:28px}
+select{padding-right:7px;cursor:pointer;max-width:100%}
+.input{justify-content:start;align-items:center;color:var(--dim)}
+.input input{border:0;background:none;outline:none;width:100%;min-width:30px;color:var(--ink)}
+.input:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--active)}
+input::placeholder{color:var(--dim)}
+kbd{border-radius:4px;border:1px solid var(--line);padding:2px 6px;font:11px Plex,"Segoe UI",sans-serif;color:var(--dim)}
+.app{height:100dvh;display:flex;min-width:0;overflow:hidden}
+.side{display:flex;flex-direction:column;width:186px;flex:none;padding:0 7px;gap:6px;background:var(--bar);border-right:1px solid var(--line);font-size:12.5px}
+.side :is(button,.brand,.brandrow,.accountrow){display:flex;align-items:center;gap:7px}
+.side button{border-radius:4px;gap:7px;color:var(--sub);min-height:27px;padding:0 7px;font-weight:500;white-space:nowrap}
+.side button:hover{background:var(--hover);color:var(--ink)}
+.side .active,.side .active:hover{background:var(--active);color:var(--accent)}
+.side .i:not(.sm){height:15px;width:15px}
+.side .iconbtn{min-width:26px;width:26px;padding:0}
+.brandrow{height:38px;flex:none;padding:3px 0 0 6px}
+.brand{font-size:16px;letter-spacing:-.5px;font-weight:600}
+.brand svg{width:18px;height:20px;color:var(--accent)}
+.side .portfolio{font-size:11.5px;margin-left:auto;gap:3px;padding:0 2px}
+.mark{width:27px;height:27px;flex:none;justify-content:center;border-radius:6px;background:var(--active);color:var(--accent);font-weight:600;letter-spacing:-.3px}
+.mark.alt{background:color-mix(in srgb,var(--violet) 15%,transparent);color:var(--violet)}
+.side .switch{padding:5px 4px;color:var(--ink);text-align:left;line-height:1.33}
+.switch b,.switch small{display:block;overflow:hidden;text-overflow:ellipsis}
+.switch small{font-size:11px;color:var(--sub);font-weight:400}
+.side .searchkey{border:1px solid var(--line);background:var(--field);font-size:12px;font-weight:400}
+.side kbd{padding:0 3px;font-size:10px}
+#pages{overflow:auto;min-height:70px;flex:1;padding-top:1px}
+#pages button{width:100%;margin:1px 0}
+.side .num{font-size:11.5px;margin-left:auto;font-weight:400}
+.side .kicker{font-size:10px;margin:13px 7px 4px;letter-spacing:1px}
+.side button:focus-visible{outline-offset:-2px}
+.side footer{border-top:1px solid var(--line);padding:5px 0 7px}
+.side .accountrow{justify-content:space-between}
+.side .account{font-size:11.5px;font-weight:400;padding-left:3px}
+.account .mark{background:var(--raised);font-size:11px;border-radius:50%;width:23px;height:23px;color:var(--ink)}
+.account .i{margin-right:4px}
+.side .switcher{gap:2px;justify-content:space-between;margin-top:5px;font-size:11.5px}
+.switcher button{justify-content:center;min-width:26px}
+.side .demo{padding:0 5px;gap:5px;font-weight:400}
+.switcher .flag{background:var(--accent)}
+.switcher .cur{color:var(--accent);background:var(--active)}
+.side.compact{width:46px;padding:0 5px}
+.compact :is(.brand,.portfolio,.switch .grow,.switch>.i,.searchkey span,kbd,.navlabel,.num,.account span+span,.demo){display:none}
+.compact .brandrow,.compact button,.compact .accountrow{padding:0;justify-content:center}
+.compact .searchkey{border-color:transparent;background:none}
+.compact .kicker{font-size:0;border-top:1px solid var(--line);margin:5px 3px}
+.compact .accountrow,.compact .switcher{flex-direction:column;gap:1px}
+.compact .switcher button{min-height:22px}
+@media(max-height:710px){
+  .side .kicker{margin-top:7px;margin-bottom:2px}
+  .side .brandrow{height:30px}
+  .side .switch{padding-block:2px}
+  .side{gap:4px}
+}
+@media(max-height:540px){
+  .side{overflow:auto}
+  #pages{flex:none;overflow:visible}
+}
+.main{min-width:0;flex:1;overflow:auto;scrollbar-gutter:stable;container-name:workspace;container-type:inline-size}
+.canvas{width:100%;margin:auto;padding:12px 15px}
+.pagehead{display:flex;justify-content:space-between;gap:8px 12px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.pagehead>div:first-child{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;min-width:0}
+.pagehead p,.pagehead .meta{font-size:12px;color:var(--sub)}
+.source{gap:6px;color:var(--dim);font-size:12px}
+.source:hover{color:var(--accent)}
+.alert{padding:12px 15px;border:1px solid color-mix(in srgb,var(--amber) 35%,var(--line));background:color-mix(in srgb,var(--amber) 7%,var(--base));border-radius:8px;margin-bottom:15px;color:var(--sub)}
+.alert .i,.alert strong{color:var(--amber)}
+.alert .link{white-space:nowrap}
+.panel,.details{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);min-width:0}
+.panelhead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px}
+.panelhead p{margin-top:3px;font-size:12px;color:var(--sub)}
+.panelhead .link{font-size:12px}
+.pad{padding:18px}
+.stat{font-weight:600;font-size:27px;line-height:1.15;letter-spacing:-.8px}
+.dashboard{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.dashboard .metric,.dashboard .issue{display:flex;width:100%;text-align:left;align-items:center;min-height:43px;gap:9px;padding:5px 12px;border-top:1px solid var(--soft)}
+.dashboard button:is(.metric,.issue) b{font-size:12.5px;font-weight:500}
+.dashboard button:is(.metric,.issue) small{font-size:11.5px;margin:0}
+.dashboard .stat{font-size:18px;letter-spacing:-.4px}
+.dashboard .glyph{width:24px;height:24px;border-radius:5px}
+.dashboard .glyph .i{width:15px;height:15px}
+.dashboard .panelhead{min-height:37px;padding:7px 12px}
+.dashboard .panelhead h2{font-size:13.5px}
+.dashboard .i:not(.glyph .i){color:var(--dim)}
+.dashboard .link .i,.dashboard .metric:hover .i{color:var(--accent)}
+.metric:hover{background:var(--hover);color:var(--ink)}
+@container workspace (max-width:995px){
+  .dashboard{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container workspace (max-width:680px){
+  .dashboard{grid-template-columns:1fr}
+}
+.glyph{width:32px;height:32px;flex:none;display:inline-grid;place-items:center;border-radius:8px;background:color-mix(in srgb,currentColor 9%,transparent)}
+.glyph .i{width:18px;height:18px}
+.issue{display:flex;align-items:center;width:100%;gap:12px;min-height:52px;padding:7px 18px;border-top:1px solid var(--soft);text-align:left}
+.issue:hover,.rline:hover{background:var(--hover)}
+.issue b{font-size:13px;font-weight:500}
+.issue small{margin-top:1px}
+.issue .n{font-size:17px;font-weight:600}
+.issue>.i,.rline>.i{color:var(--dim)}
+.issue:hover>.i,.rline:hover>.i{color:var(--accent)}
+.panel>.issue:last-child{border-radius:0 0 var(--r) var(--r)}
+.mix{display:flex;align-items:center;justify-content:center;gap:16px;min-height:144px;padding:4px 13px 9px}
+.donut{width:42%;max-width:135px;position:relative;aspect-ratio:1;flex:none}
+.donut svg{width:100%;height:100%;display:block;transform:rotate(-90deg)}
+.donut circle{transition:opacity .18s}
+.hole{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+.hole small{padding-top:3px}
+.legend{flex:1;min-width:0}
+.legend button{display:flex;align-items:center;gap:8px;width:100%;padding:6px 2px;font-size:12.5px}
+.legend button+button{border-top:1px solid var(--soft)}
+.legend .end{font-weight:500}
+.legend .dot{width:8px;height:8px;border-radius:2px;background:var(--os);flex:none}
+.bars{display:flex;align-items:flex-end;gap:5px;height:97px;position:relative;background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 33px);margin:3px 12px 0}
+.bar{position:relative;background:var(--win);flex:1;max-width:26px;border-radius:3px 3px 0 0;opacity:.8}
+.bar:hover,.bar:focus-visible{opacity:1;background:var(--accent)}
+.axis{display:flex;justify-content:space-between;color:var(--dim);font-size:11.5px;margin:7px 12px 10px}
+.activity{padding:0 12px 5px}
+.event{display:flex;align-items:center;gap:8px;padding:4px 0}
+.event+.event{border-top:1px solid var(--soft)}
+.event .mark{background:var(--raised);color:var(--sub);width:29px;height:29px;border-radius:50%;font-size:11px}
+.event b{font-weight:500}
+.event time{margin-left:auto;color:var(--dim);font-size:12px;white-space:nowrap}
+
+
+/* Review queue */
+[data-variant=B] .canvas{padding:0;max-width:none}
+.work{padding:12px 15px;min-width:0}
+.side .queue{border-bottom:1px solid var(--line);padding-bottom:4px;margin-bottom:4px}
+.side .queue button{font-size:12px;min-height:25px}
+.breakdown{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.opill{border:1px solid var(--line);border-radius:4px;padding:3px 8px;font-size:12px;display:inline-flex;align-items:center;gap:7px;color:var(--sub);background:var(--bar)}
+.opill b{color:var(--ink)}
+.opill:hover,.opill.chosen{background:var(--active);color:var(--accent);border-color:transparent}
+.opill.chosen b{color:inherit}
+.inbox{display:grid;grid-template-columns:minmax(235px,33%) minmax(0,1fr);border:1px solid var(--line);border-radius:var(--r);background:var(--panel);overflow:clip}
+.inbox .list{container-type:inline-size;border-right:1px solid var(--line);background:var(--bar);min-width:0}
+.inbox .listheader{padding:4px 10px;min-height:29px}
+.deviceitem{width:100%;padding:4px 9px;min-height:30px;display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);text-align:left}
+.deviceitem.active{background:var(--active);box-shadow:inset 3px 0 var(--accent)}
+.deviceitem:hover{background:var(--hover)}
+.deviceitem button{display:flex;align-items:baseline;gap:9px;white-space:nowrap}
+.deviceitem b{font-size:12px;font-weight:500}
+.deviceitem .trunc{color:var(--sub);font-size:11.5px}
+.deviceitem .wideonly{display:none}
+@container (min-width:330px){
+  .deviceitem .wideonly{display:inline}
+  .deviceitem .trunc{max-width:99px}
+}
+.deviceitem>.row{gap:6px}
+.deviceitem>span>.i{color:inherit}
+.deviceitem>span{display:inline-flex;align-items:center;gap:5px;font-size:11.5px}
+.deviceitem.active b{color:var(--accent)}
+.inbox .pager{padding:4px 7px;gap:3px}
+.inbox .pager .meta{font-size:11px}
+.inbox .detail{padding:10px 13px;min-width:0;position:sticky;top:0;align-self:start}
+.inbox .listheader{position:sticky;top:0;z-index:1;background:var(--bar);border-bottom:1px solid var(--line)}
+.inbox .listheader+.deviceitem{border:0}
+/* Platform comparison */
+.matrixhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;padding:0 0 9px;gap:5px 10px}
+.summaryline{display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+.summaryline button{display:flex;align-items:center;gap:9px}
+.summaryline button+button{position:relative}
+.summaryline button+button:before{content:"";width:1px;height:18px;background:var(--line);margin-right:8px}
+.summaryline b{font-size:17px;letter-spacing:-.5px}
+.matrix{border-collapse:collapse;width:100%;table-layout:fixed}
+.matrix th,.matrix td{text-align:right;padding:4px 10px;border-bottom:1px solid var(--line)}
+.matrix th{font-size:12px;color:var(--sub);font-weight:500;vertical-align:bottom;background:var(--bar);padding-block:6px}
+.matrix th:first-child,.matrix td:first-child,.matrix .band{text-align:left}
+.matrix th:first-child{width:19%}
+.matrix th.band{width:23%}
+.matrix tbody tr:hover,.matrix tbody tr.hover{background:color-mix(in srgb,var(--active) 40%,transparent)}
+.matrix tfoot td{border-bottom:0;background:var(--raised);font-weight:600}
+.matrix td:first-child{font-weight:500}
+.matrix td button{font-weight:500;border-radius:4px;min-height:24px;font-size:12.5px}
+.matrix td:not(:first-child) button{padding:3px 6px;margin-right:-4px}
+.matrix td button:hover{box-shadow:0 0 0 1px var(--accent);color:var(--accent)}
+.matrix td .heat{background:color-mix(in srgb,currentColor var(--heat),transparent)}
+.stackbar,.track{height:9px;display:flex;overflow:hidden;background:var(--raised);border-radius:3px;gap:2px}
+.stackbar span,.track span{display:block;height:100%;min-width:2px}
+.band small{font-size:11px;margin-top:2px}
+.key{display:flex;gap:15px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:var(--sub)}
+.key span{display:flex;align-items:center;gap:6px}
+.twins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap)}
+.rline{display:grid;align-items:center;grid-template-columns:135px minmax(32px,1fr) 54px 16px;gap:9px;width:100%;padding:5px 12px}
+.track{height:7px}
+.track span{border-radius:8px;background:var(--win)}
+.rline b{text-align:right}
+.note{color:var(--sub);font-size:11.5px;padding:6px 12px;line-height:1.4}
+.platform-group summary{list-style:none;display:flex;align-items:center;gap:9px;cursor:pointer;padding:7px 12px}
+.platform-group summary::marker,.platform-group summary::-webkit-details-marker{display:none}
+.platform-group[open] summary>.i{transform:rotate(90deg)}
+.platform-group summary:hover{background:var(--hover)}
+.platform-group summary .stackbar{width:20%;margin-left:auto}
+.platform-group summary .pstats{display:flex;gap:18px;align-items:center;justify-content:flex-end;min-width:265px}
+.platform-group summary b{font-size:15px}
+.subdetail{background:var(--bar)}
+.subdetail .detail{padding:18px 20px}
+/* Inventory */
+.single{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
+.single .detail .block{display:none}
+.single .detail .foot{margin-top:10px}
+.single .panel.pad{padding:12px}
+@media(max-width:880px){.single{grid-template-columns:1fr}}
+.chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.chip{padding:3px 8px;min-height:26px;border:1px solid var(--line);color:var(--sub);border-radius:5px;display:flex;align-items:center;gap:5px;font-size:12px;font-weight:500;background:var(--bar)}
+.chip b{font-size:11px;font-weight:500;opacity:.87}
+.chip.active{background:var(--active);border-color:color-mix(in srgb,var(--accent) 33%,transparent);color:var(--accent)}
+.chip:hover{border-color:var(--dim)}
+.filters{align-items:center;flex-wrap:wrap;gap:7px}
+.filters .input{flex:1;min-width:160px}
+.filters .link{font-size:12px}
+.filters .tray{border-left:1px solid var(--line);padding-left:10px}
+.tray{color:var(--sub)}
+.results{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:25px}
+.results .meta strong{color:var(--ink)}
+.gridtable{width:100%;border-collapse:collapse;text-align:left;table-layout:fixed}
+.gridtable th{background:var(--bar);color:var(--sub);font-weight:500;white-space:nowrap;font-size:12px;padding:11px 10px;border-bottom:1px solid var(--line)}
+.gridtable td{border-bottom:1px solid var(--soft);padding:9px 10px;vertical-align:middle;font-size:12.5px}
+.gridtable th button{display:inline-flex;align-items:center;gap:5px}
+.gridtable th button.sorted{color:var(--accent)}
+.gridtable .item{cursor:pointer}
+.gridtable .item:hover{background:var(--hover)}
+.gridtable .item.current{background:var(--active)}
+.gridtable .item.current td:first-child{box-shadow:inset 3px 0 var(--accent)}
+.gridtable .item:hover .arrow,.gridtable .item:hover .name button{color:var(--accent)}
+.gridtable .item .name button{max-width:100%;display:flex;align-items:center;gap:10px;min-width:0;font-weight:500;font-size:13px}
+.gridtable .platform{color:var(--sub)}
+.gridtable .status{font-size:11.5px}
+.gridtable .smallos{display:none}
+.gridtable .detail-row td{padding:0;border-bottom:1px solid var(--line)}
+.gridtable .osicon,.osicon{color:var(--os);display:inline-grid;place-items:center;flex:none}
+.noselect .encrypted,.noselect .model{display:none}
+.devicegrid .name{width:14%}
+.devicegrid .platform{width:9%}
+.devicegrid .model{width:13%}
+.devicegrid .compliance{width:13%}
+.devicegrid .counts{width:7.5%}
+.devicegrid button.counts{width:auto;font-size:12px;min-height:25px}
+.devicegrid button.counts:hover{text-decoration:underline}
+.devicegrid .sync{width:10%}
+.devicegrid .encrypted{width:8%}
+.devicegrid.noselect .name{width:19%}
+.devicegrid.noselect .owner{width:17%}
+.devicegrid.noselect .compliance{width:auto}
+.devicegrid.noselect .sync{width:16%}
+.devicegrid.noselect .platform{width:13%}
+.platform-group .devicegrid .platform{display:none}
+.platform-group .devicegrid .name{width:17%}
+.platform-group .devicegrid .model{width:16%}
+.toppanel{overflow:hidden}
+.pager{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:4px 12px;flex-wrap:wrap}
+.pager .iconbtn{width:29px;min-width:29px;min-height:28px}
+.pager .row{gap:6px}
+.empty{padding:42px 18px;display:grid;justify-items:center;gap:10px;border:1px dashed var(--line);border-radius:var(--r)}
+.empty p{color:var(--sub)}
+
+
+/* Inspector, sample controls and comparison bar */
+.detail .dhead{display:flex;align-items:center;gap:14px;padding-bottom:14px}
+.dhead .mark{width:34px;height:34px;border-radius:6px}
+.dhead h2{font-size:17px;letter-spacing:-.4px}
+.dhead p{color:var(--sub);margin-top:1px;font-size:12px}
+.detail .checks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;border:1px solid var(--line);border-radius:8px;padding:13px;margin-bottom:15px}
+.checks small{margin-bottom:2px}
+.checks b{font-size:13px;display:block}
+.checks b .i{margin-right:4px}
+.kv{display:grid;grid-template-columns:minmax(104px,35%) 1fr;row-gap:10px;column-gap:11px}
+.kv dt{color:var(--sub)}
+.kv dd{overflow-wrap:anywhere}
+.detail h3{margin:3px 0 14px}
+.detail .block{margin:15px 0;border-top:1px solid var(--line);padding-top:14px}
+.detail .block p{margin-top:5px;color:var(--sub)}
+.detail .foot{border-top:1px solid var(--line);margin-top:16px;padding-top:12px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.detail .foot .meta{margin-left:auto}
+.detail pre,pre.raw{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:7px;font:12px/1.65 Consolas,monospace;padding:13px}
+.danger{color:var(--red)}
+.dialog{margin:auto;width:min(480px,94vw);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:0;max-height:91dvh;overflow:auto}
+.dialog.sheet{margin:0 0 0 auto;border-radius:0;border-width:0 0 0 1px;max-height:100dvh;height:100dvh;width:min(480px,95vw);background:var(--panel)}
+.dialog::backdrop{background:#03081291;backdrop-filter:blur(1.4px)}
+.dialog .modalhead{padding:15px 19px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);z-index:4;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.modalbody{padding:20px}
+.modalbody p:not(.dhead p){color:var(--sub);line-height:1.6}
+.option{display:flex;gap:13px;align-items:center;padding:13px;border:1px solid var(--line);width:100%;text-align:left;border-radius:9px}
+.option:hover{background:var(--hover)}
+.option.selected{border-color:var(--accent);background:var(--active)}
+.option .mark{width:38px;height:38px}
+.option small{margin-top:3px}
+.toast{position:fixed;bottom:72px;left:50%;z-index:16;pointer-events:none;transform:translate(-50%,8px);opacity:0;border-radius:10px;padding:10px 15px;border:1px solid var(--line);color:var(--ink);background:var(--raised);box-shadow:var(--shadow);transition:all .17s}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(max-width:1210px){
+  .legend button{font-size:12px;gap:6px}
+  .matrix th,.matrix td{padding-inline:11px}
+}
+@media(max-width:1070px){
+  .wideonly{display:none}
+  .matrix th{font-size:11.5px}.matrix th:first-child{width:16%}.matrix th.band{width:20%}.matrix td button{font-size:13px}
+  .legend button{font-size:12.5px}
+  .summaryline{gap:13px}.summaryline button+button:before{margin-right:3px}
+}
+@media(max-width:880px){
+  .barlabel{display:none}
+  .twins{grid-template-columns:1fr}
+  .legend{max-width:320px}
+  .matrix th.band,.matrix td.band{display:none}.matrix th:first-child{width:21%}
+  .matrix th,.matrix td{padding-inline:8px}.matrix .row{gap:5px}
+  .platform-group summary .stackbar{display:none}.platform-group summary .pstats{min-width:0;margin-left:auto}
+}
+@media(max-width:670px){
+  .pagehead{align-items:flex-start;gap:6px}
+  .canvas,.work,[data-variant=C] .canvas{padding:10px}
+  .matrix th{white-space:normal;overflow-wrap:anywhere;font-size:11px}.matrix tr>:last-child{display:none}
+  .matrix th:first-child{width:25%}.matrix .row .i{display:none}.matrix td button{font-size:12px}
+  .matrix .key{gap:6px}.matrix td,.matrix th{padding:8px 5px}.matrix td:not(:first-child) button{margin-right:0;padding-inline:4px}
+  .matrixhead .summaryline button:nth-child(3){display:none}.summaryline b{font-size:18px}
+  .filters .input{flex-basis:100%}.filters select{flex:1;min-width:0}.filters{gap:8px}
+  .detail .checks{padding:11px;grid-template-columns:1fr}.checks small{display:inline-block;width:105px}.checks b{display:inline}
+  .platform-group summary .pstats{display:none}.rline{gap:7px;grid-template-columns:121px minmax(20px,1fr) 44px 13px}
+  .dhead h2{font-size:17px}.detail .dhead{flex-wrap:wrap}.event{font-size:12px}.source{font-size:11.5px}
+}
+@media(max-width:415px){.mark{width:28px;height:28px}.dialog .modalbody{padding:15px}.mix .legend button{font-size:11.5px}.legend .dot{width:6px;height:6px}.alert{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+
+/* Management lists */
+.resource{min-width:0}
+[data-variant=B] .resource{padding:12px 15px}
+.resource .panelhead{align-items:flex-start}
+.resource .filters label{flex-grow:1}
+.resource .toppanel{overflow-x:auto}
+.gridtable.objects{table-layout:auto}
+.objects td:not(.tick,.arrow){padding-inline:7px}
+.objects .assetname{min-width:150px}
+.objects .assetname button{width:100%;text-align:left;gap:6px;min-width:0}
+.objects .assetname b{font-size:12.5px;font-weight:500}
+.objects .assetname .glyph{width:20px;height:20px;font-size:10px;border-radius:4px}
+.objects .assetname .glyph .i{height:14px;width:14px}
+.objects .reportcount{min-height:23px;font-size:12px}
+.reportcount:hover{text-decoration:underline}
+.objects .arrow .flat{padding:0;width:24px;min-width:24px;min-height:24px}
+.objects .arrow .flat .i{width:15px;height:15px}
+.indexrow{border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(200px,35%) 1fr;align-items:start;gap:30px;padding:14px 19px}
+.indexrow>div:first-child{padding-top:5px}
+.comparelink{color:var(--sub);font-size:13px;width:100%;padding:7px 0;text-align:left}
+.comparelink b,.comparelink strong{color:var(--ink);overflow-wrap:anywhere}
+.comparelink .i{color:var(--accent)}
+.device-hint{color:var(--dim)}
+/* Shared drawer, split inspector and inline device */
+.dialog.inspector{width:min(610px,95vw)}
+.dialog.inspector .modalhead{padding:6px 13px}
+.dialog.inspector .modalbody{padding:11px 15px}
+.dialog.inspector .modalhead h2{font-size:15px}
+.sheetback{margin:0 0 15px}
+.detail,.resource{container-type:inline-size}
+.detail .dhead{padding-bottom:9px;gap:10px}
+.detail h3,.inspectorbody h3{margin:0}
+.detail h3+.kv{margin-top:6px}
+.detail .checks{margin:0;padding:7px 10px;gap:8px;border-radius:5px}
+.detail .kv{row-gap:4px;grid-template-columns:minmax(114px,32%) 1fr}
+.detail .foot{margin-top:9px;padding-top:8px;gap:6px}
+.actionstrip{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 4px}
+.actionstrip .btn{font-size:12px;padding:0 8px;min-height:27px}
+.actionstrip .sensitive{margin-left:auto}
+.btn.sensitive,.iconbtn.sensitive:hover:enabled{color:var(--red);background:none;border-color:color-mix(in srgb,var(--red) 28%,var(--line))}
+.btn.sensitive:hover:enabled,.btn.destructive,.btn.destructive:hover:enabled{background:var(--red);color:var(--base);border-color:var(--red)}
+.sensitive:disabled{opacity:.52;cursor:not-allowed}
+.readonlyline{padding:0 0 11px;font-size:11.5px;color:var(--dim)}
+.inspectorTabs{display:flex;align-items:center;gap:0 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.inspectorTabs .subtab{color:var(--sub);border-bottom:2px solid transparent;font-size:12.5px;font-weight:500;padding:6px 0;white-space:nowrap}
+.inspectorTabs .subtab:hover{color:var(--ink)}
+.inspectorTabs .subtab.active{border-bottom-color:var(--accent);color:var(--accent)}
+.inspectorTabs.sections{gap:0 26px}
+.inspectorTabs.sections .subtab{padding-top:2px;font-size:13px}
+.inspectorbody{display:flex;flex-direction:column;gap:9px;padding-top:10px}
+.relList{border:1px solid var(--line);background:var(--bar);border-radius:9px;overflow:hidden}
+.relList .note{margin:0}
+.relList>.meta{padding:14px}
+.assetline,.relcard{display:flex;width:100%;align-items:center;gap:8px;padding:6px 9px;overflow-wrap:anywhere;text-align:left}
+.assetline+.assetline{border-top:1px solid var(--line)}
+.assetline>.i:last-child,.relcard>.i:last-child{color:var(--dim)}
+button.assetline:hover:enabled,.relcard:hover{background:var(--hover)}
+.assetline small,.relcard small{margin-top:1px;font-size:11.5px;line-height:1.4}
+.assetline b,.relcard b{font-size:12.5px;font-weight:500}
+.assetline .glyph,.dhead .glyph,.objects .glyph{font-size:13px;font-weight:600}
+.relcard{border:1px solid var(--line);border-radius:8px;background:var(--bar);gap:9px}
+.relcards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.relcard b{font-weight:600}
+.headrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.headrow+.relList{margin-top:-4px}
+.sessionevent{display:flex;align-items:center;gap:9px;padding:10px;background:var(--active);color:var(--accent);border-radius:7px}
+.hardware{border-top:1px solid var(--line);padding-top:8px}
+.hardware summary{list-style:none;display:flex;gap:8px;align-items:center;cursor:pointer;color:var(--sub);font-weight:500}
+.hardware summary .i:last-child{margin-left:auto}
+.hardware summary:hover{color:var(--accent)}
+.hardware[open] summary{margin-bottom:14px}
+.hardware[open] summary .i:last-child{transform:rotate(180deg)}
+.segments{display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--bar);max-width:100%;flex-wrap:wrap}
+.seg{font-weight:500;font-size:12px;color:var(--sub);padding:6px 10px;border-radius:5px}
+.seg.active{background:var(--active);color:var(--accent)}
+.clash{border:1px solid color-mix(in srgb,var(--red) 28%,var(--line));padding:13px 15px 9px;border-radius:9px;background:color-mix(in srgb,var(--red) 4%,var(--bar))}
+.clash p{color:var(--sub);font-size:12.5px;margin:6px 0}
+.clash .row+.row{border-top:1px solid var(--line)}
+.secrets{background:var(--bar);border:1px solid var(--line);border-radius:9px;padding:16px}
+.secrets.highlight{border-color:var(--accent)}
+.secrets p{font-size:12.5px;color:var(--sub);margin:11px 0 15px;line-height:1.6}
+.secrets code{color:var(--dim);letter-spacing:1.4px}
+.command{width:min(498px,92vw)}
+.command .assetline{padding-block:10px}
+.command .target,.placeholder{border:1px solid var(--line);padding:12px;border-radius:8px;background:var(--bar)}
+.placeholder{display:block;overflow-wrap:anywhere}
+.command .typed{display:block;color:var(--sub);font-size:13px}
+.typed .input,.typed select{margin-top:7px;display:block;width:100%;color:var(--ink)}
+.command .editlist{max-height:30vh;overflow:auto}
+.command .editlist .row{padding:7px 0}
+.command button.danger:hover{color:var(--red)}
+.tallies{display:grid;grid-template-columns:repeat(4,1fr);background:var(--bar);border:1px solid var(--line);border-radius:9px;margin:16px 0 7px}
+.tallies>div{padding:6px 10px}
+.tallies>div+div{border-left:1px solid var(--line)}
+.tallies b{font-size:17px}
+.tallies small{margin-top:2px}
+.object-detail .dhead .glyph{height:42px;width:42px;font-size:17px}
+.object-detail .inspectorbody{min-height:140px}
+.detail .raw{max-height:56vh;overflow:auto}
+@container (max-width:585px){
+  .detail .actionstrip{gap:6px}
+  .detail .actionstrip .btn{font-size:12px;padding-inline:7px;min-height:27px}
+  .detail .actionstrip .sensitive{margin-left:0}
+  .detail .inspectorTabs{gap:0 10px}
+  .detail .subtab{font-size:12px}
+  .detail .relcard{padding:5px 8px;gap:7px}
+  .detail .relcard .glyph{width:26px;height:26px}
+  .detail .relcard b{font-size:12.5px}
+  .detail .relcard small{font-size:11.5px}
+  .detail .assetline{padding:5px 8px;gap:7px}
+  .detail .tallies>div{padding:10px 9px}
+}
+@container (max-width:475px){
+  .detail .actionstrip .sensitive .i,.detail .actionstrip [data-action^="jump:"] .i{display:none}
+  .detail .relcards{gap:6px}
+  .detail .tallies{grid-template-columns:1fr 1fr}
+  .detail .tallies>div:nth-child(3){border:0}
+  .detail .assetline .glyph{display:none}
+}
+@container (max-width:1040px){
+  .objects .publisher,.objects .date{display:none}
+}
+@container (max-width:975px){
+  .objects.policies .resource-kind{display:none}
+}
+@container (max-width:815px){
+  .objects.policies .resource-os{display:none}
+}
+@container (max-width:905px){
+  .objects .resource-kind{display:none}
+  .gridtable.objects :is(td,th):not(.tick,.arrow){padding-inline:4px}
+}
+@container (max-width:760px){
+  .objects .assetname .glyph,.objects .settingCount{display:none}
+}
+@container (max-width:710px){
+  .objects .assetname{min-width:0}
+  .objects .version{display:none}
+  .indexrow{grid-template-columns:auto;gap:3px;padding:8px}
+}
+@container (max-width:680px){
+  .objects .resource-assignment{display:none}
+}
+@container (max-width:555px){
+  .objects .resource-os,.objects .outstanding{display:none}
+}
+@container (max-width:435px){
+  .objects .assetname{min-width:0}
+  .objects .assetname b{max-width:100px}
+}
+@media(max-width:760px){
+  .objects .assetname b{font-size:12px}
+  .objects td,.objects th{padding-inline:7px}
+  .objects th.resource-result{white-space:normal}
+  .detail .foot .meta{margin-left:0}
+}
+
+.gridtable th,.gridtable td{padding:2px 6px;height:30px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gridtable th{height:28px;font-size:11.5px}
+.gridtable .tick{width:31px;padding:0 5px 0 10px}
+.gridtable .arrow{width:34px;padding:0 4px}
+.gridtable .detail-row td{white-space:normal}
+.gridtable .name .grow{text-overflow:ellipsis;overflow:hidden}
+.gridtable .name button b{font-size:12.5px}
+@container workspace (max-width:800px){
+  .pagehead>div:first-child{flex:1}
+  .resource .filters select{max-width:120px}
+  .resource .chips{gap:3px}
+  .resource .chip{font-size:11.5px;padding-inline:6px}
+}
+
+.devices{--gap:7px;container-type:inline-size}
+.toppanel{container-type:inline-size}
+.gridtable .item .name button{gap:6px}
+.gridtable .name .i{width:15px;height:15px}
+.gridtable .detail-row td{overflow:visible}
+.gridtable .item .name b{font-weight:500}
+.gridtable .item .name button{font-size:12.5px}
+.gridtable .status{line-height:1.32}
+.gridtable .compliance .status{padding:2px 4px}
+@container (max-width:1065px){
+  .devicegrid .model{display:none}
+  .devicegrid .name,.platform-group .devicegrid .name{width:15%}
+  .devicegrid .platform{width:10%}
+  .devicegrid .compliance{width:15%}
+  .devicegrid .sync{width:12%}
+  .devicegrid .counts{width:9%}
+  .devicegrid .encrypted{width:9%}
+}
+@container (max-width:905px){
+  .devicegrid .encrypted{display:none}
+  .devicegrid .platform{width:11%}
+  .devicegrid .name,.platform-group .devicegrid .name{width:17%}
+  .devicegrid .compliance{width:16%}
+  .devicegrid .sync{width:14%}
+  .devicegrid .counts{width:10%}
+  .devicegrid .arrow{width:22px}
+  .devicegrid.noselect .platform{display:none}
+  .devicegrid.noselect .name{width:21%}
+  .devicegrid.noselect .sync{width:19%}
+  .devicegrid.noselect .compliance{white-space:normal}
+}
+@container (max-width:820px){
+  .devicegrid .platform{display:none}
+  .devicegrid .name,.platform-group .devicegrid .name{width:20%}
+  .devicegrid .compliance{width:19%}
+  .devicegrid .sync{width:15%}
+  .devicegrid .counts{width:11%}
+  .devicegrid .owner{width:auto}
+  .devicegrid .arrow{display:none}
+}
+@container (max-width:690px){
+  .devicegrid .owner{display:none}
+  .devicegrid .name,.platform-group .devicegrid .name{width:24%}
+  .devicegrid .compliance{width:26%}
+  .devicegrid .sync{width:19%}
+  .devicegrid .counts{width:auto}
+  .inbox{grid-template-columns:1fr}
+  .inbox .list{border:0;max-height:180px;overflow:auto}
+  .inbox .detail{position:relative;border-top:1px solid var(--line)}
+  .devicegrid.noselect .sync{width:21%}
+}
+@container (max-width:560px){
+  .devicegrid .sync,.devicegrid .name .osicon{display:none}
+  .devicegrid .name,.platform-group .devicegrid .name{width:27%}
+  .devicegrid .compliance{width:32%}
+}
+@container (max-width:424px){
+  .devicegrid .counts{display:none}
+  .devicegrid .name,.platform-group .devicegrid .name{width:41%}
+  .devicegrid .compliance{width:auto}
+}
+
+.dashboard .panel{container-type:inline-size}
+@container (max-width:348px){
+  .dashboard .legend .pc{display:none}
+  .dashboard .legend button{font-size:12px;gap:5px}
+  .dashboard .mix{gap:9px}
+  .dashboard .metric,.dashboard .issue{padding-inline:9px;gap:7px}
+  .dashboard .panelhead .link,.dashboard .panelhead .source{font-size:11px}
+}
+@container (max-width:310px){
+  .dashboard .issue>.i,.dashboard .metric>.i{display:none}
+  .dashboard .mix{gap:8px;padding-inline:8px}
+}
+.current-result{margin:10px 0;padding:6px 9px;background:var(--bar);border-radius:5px;border:1px solid var(--line)}
+.object-detail h3+.tallies{margin-top:5px}
+
+@container workspace (min-width:681px) and (max-width:995px){
+  .dashboard{gap:8px}
+  .dashboard .metric,.dashboard .issue{padding-block:3px;min-height:38px}
+  .dashboard button:is(.metric,.issue) small{line-height:1.18}
+  .dashboard .panelhead{min-height:32px;padding-block:5px}
+  .dashboard .activity .event{padding:3px 0;line-height:1.2}
+  .dashboard .bars{height:86px}
+  .dashboard .axis{margin-block:5px}
+  .dashboard .activity{padding-bottom:3px}
+  .dashboard .mix{min-height:134px}
+  .dashboard .donut{max-width:125px}
+  .matrix th:first-child{width:18%}
+  .matrix th.band{width:19%}
+  .matrix th,.matrix td{padding-inline:7px}
+  .matrix .row{gap:5px}
+  .matrixhead .key{gap:9px}
+}
+@container workspace (max-width:680px){
+  .dashboard .panelhead{flex-wrap:wrap}
+  .twins{grid-template-columns:1fr}
+  .matrix th.band,.matrix td.band{display:none}
+  .matrix th,.matrix td{padding:5px}
+}
+
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog class="dialog" aria-labelledby="modalTitle" id="modal"></dialog>
+<div role="status" aria-live="polite" class="toast" id="toast"></div>
+<script type="module">
+
+const icons = {
+  sidebar:'M3 4h18v16H3z M9 4v16',
+  overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  laptop:'M4 16V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v11 M2 16h20l-1 3H3z',
+  mobile:'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2 M11 19h2',
+  screen:'M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1 M12 16v4 M8 20h8',
+  search:'M19 10.5a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M17 16.5l5 5',
+  right:'M9 5l7 7-7 7',left:'M15 5l-7 7 7 7',down:'M5 9l7 7 7-7',up:'M5 15l7-7 7 7',close:'M5 5l14 14 M5 19L19 5',
+  arrow:'M4 12h16 M13 5l7 7-7 7',back:'M20 12H4 M11 5l-7 7 7 7',
+  go:'M5 19L19 5 M6 5h13v13',expand:'M4 9V4h5 M15 4h5v5 M4 15v5h5 M20 15v5h-5',
+  check:'M4 12l5 5L20 6',ok:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6',
+  shield:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 12l3 3 5-6',
+  issue:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M12 7v5 M12 16v.1',
+  error:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v6 M12 17v.1',
+  warning:'M10 4q2-3 4 0l8 14q1 2-2 2H4q-3 0-2-2z M12 8v5 M12 17v.1',
+  lock:'M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2 M7 10V7a5 5 0 1 1 10 0v3 M12 14v3',
+  unlock:'M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2 M7 10V7a5 5 0 1 1 10 0 M12 14v3',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 6v6l4 2',
+  refresh:'M20 5v6h-6 M4 19v-6h6 M20 11a8 8 0 0 0-14-5 M4 13a8 8 0 0 0 14 5',
+  folder:'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10H3z M3 10h18',
+  download:'M12 3v12 M7 10l5 5 5-5 M4 15v5h16v-5',
+  sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 1v2 M12 21v2 M1 12h2 M21 12h2 M4 4l1.5 1.5 M18.5 18.5L20 20 M20 4l-1.5 1.5 M5.5 18.5L4 20',
+  moon:'M20 15A9 9 0 1 1 10 3a8 8 0 0 0 10 12z',
+  data:'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0 M3 6v12a9 3 0 0 0 18 0V6 M3 12a9 3 0 0 0 18 0',
+  activity:'M2 12h5l3-8 4 16 3-8h5',
+  filter:'M3 5h18L14 13v5l-4 2v-7z',sort:'M8 20V4 M4 8l4-4 4 4 M16 4v16 M12 16l4 4 4-4',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v6 M12 7v.1',code:'M7 7l-5 5 5 5 M17 7l5 5-5 5 M14 3l-4 18',
+  trash:'M3 6h18 M6 6l1 15h10l1-15 M9 6V3h6v3 M10 10v7 M14 10v7',
+  windows:'M3 5l7-1v7H3z M14 3.5L21 2v9h-7z M3 14h7v6l-7-1z M14 14h7v8l-7-1z',
+  user:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2',
+  inbox:'M3 15l3-11h12l3 11v5H3z M3 14h5l2 3h4l2-3h5',
+  matrix:'M3 4h18v16H3z M3 9h18 M9 4v16 M15 9v11 M3 14h18',
+  minus:'M5 12h14',plus:'M5 12h14 M12 5v14'
+};
+const i=(name,size='')=>`<svg aria-hidden="true" class="i ${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
+const esc=v=>String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const num=n=>n.toLocaleString("en-US"), pct=(n,d)=>d?`${+(n/d*100).toFixed(1)}%`:'—';
+const $=s=>document.querySelector(s), root=$('#app'), modal=$('#modal');
+const variants={A:"Summary",B:"Queue",C:"Matrix"};
+const clients=[
+  {name:"Harbour Studio",short:"HS",domain:"harbour.example",folder:"Harbour Studio",access:"Read & write"},
+  {name:"Juniper Works",short:"JW",domain:"juniper.example",folder:null,access:"Read only"}
+];
+const systems=[
+  {key:'win',name:'Windows',icon:'windows',models:['Surface Laptop 6','ThinkPad T14 Gen 5','Latitude 7450','EliteBook 840 G11'],versions:['11 · 25H2','11 · 24H2','11 · 24H2','11 · 25H2'],counts:[802,35,5,13,26,18,24]},
+  {key:'mac',name:'macOS',icon:'laptop',models:['MacBook Pro 14″','MacBook Air 13″','Mac mini'],versions:['15.6','26.1','15.7'],counts:[218,6,1,3,4,2,5]},
+  {key:'ios',name:'iOS / iPadOS',icon:'mobile',models:['iPhone 16','iPad Air','iPhone 15 Pro'],versions:['18.6','26.1','18.7'],counts:[156,9,2,5,6,4,9]},
+  {key:'android',name:'Android',icon:'mobile',models:['Pixel 9','Galaxy S24','Galaxy A55'],versions:['15','16','15'],counts:[72,4,0,2,2,2,4]}
+];
+const people=['Avery Chen','Mina Patel','Alex Morgan','Sam Rivera','Nora Brooks','Jordan Lee','Eli Walker','Rory Green','June Park','Leila Evans','Theo Kim','Clara Davis','Mia Wong','Hugo Ross','Casey Miller','Noah Allen','Liv Khan','Aria Ellis','Max Jones','Ben Garcia','Robin Smith','Zoe Singh','Indie White','Kit Thomas','Ali Clarke','Grace Ives','Kai Zhang','Eden Wilson','Ada Hall','Theo Scott'];
+const states={ok:['Compliant','green','ok'],fail:['Noncompliant','red','issue'],error:['Error','red','error'],unknown:['Not evaluated','dim','minus']};
+const query=new URLSearchParams(location.hash.startsWith("#?")?location.hash.slice(1):location.search);
+const state={
+  variant:Object.hasOwn(variants,query.get('variant'))?query.get('variant'):'A',
+  tab:query.get('view')==='devices'?'devices':'overview',
+  tenant:query.get('client')==='juniper'?1:0,
+  theme:query.get('theme')==='light'?'light':'dark',
+  filter:'all',platform:'all',search:'',selected:null,checked:new Set(),page:0,
+  queue:query.get('client')==='juniper'?'off':'fail',order:'attention',desc:false,expanded:new Set(),spans:{},offline:false,
+  clock:582,refreshed:{},removed:new Set()
+};
+const client=()=>clients[state.tenant], s=state;
+const hours=n=>`${String(Math.floor(n/60)%24).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;
+const updated=()=>hours(s.clock);
+let actionClock=s.clock;
+const nextTime=()=>hours(++actionClock);
+const now=()=>Date.UTC(2026,11,27,0,s.clock);
+const issues={
+  fail:{title:'Noncompliant',long:'Noncompliant devices',tone:'red',icon:'issue',desc:'Intune reports a policy requirement was not met.',next:'Open a device to review its compliance state and last check-in. Confirm the failed requirement before taking action.'},
+  error:{title:'Compliance errors',long:'Compliance errors',tone:'red',icon:'error',desc:'Intune could not evaluate compliance.',next:'Look for a recent check-in before investigating the policy. An evaluation error is separate from a noncompliant result.'},
+  off:{title:'Unencrypted',long:'Unencrypted devices',tone:'amber',icon:'unlock',desc:'Encryption is explicitly reported as off.',next:'Confirm the device supports encryption and review the assigned encryption policy. Unreported values are excluded.'},
+  stale:{title:'Stale check-ins',long:'Stale check-ins',tone:'amber',icon:'clock',desc:'Last contact was over 7 days ago or is missing.',next:'Check ownership and the last sync time before contacting the user. A stale device can still report a compliant state.'}
+};
+const labels={all:"All devices",fail:'Noncompliant',error:'Compliance errors',off:'Unencrypted',stale:'Stale check-ins',attention:'Needs attention',ok:'Compliant',encrypted:'Encrypted',missing:'Encryption unreported',unknown:'Not evaluated',reported:'Encryption reported',day:'Last 24 hours',week:'1 to 7 days',ageing:'8 to 30 days',old:'Over 30 days'};
+const meets=(d,f)=>({
+  all:true,fail:d.status==='fail',error:d.status==='error',off:d.enc===false,stale:d.minutes>10080,
+  ok:d.status==='ok',unknown:d.status==='unknown',missing:d.enc===null,encrypted:d.enc===true,reported:d.enc!==null,
+  attention:d.status==='fail'||d.status==='error'||d.enc===false||d.minutes>10080,
+  day:d.minutes<1440,week:d.minutes>=1440&&d.minutes<=10080,ageing:d.minutes>10080&&d.minutes<=43200,old:d.minutes>43200
+})[f];
+const count=(rows,f)=>rows.filter(d=>meets(d,f)).length;
+const mix=(rows,p)=>rows.filter(d=>d.os===p.key);
+const rank=d=>(d.status==='error'?4:d.status==='fail'?3:0)+(d.enc===false?2:0)+(d.minutes>10080?1:0);
+function permutation(n,seed) {
+  const result=Array.from({length:n},(_,j)=>j);
+  for(let j=n-1;j>0;j--){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const k=seed%(j+1);[result[k],result[j]]=[result[j],result[k]]}
+  return result;
+}
+function sample(tenant){
+  const c=clients[tenant];
+  return systems.flatMap((sys,index)=>{
+    const [n,bad,errors,other,stale,off,unknown]=tenant?[index?0:1,0,0,0,1,1,0]:sys.counts;
+    const compliance=permutation(n,51+index), sync=permutation(n,405+index), enc=permutation(n,19+index);
+    return Array.from({length:n},(_,j)=>{
+      const who=people[(j+index*3+Math.floor(j/people.length)*7)%people.length], k=compliance[j], model=j%sys.models.length;
+      const name=`${c.short}-${sys.key==='android'?'AND':sys.key.toUpperCase()}-${String(j+1).padStart(4,'0')}`;
+      return {
+        id:`${c.short.toLowerCase()}-${sys.key}-${10001+j}`,name,os:sys.key,sys,model:tenant?'Virtual Machine':sys.models[model],
+        version:sys.versions[model],user:who,email:who.toLowerCase().replace(' ','.')+'@'+c.domain,
+        status:k<bad?'fail':k<bad+errors?'error':k<bad+errors+other?'unknown':'ok',
+        enc:enc[j]<off?false:enc[j]<off+unknown?null:true,
+        minutes:tenant?12960:sync[j]<stale?(8+((j*13)%34))*1440:Math.floor(Math.pow(sync[j]/n,3)*9700)+5
+      }
+    });
+  });
+}
+const fleets=clients.map((_,j)=>sample(j));
+const data=()=>fleets[s.tenant].filter(d=>!s.removed.has(d.id));
+const byid=id=>fleets[s.tenant].find(d=>d.id===id&&!s.removed.has(id));
+const relative=d=>d.minutes>=1440?`${Math.floor(d.minutes/1440)}d ago`:d.minutes>=60?`${Math.floor(d.minutes/60)}h ago`:`${d.minutes}m ago`;
+function record(d){
+  return {id:d.id,deviceName:d.name,userPrincipalName:d.email,operatingSystem:d.sys.name,osVersion:d.version,model:d.model,complianceState:{ok:'compliant',fail:'noncompliant',error:'error',unknown:'unknown'}[d.status],isEncrypted:d.enc,lastSyncDateTime:new Date(Date.UTC(2026,11,27,9,42)-d.minutes*60000).toISOString()};
+}
+function filtered(){
+  const word=s.search.trim().toLowerCase();
+  const rows=data().filter(d=>meets(d,s.filter)&&(s.platform==='all'||s.platform===d.os)&&(!word||[d.name,d.user,d.email,d.model,d.sys.name,d.version,d.id].join(' ').toLowerCase().includes(word)));
+  const key=d=>({attention:-rank(d),name:d.name,owner:d.user,platform:d.os,compliance:states[d.status][0],sync:d.minutes,encrypted:d.enc===null?2:Number(d.enc)})[s.order];
+  return rows.sort((a,b)=>{
+    const x=key(a),y=key(b);
+    return ((x>y?1:x<y?-1:0)*(s.desc?-1:1))||(s.order==='attention'&&a.os!==b.os?(a.os==='win'?-1:b.os==='win'?1:0):0)||a.name.localeCompare(b.name);
+  });
+}
+const isB=()=>s.variant==='B';
+const isC=()=>s.variant==='C';
+const isDev=()=>s.tab==='devices';
+const mode=()=>s.theme==='dark';
+const deviceIcon=d=>`<span class="osicon" style="--os:var(--${d.os})">${i(d.sys.icon)}</span>`;
+const badge=d=>`<span class="status ${states[d.status][1]}">${i(states[d.status][2])}${states[d.status][0]}</span>`;
+const clMark=(id=s.tenant)=>`<span class="mark ${id?'alt':''}">${clients[id].short}</span>`;
+function button(action,text,cls='btn',attrs=''){
+  return `<button type="button" data-action="${action}" class="${cls}" ${attrs}>${text}</button>`;
+}
+const ib=(action,icon,title,cls='',attrs='')=>button(action,i(icon),`iconbtn ${cls}`,`aria-label="${esc(title)}" title="${esc(title)}" ${attrs}`);
+const pill=(action,text,active,cls='chip')=>button(action,text,cls+(active?' active':''),`aria-pressed="${!!active}"`);
+const next=(f,p='all')=>`list:${f}:${p}`;
+const notice=()=>s.offline?`<div class="alert row">${i('warning')}<div class="grow"><strong>Refresh failed.</strong> Showing the last complete inventory from ${updated()} UTC. Current device status is unverified.</div>${button('refresh','Retry refresh','link')}</div>`:'';
+const sourceButton=()=>button('sources',`${i('data','sm')}${s.offline?'Saved inventory':'Intune'} · ${updated()} UTC${i('down','sm')}`,'row source');
+const refresh=()=>button('refresh',i('refresh','sm')+'Refresh','btn');
+const title=(heading,desc,actions='',pre='')=>`<header class="pagehead"><div>${pre?`<span class="kicker">${pre}</span>`:''}<h1>${heading}</h1>${desc?`<p>${desc}</p>`:''}</div><div class="row wrap">${actions}</div></header>`;
+const panelHead=(h,sub='',extras='')=>`<div class="panelhead"><div><h2>${h}</h2>${sub?`<p>${sub}</p>`:''}</div>${extras}</div>`;
+const bar=(n,base,color='win')=>`<span class="track">${n&&base?`<span style="width:${100*n/base}%;background:var(--${color})"></span>`:''}</span>`;
+const osLabel=p=>`<span class="row" style="--os:var(--${p.key})"><span class="osicon">${i(p.icon)}</span>${p.name}</span>`;
+
+/* Sample records are shared by the tenant inventories and the device inspector. */
+Object.assign(icons,{
+  apps:'M3 3h7v7H3z M14 14h7v7h-7z M3 14h7v7H3z M17.5 2l4.5 4.5-4.5 4.5L13 6.5z',
+  catalog:'M4 4h16v16H4z M8 4v16 M12 9h5 M12 13h5',
+  config:'M3 6h4 M11 6h10 M3 12h10 M17 12h4 M3 18h4 M11 18h10 M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M11 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  group:'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M2 20v-2a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v2 M16 4a4 4 0 0 1 0 8 M18 14q4 1 4 6',
+  key:'M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-3h3z M16 7h.15',
+  package:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 5l9 5',
+  file:'M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h6',
+  recycle:'M4 4v6h6 M4 10a8 8 0 1 1 1 7 M12 8v4l3 2',
+  eye:'M2 12Q12-3 22 12 12 27 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  power:'M12 2v10 M6 5a9 9 0 1 0 12 0',
+  edit:'M4 16L16 4l4 4L8 20l-5 1z M14 6l4 4',
+  more:'M6 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0 M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0 M20 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0'
+});
+const areas={
+  apps:['All tenant apps','apps','Review install intent, assignments and device results.'],
+  catalog:['Settings Catalog','catalog','Inspect configured values, assignments and setting conflicts.'],
+  config:['Device Configuration','config','Manage classic profiles, their settings and device status.'],
+  compliance:['Compliance','shield','See which requirements Intune evaluates on each device.'],
+  library:['Local application catalog','folder','Compare packages in the client folder and the global folder.']
+};
+const policyAreas=['catalog','config','compliance'];
+const labelsForAreas={apps:'Apps',catalog:'Settings Catalog',config:'Device Configuration',compliance:'Compliance',library:'Local app catalog'};
+const osName=key=>systems.find(os=>os.key===key)?.name||'All platforms';
+const demoApps=[
+  ['portal','Company Portal','Microsoft','win','Microsoft Store','11.2.1','Required'],
+  ['office','Microsoft 365 Apps','Microsoft','win','Microsoft 365','2603','Required'],
+  ['acrobat','Acrobat Reader','Adobe','win','Win32','25.1','Required'],
+  ['vscode','Visual Studio Code','Microsoft','win','Win32','1.106','Available'],
+  ['teams','Microsoft Teams','Microsoft','win','Win32','2512.1','Required'],
+  ['macportal','Company Portal','Microsoft','mac','macOS PKG','5.25','Required'],
+  ['macedge','Microsoft Edge','Microsoft','mac','macOS PKG','141.0','Required'],
+  ['maczoom','Zoom Workplace','Zoom','mac','macOS PKG','6.5','Available'],
+  ['iosportal','Company Portal','Microsoft','ios','iOS Store','5.25','Required'],
+  ['outlook','Microsoft Outlook','Microsoft','ios','iOS Store','4.26','Required'],
+  ['onedrive','OneDrive','Microsoft','ios','iOS Store','16.4','Available'],
+  ['androidportal','Company Portal','Microsoft','android','Managed Google Play','5.0','Required'],
+  ['droidteams','Microsoft Teams','Microsoft','android','Managed Google Play','1416','Required'],
+  ['droidoutlook','Microsoft Outlook','Microsoft','android','Managed Google Play','4.26','Available'],
+  ['pilotapp','Design proofing tools','Studio IT','win','Win32','2.4','Unassigned']
+];
+const demoPolicies=[
+  ['disk','catalog','Windows · Disk protection','win','BitLocker',{'Require Device Encryption':'Enabled'}],
+  ['pilot','catalog','Design lab exceptions','win','BitLocker',{'Require Device Encryption':'Disabled'},'pilot'],
+  ['login','catalog','Windows · Sign-in controls','win','Device lock',{'Device password enabled':'Enabled','Maximum minutes of inactivity':'10'}],
+  ['macbase','catalog','Mac · Security baseline','mac','Security',{'Require FileVault':'Enabled','Require firewall':'Enabled'}],
+  ['iosbase','catalog','iOS · Screen lock','ios','Passcode',{'Require passcode':'Enabled','Block simple passcodes':'Enabled'}],
+  ['restrictions','config','Windows device restrictions','win','Device restrictions',{'Camera':'Block','Screen capture':'Allow'}],
+  ['wireless','config','Corporate Wi-Fi','win','Wi-Fi',{'Network name':'Staff','Connect automatically':'Yes'}],
+  ['mwireless','config','Studio Wi-Fi','mac','Wi-Fi',{'Network name':'Studio','Connect automatically':'Yes'}],
+  ['ioswifi','config','Mobile Wi-Fi','ios','Wi-Fi',{'Network name':'Mobile','Connect automatically':'Yes'}],
+  ['androidconfig','config','Android work profile','android','Device restrictions',{'Screen capture':'Block'}],
+  ['winhealth','compliance','Windows baseline','win','Device compliance',{'Require Secure Boot':'Required','Require firewall':'Required','Require TPM':'Required'}],
+  ['machealth','compliance','Mac baseline','mac','Device compliance',{'Require System Integrity Protection':'Required','Require password':'Required'}],
+  ['ioshealth','compliance','iOS baseline','ios','Device compliance',{'Require passcode':'Required','Block jailbroken devices':'Required'}],
+  ['androidhealth','compliance','Android baseline','android','Device compliance',{'Require password':'Required','Require encryption':'Required'}]
+];
+function sampleObjects(t){
+  const prefix=clients[t].short.toLowerCase()+'-';
+  const applications=demoApps.map(([key,name,publisher,os,type,version,intent])=>({key,name,publisher,os,type,version,intent,area:'apps',scope:intent==='Unassigned'?'none':'all'}));
+  const policies=demoPolicies.map(([key,area,name,os,type,settings,scope='all'])=>({key,area,name,os,type,settings:{...settings},scope}));
+  return [...applications,...policies].filter(o=>!t||(o.os==='win'&&!['pilot','pilotapp','vscode','wireless'].includes(o.key))).map((o,index)=>({...o,id:prefix+o.key,modified:`${26-index%10} Dec`,pending:false}));
+}
+const objectSets=clients.map((_,t)=>sampleObjects(t));
+const objects=()=>objectSets[s.tenant];
+const lookup=id=>objects().find(o=>o.id===id);
+const numberOf=d=>Number(d.id.split('-').at(-1))-10000;
+const inPilot=d=>d.os==='win'&&!s.tenant&&numberOf(d)%10===1;
+const matchesScope=(o,d)=>o.os===d.os&&o.scope!=='none'&&(o.scope!=='pilot'||inPilot(d));
+const applies=(o,d)=>matchesScope(o,d)&&!s.removed.has(d.id);
+const scopeText=o=>o.scope==='none'?'Unassigned':o.scope==='pilot'?'Design lab':`All ${osName(o.os)} devices`;
+const sourceName=o=>o.area==='apps'?o.type:areas[o.area][0];
+const linkedTo=(d,apps)=>objects().filter(o=>(o.area==='apps')===apps&&applies(o,d));
+const relatedDevices=o=>data().filter(d=>applies(o,d));
+function conflictPair(d){
+  if(!inPilot(d))return [];
+  const pair=objects().filter(o=>['disk','pilot'].includes(o.key)&&applies(o,d));
+  return pair.length===2&&pair[0].settings['Require Device Encryption']!==pair[1].settings['Require Device Encryption']?pair:[];
+}
+function outcome(o,d){
+  if(o.pending)return 'Awaiting report';
+  const n=numberOf(d);
+  if(o.area==='apps'){
+    if(o.intent==='Available')return n%4===0?'Installed':'Available';
+    if(o.key==='acrobat'&&(n%21===0||n===1))return 'Failed';
+    if(d.status==='error'&&!o.key.includes('portal'))return 'Pending';
+    return 'Installed';
+  }
+  if(o.area==='compliance')return states[d.status][0];
+  if(['disk','pilot'].includes(o.key)&&conflictPair(d).length)return 'Conflict';
+  if(o.key==='disk'&&d.enc===false)return 'Pending';
+  if(d.status==='error'&&o.area==='config')return 'Error';
+  return 'Succeeded';
+}
+function badgeFor(name){
+  const [tone,icon]=['Failed','Error','Noncompliant','Conflict'].includes(name)?['red','error']:
+    ['Succeeded','Installed','Compliant','Match'].includes(name)?['green','ok']:
+    ['Pending','Awaiting report','Review'].includes(name)?['amber','clock']:['dim','minus'];
+  return `<span class="status ${tone}">${i(icon)}${name}</span>`;
+}
+function objectRecord(o){
+  const props=o.area==='apps'?{publisher:o.publisher,version:o.version,installIntent:o.intent}:{settings:o.settings};
+  return {id:o.id,displayName:o.name,platform:osName(o.os),type:o.type,...props,assignments:o.scope==='none'?[]:[{target:scopeText(o)}]};
+}
+const controlsState=()=>({term:'',os:'all',kind:'all',chosen:new Set(),browse:false});
+let listState=controlsState();
+let detailState={id:null,section:'overview',appView:'managed'};
+let objectState={id:null,section:'info',status:'all',limit:6};
+const sectionKeys=['overview','policies','apps','recovery','groups','packs','activity'];
+const actionLog=[],lastRead=new Map();
+let historyStack=[];
+const extraDialog=document.createElement('dialog');
+extraDialog.className='dialog command';
+extraDialog.setAttribute('aria-labelledby','extraTitle');
+document.body.append(extraDialog);
+function areaRows(area=s.tab){return objects().filter(o=>o.area===area)}
+const areaLink=(area,label,cls='link')=>button(`area:${area}`,label||areas[area][0],cls);
+const readOnly=()=>s.tenant===1;
+function appIcon(o){
+  const props={portal:['CP','blue'],office:['M','red'],acrobat:['Ac','red'],teams:['T','violet'],vscode:['VS','blue'],outlook:['O','blue'],maczoom:['Z','blue'],macedge:['E','green'],onedrive:['OD','blue']};
+  const [label,tone]=props[o.key]||[o.name.split(' ').map(t=>t[0]).join('').slice(-2),'accent'];
+  return `<span class="glyph ${tone}">${o.area==='apps'?label:i(areas[o.area][1])}</span>`;
+}
+function effectiveTab(d){
+  return detailState.id===d.id&&sectionKeys.includes(detailState.section)&&!(d.os!=='win'&&detailState.section==='recovery')?detailState.section:'overview';
+}
+const hasPage=key=>Object.hasOwn(areas,key);
+if(hasPage(query.get('view')))s.tab=query.get('view');
+
+const logo=`<div class="brand"><svg viewBox="0 0 26 27" fill="none" aria-hidden="true"><path fill="currentColor" d="M12 1 1 24h5L15 6zm5 8-3 6 4 9h6z"/><path fill="currentColor" opacity=".55" d="M10.5 18.5h5l2.3 5.5H8z"/></svg><span>Axis</span></div>`;
+const smallWindow=matchMedia('(max-width:899px)');
+let rail=smallWindow.matches;
+smallWindow.addEventListener('change',e=>{rail=e.matches;render(true)});
+function sidebar(rows){
+  const c=client();
+  const nav=(action,icon,name,amount,active=false)=>button(action,`${i(icon)}<span class="navlabel">${name}</span>${amount!=null?`<span class="num">${num(amount)}</span>`:''}`,active?'active':'',`title="${name}" aria-label="${name}" ${active?'aria-current="page"':''}`);
+  return `<aside class="side ${rail?'compact':''}" aria-label="Client workspace">
+    <div class="brandrow">${logo}${button('clients',i('back','sm')+'Portfolio','portfolio','title="Back to portfolio"')}
+      ${ib('rail','sidebar',rail?'Expand navigation':'Collapse navigation','flat',`aria-expanded="${!rail}" aria-controls="pages"`)}</div>
+    ${button('clients',`${clMark()}<span class="grow"><b>${c.name}</b><small>${c.domain}</small></span>${i('down','sm')}`,'switch',`aria-haspopup="dialog" title="${c.name} · ${c.domain}" aria-label="Change client, ${c.name}"`)}
+    ${button('search',`${i('search')}<span>Find a device</span><kbd class="end">Ctrl K</kbd>`,'searchkey','title="Find a device · Ctrl K" aria-label="Find a device"')}
+    <nav id="pages" aria-label="Intune workspace">
+      ${nav('home','overview','Overview',null,s.tab==='overview'&&!isB())}
+      ${isB()&&s.tab==='overview'?`<div class="queue" role="group" aria-label="Review queue">
+        <div class="kicker">Review queue</div>${Object.entries(issues).map(([key,v])=>nav('queue:'+key,v.icon,v.title,count(rows,key),key===s.queue)).join('')}</div>`:''}
+      ${nav('activity','activity','Activity')}
+      <div class="kicker">Manage</div>
+      ${nav('devices','laptop','Devices',rows.length,isDev())}
+      ${nav('area:apps','apps','Apps',areaRows('apps').length,s.tab==='apps')}
+      <div class="kicker">Policies</div>
+      ${policyAreas.map(key=>nav('area:'+key,areas[key][1],areas[key][0],null,s.tab===key)).join('')}
+      <div class="kicker">Library</div>
+      ${nav('area:library','folder','Local app catalog',null,s.tab==='library')}
+      <div class="kicker">Client</div>
+      ${nav('sources','data','Data sources')}
+      ${nav('context','folder',c.folder?'Client folder':'Link folder')}
+    </nav>
+    <footer>
+      <div class="accountrow">${button('context',`<span class="mark">JR</span><span>${i(s.tenant?'lock':'shield','sm')}${c.access}</span>`,'account',`aria-label="Client access · ${c.access}" title="${c.access}"`)}
+        ${ib('theme',mode()?'sun':'moon',mode()?'Switch to light theme':'Switch to dark theme','flat')}</div>
+      <nav class="switcher" aria-label="Compare prototype layouts">
+        ${button('demo','<span class="flag"></span>Sample'+i('down','sm'),'demo','aria-label="Change sample data" title="Change sample data"')}
+        ${Object.entries(variants).map(([key,v])=>button('variant:'+key,key,s.variant===key?'cur':'',`aria-pressed="${s.variant===key}" title="${key} · ${v} layout" aria-label="Layout ${key}, ${v}"`)).join('')}
+      </nav>
+    </footer>
+  </aside>`;
+}
+function metric(f,icon,label,value,foot){
+  return button(next(f),`${i(icon)}<span class="grow"><b>${label}</b><small>${foot}</small></span><span class="stat">${value}</span>`,'metric');
+}
+function metrics(rows){
+  const n=rows.length,ok=count(rows,'ok'),off=count(rows,'off'),stale=count(rows,'stale'),known=count(rows,'reported');
+  return `<section class="panel">${panelHead('Fleet status','',sourceButton())}
+    ${metric('all','screen','Managed devices',num(n),`${num(count(rows,'day'))} checked in within 24h`)}
+    ${metric('ok','shield','Compliant',pct(ok,n),`${num(ok)} of ${num(n)} <span class="${n&&ok/n>=.95?'green':'amber'}">· Target 95%</span>`)}
+    ${metric('encrypted','lock','Encrypted',pct(known-off,known),`${num(known-off)} of ${num(known)} reporting`)}
+    ${metric('stale','clock','Stale devices',num(stale),'No check-in for over 7 days')}
+  </section>`;
+}
+function platformMix(rows){
+  const n=rows.length;
+  const slices=systems.map(p=>({...p,n:mix(rows,p).length})).filter(p=>p.n);
+  let start=0;
+  const ring=slices.map(p=>{
+    const part=100*p.n/n;
+    const svg=`<circle cx="60" cy="60" r="50" fill="none" pathLength="100" stroke="var(--${p.key})" stroke-width="12" stroke-dasharray="${part-(slices.length > 1 ? .65 : 0)} 100" stroke-dashoffset="${-start}"></circle>`;
+    start+=part;return svg;
+  }).join('');
+  return `<section class="panel">${panelHead('Device platforms','',button('devices','Inventory '+i('arrow','sm'),'link'))}
+    <div class="mix"><div class="donut"><svg viewBox="0 0 120 120" aria-hidden="true">${ring}</svg><div class="hole"><b class="stat">${num(n)}</b><small>${n===1?'device':'devices'}</small></div></div>
+    <div class="legend">${slices.map(p=>button(next('all',p.key),`<span class="dot" style="--os:var(--${p.key})"></span>${p.name}<span class="end">${num(p.n)}</span><small class="pc">${Math.round(100*p.n/n)}%</small>`,'')).join('')}
+    ${slices.length===1?'<p class="meta" style="margin-top:8px">Only one platform is represented in this inventory.</p>':''}
+    </div></div></section>`;
+}
+function attention(rows){
+  const unique=count(rows,'attention');
+  return `<section class="panel">${panelHead('Needs attention','',button(next('attention'),`${num(unique)} ${unique===1?'device':'devices'} `+i('arrow','sm'),'link'))}
+    ${Object.entries(issues).map(([key,issue])=>{
+      const n=count(rows,key);
+      return button(next(key),`<span class="glyph ${n?issue.tone:'green'}">${i(n?issue.icon:'ok')}</span><div class="grow"><b>${issue.long}</b><small>${({fail:'Policy requirement not met',error:'Intune evaluation failed',off:'Encryption reported off',stale:'Over 7 days or never'})[key]}</small></div><span class="n ${n?issue.tone:'dim'}">${n}</span>${i('right','sm')}`,'issue');
+    }).join('')}</section>`;
+}
+function enrollments(){
+  const values=s.tenant?Array.from({length:30},(_,j)=>j===16?1:0):[1,3,5,2,3,0,1,4,7,5,3,4,1,0,6,8,4,3,5,0,1,5,7,9,5,4,0,0,3,6];
+  const total=values.reduce((a,b)=>a+b,0);
+  const recent=values.slice(-7).reduce((a,b)=>a+b,0);
+  return `<section class="panel">${panelHead('Enrollments','',button('enrolled',`${total} in 30 days · ${recent} in 7 days `+i('right','sm'),'link'))}
+    <figure class="bars" role="img" aria-label="${total} enrollments between 28 November and 27 December">
+    ${values.map((v,j)=>`<div class="bar" style="height:${v*95/Math.max(...values)}%;${j<23?'opacity:.48':''}" title="${j<3?28+j+' Nov':j-2+' Dec'} · ${v} enrolled" data-count="${v}"></div>`).join('')}</figure>
+    <div class="axis"><span>28 Nov</span><span>5 Dec</span><span>12 Dec</span><span>19 Dec</span><span>27 Dec</span></div></section>`;
+}
+function recentActivity(full=false){
+  const events=s.tenant?[['JB','Reviewed encryption status','Juniper Works','09:15'],['AM','Created a compliance policy','Windows baseline','Yesterday']]:
+  [['AC','Updated compliance policy','Windows baseline','09:21'],['MP','Assigned an application','Company Portal · All users','08:54'],['JR','Edited a device group','Design workstations','08:12'],['RM','Updated an enrollment profile','Standard deployment','Yesterday'],['MP','Created a configuration profile','Laptop power settings','Yesterday']];
+  const list=events.slice(0,full?events.length:3).map(([a,event,subject,t])=>`<div class="event"><div class="mark">${a}</div><div class="grow"><b>${event}</b><small class="trunc">${subject}</small></div><time>${t}</time></div>`).join('');
+  return full?list:`<section class="panel">${panelHead('Recent activity','',button('activity','View log '+i('arrow','sm'),'link'))}<div class="activity">${list}</div></section>`;
+}
+function managedObjects(rows){
+  const descriptions={apps:'failed installs',catalog:'conflicts',config:'profile errors',compliance:'compliance issues'};
+  return `<section class="panel">${panelHead('Apps and policies','',button('browse','Browse settings '+i('arrow','sm'),'link'))}
+    ${['apps',...policyAreas].map(area=>{
+      const items=areaRows(area);
+      const affected=rows.filter(d=>items.some(o=>applies(o,d)&&problemStates.includes(outcome(o,d)))).length;
+      return button('area:'+area,`${i(areas[area][1])}<span class="grow"><b>${labelsForAreas[area]}</b><small>${num(affected)} ${affected===1?'device':'devices'} with ${descriptions[area]}</small></span><span class="stat">${items.length}</span>`,'metric');
+    }).join('')}</section>`;
+}
+function VariantA(rows){
+  return title("Overview",`${client().name} · Intune`,refresh()+button('devices','View devices '+i('arrow','sm'),'btn primary'))+notice()+
+    `<div class="dashboard">${metrics(rows)}${attention(rows)}${managedObjects(rows)}${platformMix(rows)}${enrollments()}${recentActivity()}</div>`;
+}
+
+function VariantB(rows){
+  const f=s.queue, x=issues[f], affected=rows.filter(d=>meets(d,f)).sort((a,b)=>rank(b)-rank(a)),n=affected.length;
+  const content=title(x.long,`${num(n)} ${n===1?'device':'devices'} · ${updated()} UTC`,refresh()+button(next(f),`Open ${n===1?'device':'devices'} ${i('arrow','sm')}`,'btn primary',n?'':'disabled'));
+  return `<div class="work review">${content}${notice()}<div class="stacked">
+    <div class="row muted wrap">${i(x.icon)}${x.desc}${button(next('attention'),`${num(count(rows,'attention'))} need attention across all categories`,'link end')}</div>
+    ${n?`<div class="breakdown">${systems.map(p=>{const v=mix(affected,p).length;return v?button(next(f,p.key),`${osLabel(p)}<b>${v}</b>`,'opill'):''}).join('')}
+    <span class="meta end">Showing ${Math.min(n,pageSize)} of ${n}</span></div>
+    <section class="panel toppanel">${table(affected.slice(0,pageSize),{preview:true})}</section>`:empty('Clean result',`There are no ${x.title.toLowerCase()} results for this client.`,'devices','All devices')}
+    <div class="row between wrap"><span class="meta">${x.next}</span>${button('activity',i('activity')+'Recent activity','link')}</div>
+  </div></div>`;
+}
+function band(rows){
+  const n=rows.length;
+  return `<span class="stackbar" aria-hidden="true">${[['ok','green'],['fail','red'],['error','amber'],['unknown','dim']].map(([f,c])=>{
+    const v=count(rows,f);
+    return v?`<span style="flex:${v};background:var(--${c})"></span>`:'';
+  }).join('')}</span>`;
+}
+function matrixRow(rows,p){
+  const os=p?.key||'all',n=rows.length,label=p?p.name:'All platforms';
+  const cell=(key,c)=>{
+    const value=count(rows,key);
+    return `<td>${button(next(key,os),num(value),`${value?c:'dim'} ${value&&c?'heat':''}`,`aria-label="${label}, ${labels[key]}, ${value}" style="--heat:${Math.min(25,7+value/n*135)}%"`)}</td>`;
+  };
+  return `<tr><td>${button(next('all',os),p?osLabel(p):'All platforms','')}</td>
+  ${cell('all','')}<td class="band">${button(next('ok',os),`${band(rows)}<small>${pct(count(rows,'ok'),n)} compliant</small>`,'','style="width:100%;text-align:left"')}</td>
+  ${cell('fail','red')}${cell('error','red')}${cell('stale','amber')}${cell('off','amber')}</tr>`;
+}
+function distribution(h,sub,rows,buckets,foot){
+  return `<section class="panel">${panelHead(h,sub)}
+    ${buckets.map(([key,label,color])=>{
+      const n=count(rows,key);
+      return button(next(key),`<span>${label}</span>${bar(n,rows.length,color)}<b>${num(n)}</b>${i('right','sm')}`,'rline');
+    }).join('')}<p class="note">${foot}</p></section>`;
+}
+function VariantC(rows){
+  const n=rows.length,known=count(rows,'reported'),totalAttention=count(rows,'attention');
+  const key=[['green','Compliant'],['red','Noncompliant'],['amber','Error'],['dim','Not evaluated']];
+  const summary=`<div class="summaryline">${[['all',num(n),'devices'],['attention',num(totalAttention),totalAttention===1?'needs attention':'need attention'],['ok',pct(count(rows,'ok'),n),'compliant']].map(([k,v,t])=>button(next(k),`<b>${v}</b><span class="meta">${n===1&&t==='devices'?'device':t}</span>`,'')).join('')}</div>`;
+  return `${title('Platform comparison',`${client().name} · Intune overview`,sourceButton()+ib('activity','activity','Recent activity')+refresh()+button('devices','All devices '+i('arrow','sm'),'btn primary'))}${notice()}
+    <div class="matrixhead">${summary}<div class="key">${key.map(([tone,label])=>`<span><b class="flag ${tone}"></b>${label}</span>`).join('')}</div></div>
+    <div class="stacked">
+    <section class="panel toppanel"><table aria-label="Client platform health" class="matrix">
+      <thead><tr><th>Platform</th><th>Devices</th><th class="band">Compliance</th><th>Noncompliant</th><th>Errors</th><th>Stale</th><th>Unencrypted</th></tr></thead>
+      <tbody>${systems.filter(p=>mix(rows,p).length).map(p=>matrixRow(mix(rows,p),p)).join('')}</tbody><tfoot>${matrixRow(rows,null)}</tfoot></table>
+      <div class="note row">${i('info','sm')}Select a number to open its device list. Stale and unencrypted devices may also have compliance issues.</div>
+    </section>
+    <div class="twins">
+    ${distribution('Last check-in','Time since the last Intune sync',rows,[['day','Under 24 hours','win'],['week','1 to 7 days','blue'],['ageing','8 to 30 days','amber'],['old','Over 30 days','red']],'Devices with no check-in for over 7 days are flagged as stale.')}
+    ${distribution('Encryption coverage',`${num(known)} of ${num(n)} devices reported a value`,rows,[['encrypted','Encrypted','green'],['off','Unencrypted','amber'],['missing','Not reported','dim']],`${pct(count(rows,'encrypted'),known)} of reporting devices are encrypted. Unknown values are excluded from this percentage.`)}
+    </div></div>`;
+}
+
+const pageSize=25;
+const groupSize=12;
+function relatedCount(d,section){
+  const assigned=linkedTo(d,section==='apps');
+  if(!assigned.length)return '<span class="dim">—</span>';
+  const results=assigned.map(o=>outcome(o,d));
+  const issues=results.filter(v=>problemStates.includes(v)).length;
+  const awaiting=results.filter(v=>['Pending','Awaiting report'].includes(v)).length;
+  const count=issues||awaiting, note=issues?(section==='apps'?'failed':issues===1?'issue':'issues'):'pending';
+  const text=count?`${count} ${note}`:num(assigned.length);
+  const label=`${d.name} · ${assigned.length} ${section} assigned${count?' · '+text:''}`;
+  return button(`inspect:${d.id}:${section}`,text,`counts ${issues?'red':awaiting?'amber':'accent'}`,`aria-label="${label}" title="${label}"`);
+}
+const selectedIds=rows=>rows.filter(d=>s.checked.has(d.id));
+const check=(id,label,checked)=>`<input type="checkbox" data-check="${id}" aria-label="${esc(label)}" ${checked?'checked':''}>`;
+const osVersion=d=>`${d.sys.name} ${d.version}`;
+function table(rows,{preview=false,inline=false}={}){
+  const head=(key,label)=>`<th class="${key}" ${!preview?`aria-sort="${s.order===key?(s.desc?'descending':'ascending'):'none'}"`:''}>${preview?label:button('sort:'+key,label+(s.order===key?i(s.desc?'down':'up','sm'):''),s.order===key?'sorted':'')}</th>`;
+  const selectedCount=selectedIds(rows).length;
+  const tick=preview?'':`<th class="tick">${check('page','Select the visible rows in this table',selectedCount===rows.length)}</th>`;
+  return `<table class="gridtable devicegrid ${preview?'noselect':''}" aria-label="Devices">
+    <thead><tr>${tick}${head('name','Device')}${head('owner','User')}${head('platform','Platform')}<th class="model">Model</th>${head('compliance',preview?'Also flagged':'Compliance')}${preview?'':'<th class="counts">Policies</th><th class="counts">Apps</th>'}${head('sync','Last check-in')}${head('encrypted','Encrypted')}<th class="arrow"></th></tr></thead>
+    <tbody>${rows.map(d=>{
+      const current=d.id===s.selected,action=preview?'investigate:':'inspect:';
+      const related=preview?Object.entries(issues).filter(([key])=>key!==s.queue&&meets(d,key)):[];
+      const sync=meets(d,'stale');
+      return `<tr class="item ${current?'current':''}" data-record="${d.id}" data-row="${action+d.id}">
+        ${preview?'':`<td class="tick">${check(d.id,'Select '+d.name,s.checked.has(d.id))}</td>`}
+        <td class="name">${button(action+d.id,`${deviceIcon(d)}<b>${d.name}</b>`,'',`title="${d.name} · ${d.model} · ${d.email}" ${inline?`aria-expanded="${current}"`:''}`)}</td>
+        <td class="owner" title="${d.email}">${d.user}</td>
+        <td class="platform" title="${osVersion(d)}">${d.sys.name}</td><td class="model">${d.model}</td>
+        <td class="compliance">${preview?related.map(([,v])=>`<span class="status ${v.tone}">${i(v.icon)}${v.title}</span>`).join(' ')||'<span class="dim">None</span>':badge(d)}</td>
+        ${preview?'':`<td class="counts">${relatedCount(d,'policies')}</td><td class="counts">${relatedCount(d,'apps')}</td>`}
+        <td class="sync ${sync?'amber':'muted'}" title="${record(d).lastSyncDateTime}">${sync?i('clock','sm')+' ':''}${relative(d)}</td>
+        <td class="encrypted ${d.enc===false?'amber':'muted'}">${d.enc===null?'Unknown':d.enc?'Yes':'No'}</td>
+        <td class="arrow">${i(inline?(current?'up':'down'):'right','sm')}</td></tr>
+        ${inline&&current?`<tr class="detail-row"><td colspan="11"><div class="subdetail">${detail(d)}</div></td></tr>`:''}`;
+    }).join('')}</tbody></table>`;
+}
+function pager(n,size=pageSize){
+  if(n<=size)return '';
+  const pages=Math.ceil(n/size),from=s.page*size;
+  return `<div class="pager"><span class="meta">${num(from+1)}–${num(Math.min(from+size,n))} of ${num(n)}</span><div class="row">
+  ${ib('page:-1','left','Previous page','',!s.page?'disabled':'')}<span class="meta">${s.page+1} / ${pages}</span>${ib('page:1','right','Next page','',s.page>=pages-1?'disabled':'')}</div></div>`;
+}
+function empty(title,desc,action='clear',label='Clear filters'){
+  return `<div class="empty">${i('search','lg')}<h2>${title}</h2><p>${desc}</p>${button(action,label,'btn')}</div>`;
+}
+function facts(items){
+  return `<dl class="kv">${items.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+}
+function controls(all,rows){
+  const scope=all.filter(d=>s.platform==='all'||s.platform===d.os);
+  const filters=['all','attention','fail','error','off','stale'];
+  if(!filters.includes(s.filter))filters.push(s.filter);
+  const chips=filters.map(f=>pill('filter:'+f,`${f==='all'?'All':labels[f]} <b>${num(count(scope,f))}</b>`,s.filter===f)).join('');
+  const select=(kind,list,value,label)=>`<select aria-label="${label}" id="${kind}">${list.map(([k,v])=>`<option value="${k}" ${value===k?'selected':''}>${v}</option>`).join('')}</select>`;
+  const platform=select('platform',[['all','All platforms'],...systems.filter(p=>mix(all,p).length).map(p=>[p.key,p.name])],s.platform,'Platform');
+  const sort=select('sort',[['attention','Issues first'],['name','Device name'],['owner','Assigned user'],['sync','Last check-in'],['compliance','Compliance'],['platform','Platform'],['encrypted','Encryption']],s.order,'Sort devices');
+  const hasFilter=s.search||s.filter!=='all'||s.platform!=='all'||(all.length===1&&s.searchOpen);
+  return `<div class="chips">${chips}</div>
+    <div class="filters"><label class="input">${i('search')}<input type="search" placeholder="Search device, user or model" id="search" aria-label="Search device, user or model" value="${esc(s.search)}"></label>
+    ${platform}${sort}${ib('reverse',s.desc?'down':'up',s.desc?'Sort ascending':'Sort descending','',s.order==='attention'?'disabled':'')}
+    ${hasFilter?button('clear','Reset','link'):''}</div>
+    ${s.checked.size?`<div class="results"><div class="meta" aria-live="polite">${num(s.checked.size)} selected</div>
+      <div class="tray">${button('deselect','Clear selection','link')}
+      ${s.checked.size!==rows.length?button('selectAll',`Select all ${num(rows.length)}`,'link'):''}
+      </div></div>`:''}`;
+}
+function masterDetail(rows){
+  const size=pageSize,start=s.page*size,part=rows.slice(start,start+size);
+  if(!part.some(d=>d.id===s.selected))s.selected=part[0].id;
+  const d=byid(s.selected);
+  return `<div class="inbox"><div class="list">
+    <div class="listheader row between">${button('selectPage','Select page','link')}<span class="meta">${num(rows.length)} devices</span></div>
+    ${part.map(v=>`<div class="deviceitem ${v.id===s.selected?'active':''}" data-row="inspect:${v.id}">${check(v.id,'Select '+v.name,s.checked.has(v.id))}
+      ${button('inspect:'+v.id,`<b>${v.name}</b><span class="trunc">${v.user}</span>`,'grow',`aria-current="${v.id===s.selected}" title="${v.email}"`)}
+      <span title="${states[v.status][0]}" class="${states[v.status][1]}">${i(states[v.status][2],'sm')}<span class="wideonly">${states[v.status][0]}</span></span></div>`).join('')}
+    ${pager(rows.length,size)}</div>${detail(d)}</div>`;
+}
+function grouped(rows){
+  const groups=systems.map(p=>[p,mix(rows,p)]).filter(([,list])=>list.length);
+  if(!s.expanded.size&&groups.length&&!s.collapsed)s.expanded.add(groups[0][0].key);
+  return groups.map(([p,list])=>{
+    const visible=s.spans[p.key]||groupSize,more=list.length-visible;
+    return `<details class="panel platform-group toppanel" data-group="${p.key}" ${s.expanded.has(p.key)?'open':''}>
+      <summary>${i('right','sm')}<b>${osLabel(p)}</b><span class="badge">${num(list.length)}</span>
+      ${band(list)}<span class="pstats meta"><span>${pct(count(list,'ok'),list.length)} compliant</span><span>${count(list,'stale')} stale</span><span>${count(list,'off')} unencrypted</span></span></summary>
+      ${table(list.slice(0,visible),{inline:true})}
+      ${more>0?`<div class="pager"><small>Showing ${visible} of ${num(list.length)}</small>${button('more:'+p.key,'Show '+Math.min(more,10)+' more '+i('down','sm'),'link')}</div>`:''}
+    </details>`;
+  }).join('');
+}
+function singleDevice(d){
+  const problems=Object.entries(issues).filter(([k])=>meets(d,k));
+  return `<div class="single">
+    <div class="panel pad">${detail(d)}</div>
+    <div class="stacked">
+      <section class="panel">${panelHead('Review this device',`${problems.length} issues · 1 managed device`)}
+        ${problems.map(([key,x])=>button('inspect:'+d.id,`<span class="glyph ${x.tone}">${i(x.icon)}</span><div class="grow"><b>${x.title}</b><small>${key==='stale'?relative(d)+' · Verify who still uses this device.':'Confirm the encryption policy covers this device.'}</small></div>${i('right','sm')}`,'issue')).join('')}
+      </section>
+      ${recentActivity()}
+    </div>
+  </div>`;
+}
+function devices(all){
+  const rows=filtered(),n=rows.length,size=pageSize;
+  s.page=Math.min(s.page,Math.max(0,Math.ceil(n/size)-1));
+  const desc=`${num(n)} of ${num(all.length)} · ${s.offline?'Saved inventory':'Intune'} · ${updated()} UTC`;
+  const single=s.variant==='A'&&all.length===1&&s.filter==='all'&&!s.search&&s.platform==='all'&&!s.searchOpen;
+  if(single)return title('Device overview',desc,button('home',i('back','sm')+'Client overview','btn'))+notice()+singleDevice(all[0]);
+  const header=title(isC()?'Devices by platform':isB()?'Device review':'All devices',desc,refresh()+button('export',i('download','sm')+(s.checked.size?`Export ${s.checked.size}`:'Export JSON'),'btn',n?'':'disabled'));
+  const list=!n?empty('No matching devices','Change the filters or search a different device.'):
+    isB()?masterDetail(rows):isC()?grouped(rows):`<section class="panel toppanel">${table(rows.slice(s.page*size,(s.page+1)*size))}${pager(n,size)}</section>`;
+  const body=`${header}${notice()}<div class="stacked devices">${controls(all,rows)}${list}</div>`;
+  return isB()?`<div class="work">${body}</div>`:body;
+}
+
+function deviceObjectRow(o,d){
+  const desc=o.area==='apps'?`${o.intent} · ${o.type} · ${o.version}`:`${sourceName(o)} · ${scopeText(o)}`;
+  return button(`object:${o.id}`,`${appIcon(o)}<span class="grow"><b>${o.name}</b><small>${desc}</small></span>${badgeFor(outcome(o,d))}${i('right','sm')}`,'assetline');
+}
+function devicePolicies(d,policies){
+  const pair=conflictPair(d);
+  return `<div class="inspectorbody">
+    ${pair.length?`<div class="clash"><div class="row red">${i('warning')}<b>1 setting conflict</b></div>
+    <p>Require Device Encryption has different values in two assigned policies.</p>
+    ${pair.map(o=>button(`object:${o.id}`,`<span>${o.name}</span><strong class="end">${o.settings['Require Device Encryption']}</strong>${i('right','sm')}`,'row comparelink')).join('')}</div>`:''}
+    <div class="headrow"><h3>Assigned policies</h3>${areaLink('catalog','Settings Catalog '+i('go','sm'))}</div>
+    <div class="relList">${policies.map(o=>deviceObjectRow(o,d)).join('')||'<p class="meta">No policies match this device.</p>'}</div>
+    <div class="row wrap">${areaLink('config','Device Configuration '+i('go','sm'))}${areaLink('compliance','Compliance '+i('go','sm'))}</div>
+    <small>Assignment indicates scope. The status is the last device report.</small>
+  </div>`;
+}
+function deviceApps(d,apps){
+  const managed=detailState.appView!=='detected';
+  const discovered=apps.filter(o=>outcome(o,d)==='Installed').map(o=>[o.name,o.publisher,o.version]);
+  discovered.push(d.os==='win'?['7-Zip','Igor Pavlov','24.09']:['Authenticator','Microsoft','6.8'],['Firefox','Mozilla','143.0']);
+  return `<div class="inspectorbody">
+    <div class="headrow"><div class="segments">
+      ${pill(`appmode:managed:${d.id}`,`Managed apps · ${apps.length}`,managed,'seg')}
+      ${pill(`appmode:detected:${d.id}`,`Detected apps · ${discovered.length}`,!managed,'seg')}
+    </div>${areaLink('apps','All tenant apps '+i('go','sm'))}</div>
+    <small>${managed?'Intune assignment intent, version and latest install result.':'Software found on this device. Detection alone does not establish an Intune assignment.'}</small>
+    <div class="relList">${managed?apps.map(o=>deviceObjectRow(o,d)).join('')||'<p class="meta">No apps assigned.</p>':discovered.map(([name,publisher,version])=>`<div class="assetline">${i('package')}<span class="grow"><b>${name}</b><small>${publisher}</small></span><span class="meta">${version}</span></div>`).join('')}</div>
+  </div>`;
+}
+function recovery(d){
+  const secret=(key,title,note,caption,icon)=>`<section class="secrets" id="block-${key}">
+    <div class="row"><span class="glyph accent">${i(icon)}</span><h3>${title}</h3></div>
+    <p>${note}</p><div class="row between wrap"><code>•••• •••• ••••</code><div class="row">
+      ${key==='laps'?actionButton('rotate',d,'Rotate','recycle','btn mini'):''}
+      ${button(`cmd:${key}:${d.id}`,`${i('eye','sm')}${caption}`,'btn mini')}
+    </div></div></section>`;
+  return `<div class="inspectorbody"><div class="row meta">${i('shield')} Sample values stay hidden until confirmed. No credentials are retrieved or exported.</div>
+    ${secret('laps','Windows LAPS','Local admin · Last backup 14 Dec · Next rotation 13 Jan','Reveal password','key')}
+    ${secret('bitlocker','BitLocker recovery','OS volume · Key ID DEMO-'+String(numberOf(d)).padStart(4,'0')+' · Backed up 11 Nov'+(d.enc===false?'. Historical backup only. Encryption is currently reported as off.':''),'Reveal key','lock')}
+    ${readOnly()?'<small>Read-only access. Rotation and other device changes are disabled.</small>':''}
+  </div>`;
+}
+function groupsFor(d){
+  return [['All '+d.sys.name+' devices','Device','Dynamic'],...(inPilot(d)?[['Design lab','Device','Assigned']]:[]),[client().name+' staff','Primary user','Assigned']];
+}
+function otherSection(d,active,policies){
+  if(active==='groups')return `<div class="inspectorbody"><div class="headrow"><h3>Entra group membership</h3><span class="meta">${groupsFor(d).length} groups</span></div>
+    <div class="relList">${groupsFor(d).map(([name,who,kind])=>`<div class="assetline">${i('group')}<div class="grow"><b>${name}</b><small>${who} · ${kind}</small></div><small>${policies.filter(p=>scopeText(p)===name).length} policies</small></div>`).join('')}</div>
+    ${button(`tab:policies:${d.id}`,'See assigned policies '+i('arrow','sm'),'link')}</div>`;
+  if(active==='packs'){
+    const checks=policies.filter(o=>o.area!=='compliance'&&o.scope!=='pilot');
+    return `<div class="inspectorbody"><div><h3>${d.sys.name} starter pack</h3><small>Sample comparison of tenant configuration with local pack values.</small></div>
+    <div class="relList">${checks.map(o=>button(`object:${o.id}`,`${i('package')}<span class="grow"><b>${o.name}</b><small>${Object.keys(o.settings).length} configured settings</small></span>${badgeFor(o.pending||outcome(o,d)==='Conflict'?'Review':'Match')}${i('right','sm')}`,'assetline')).join('')||'<p class="meta">No profiles in scope.</p>'}</div>
+    <small>A configuration match does not establish successful deployment to this device.</small></div>`;
+  }
+  const events=actionLog.filter(e=>e.device===d.id);
+  return `<div class="inspectorbody"><h3>Device actions</h3><small>Simulations only. No command is sent to Intune.</small><div class="relList">
+    ${events.map(e=>`<div class="assetline">${i(e.icon)}<div class="grow"><b>${e.name}</b><small>${e.result} · Jordan Reed</small></div><small>${e.time} UTC</small></div>`).join('')||'<div class="assetline muted">No actions in this preview session.</div>'}</div>
+    ${button('commands:'+d.id,'View device actions '+i('arrow','sm'),'link')}</div>`;
+}
+function hardware(d){
+  const serial=`DEMO-${d.name.slice(3)}`;
+  return `<details class="hardware"><summary>${i('screen')} Hardware and enrollment ${i('down','sm')}</summary>
+    ${facts([['Serial number',serial],['Ownership','Corporate'],['Management','Microsoft Intune'],['Entra device ID','sample-'+d.id],['Enrollment profile',d.os==='win'?'Standard deployment':'Corporate enrollment'],['Enrolled','17 Oct 2026']])}
+  </details>`;
+}
+function deviceSummary(d,policies,apps){
+  const stamp=new Date(record(d).lastSyncDateTime).toLocaleString('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  const conflicts=conflictPair(d).length>0, failed=apps.filter(o=>outcome(o,d)==='Failed').length;
+  const recent=actionLog.find(e=>e.device===d.id);
+  const summaryLink=(section,key,n,message,problem)=>button(`tab:${section}:${d.id}`,`<span class="glyph ${problem?'amber':'accent'}">${i(key)}</span><span class="grow"><b>${n}</b><small>${message}</small></span>${i('right','sm')}`,'relcard');
+  return `<div class="inspectorbody">
+    ${recent?button(`tab:activity:${d.id}`,`${i('activity')}<span>${recent.name} · ${recent.result}</span>${i('right','sm')}`,'sessionevent'):''}
+    <div class="checks">
+      <div><small>Compliance</small><b class="${states[d.status][1]}">${states[d.status][0]}</b></div>
+      <div><small>Encryption</small><b class="${d.enc===null?'dim':d.enc?'green':'amber'}">${d.enc===null?'Unreported':d.enc?'Encrypted':'Off'}</b></div>
+      <div><small>Last check-in</small><b class="${meets(d,'stale')?'amber':''}">${relative(d)}</b></div>
+    </div>
+    <div class="relcards">
+      ${summaryLink('policies','catalog',`${policies.length} policies`,conflicts?'1 setting conflict':`${policies.filter(o=>['Succeeded','Compliant'].includes(outcome(o,d))).length} successful`,conflicts)}
+      ${summaryLink('apps','apps',`${apps.length} managed apps`,failed?`${failed} failed install`:`${apps.filter(o=>outcome(o,d)==='Installed').length} installed`,failed)}
+    </div>
+    <div><h3>Device information</h3>
+    ${facts([['Assigned user',d.user],['Account',d.email],['Operating system',osVersion(d)],['Last check-in',stamp+' UTC'],['Device ID',`<code>${d.id}</code>`]])}</div>
+    ${hardware(d)}
+  </div>`;
+}
+function detail(d){
+  const active=effectiveTab(d), win=d.os==='win';
+  const policies=linkedTo(d,false),apps=linkedTo(d,true);
+  const tabs=[['overview','Details'],['policies',`Policies ${policies.length}`],['apps',`Apps ${apps.length}`],...(win?[['recovery','Recovery']]:[]),['groups','Groups'],['packs','Policy packs'],['activity','Activity']];
+  const content=active==='overview'?deviceSummary(d,policies,apps):
+    active==='policies'?devicePolicies(d,policies):active==='apps'?deviceApps(d,apps):
+    active==='recovery'?recovery(d):otherSection(d,active,policies);
+  return `<section class="detail" data-device="${d.id}" aria-label="Device details">
+    <div class="dhead"><span class="mark">${i(d.sys.icon,'lg')}</span><div class="grow"><h2>${d.name}</h2><p>${d.model} · ${client().name}</p></div>
+      ${ib('deviceRefresh:'+d.id,'refresh','Refresh this device')}</div>
+    <div class="actionstrip">
+      ${actionButton('sync',d,'Sync','refresh','btn primary')}
+      ${win?button('jump:laps:'+d.id,i('key','sm')+'LAPS','btn')+button('jump:bitlocker:'+d.id,i('lock','sm')+'BitLocker','btn'):''}
+      ${button('commands:'+d.id,'Actions '+i('down','sm'),'btn')}
+      ${actionButton('wipe',d,'Reset / Wipe','recycle','btn sensitive')}
+    </div>
+    ${readOnly()?'<small class="readonlyline">Read only · Device changes are disabled.</small>':''}
+    <div class="inspectorTabs" aria-label="Device sections">${tabs.map(([k,label])=>pill(`tab:${k}:${d.id}`,label,k===active,'subtab')).join('')}</div>
+    ${content}
+    <div class="foot">
+      ${button('raw:'+d.id,i('code','sm')+'Raw JSON','btn mini')}
+      ${button('download:'+d.id,i('download','sm')+'Export','btn mini')}
+      ${actionButton('delete',d,'Delete','trash','btn mini sensitive')}
+      <span class="meta">${s.refreshed[d.id]||updated()} UTC</span>
+    </div>
+  </section>`;
+}
+
+const systemFilter=os=>button(`os:${os}`,os==='all'?'All platforms':osName(os),`chip ${listState.os===os?'active':''}`,`aria-pressed="${listState.os===os}"`);
+function goArea(area,browse=false){
+  if(!hasPage(area))return;
+  if(modal.open)modal.close();
+  closePrompt();
+  s.tab=area;s.checked.clear();s.selected=null;listState=controlsState();listState.browse=browse;
+  render();
+}
+function tenantRows(){
+  const term=listState.term.trim().toLowerCase();
+  return areaRows().filter(o=>(listState.os==='all'||o.os===listState.os)&&(listState.kind==='all'||o.type===listState.kind)&&
+    (!term||[o.name,o.publisher,o.type,osName(o.os),scopeText(o),...Object.keys(o.settings||{})].join(' ').toLowerCase().includes(term)));
+}
+const problemStates=['Failed','Error','Noncompliant','Conflict'];
+const waitingStates=['Pending','Available','Not evaluated','Awaiting report'];
+function tenantMetrics(o){
+  const devices=relatedDevices(o),results=devices.map(d=>outcome(o,d));
+  const count=state=>results.filter(v=>v===state).length;
+  const issues=problemStates.filter(state=>results.includes(state)),other=waitingStates.filter(state=>results.includes(state));
+  const bad=issues.reduce((n,state)=>n+count(state),0),waiting=other.reduce((n,state)=>n+count(state),0);
+  return {n:devices.length,good:devices.length-bad-waiting,bad,issues,waiting,other,results,devices,count};
+}
+function tenantRow(o){
+  const app=o.area==='apps',m=tenantMetrics(o);
+  const report=(text,filter,tone,label)=>button('reports:'+o.id+(filter?':'+filter:''),text,'reportcount '+tone,`aria-label="${o.name} · ${label}" title="${label}"`);
+  const issues=m.issues.map(state=>report(num(m.count(state))+(app?'':' '+state.toLowerCase()+(m.count(state)>1&&state!=='Noncompliant'?'s':'')),state,'red',`${m.count(state)} ${state.toLowerCase()}`)).join(' · ');
+  const waiting=m.other.map(state=>report(`${num(m.count(state))} ${state==='Awaiting report'?'pending':state.toLowerCase()}`,state,'muted',state)).join(' ');
+  const none='<span class="dim">—</span>';
+  return `<tr data-row="object:${o.id}" class="item">
+    <td class="tick">${objectTick(o.id,o.name,listState.chosen.has(o.id))}</td>
+    <td class="assetname">${button('object:'+o.id,`${appIcon(o)}<b class="trunc">${o.name}</b>`,'row',`title="${o.name} · ${app?o.publisher+' '+o.version:o.type}"`)}</td>
+    ${app?`<td class="publisher">${o.publisher}</td><td class="version">${o.version}</td>`:''}
+    <td class="resource-os">${osName(o.os)}</td><td class="resource-kind" title="${o.type}">${o.type}</td>
+    ${app?'':`<td class="settingCount">${Object.keys(o.settings).length}</td>`}
+    <td class="resource-assignment" title="${scopeText(o)}">${o.scope==='none'?'<span class="dim">Unassigned</span>':app?o.intent:scopeText(o)}</td>
+    <td class="resource-result">${m.n?report(`${num(m.good)} / ${num(m.n)}`,'','accent',`View results for ${m.n} devices`):none}</td>
+    <td class="failed">${issues||none}</td>
+    <td class="outstanding">${waiting||none}</td>
+    <td class="date">${o.modified}</td>
+    <td class="arrow">${ib('drop:'+o.id,'trash','Delete '+o.name,'flat sensitive',readOnly()?'disabled':'')}</td>
+  </tr>`;
+}
+function objectTick(id,label,checked){
+  return `<input type="checkbox" data-object-check="${id}" aria-label="${esc('Select '+label)}" ${checked?'checked':''}>`;
+}
+function tenantTable(rows){
+  const app=s.tab==='apps',total=rows.length,chosen=listState.chosen.size;
+  if(!total)return empty('No matching results','Try a different platform, search or type.','resetarea','Reset filters');
+  return `${chosen?`<div class="row wrap"><strong>${chosen} selected</strong>${button('uncheck','Clear selection','link')}${button('assign:bulk','Edit assignments','btn mini',readOnly()?'disabled':'')}${button('objectExport:bulk','Export selected','btn mini')}</div>`:''}
+    <div class="panel toppanel"><table class="gridtable objects ${app?'apps':'policies'}" aria-label="${areas[s.tab][0]}">
+      <thead><tr><th class="tick">${objectTick('all','all filtered rows',chosen===total)}</th>
+      <th class="assetname">${app?'App':s.tab==='config'?'Profile':'Policy'}</th>
+      ${app?'<th class="publisher">Publisher</th><th class="version">Version</th>':''}
+      <th class="resource-os">Platform</th><th class="resource-kind">Type</th>
+      ${app?'':'<th class="settingCount">Settings</th>'}<th class="resource-assignment">${app?'Intent':'Assignment'}</th>
+      <th class="resource-result">${app?'Installed':s.tab==='compliance'?'Compliant':'Succeeded'}</th><th class="failed">${app?'Failed':'Issues'}</th>
+      <th class="outstanding">Outstanding</th><th class="date">Modified</th><th class="arrow"></th></tr></thead>
+      <tbody>${rows.map(tenantRow).join('')}</tbody></table></div>`;
+}
+function settingIndex(rows){
+  const labels=[...new Set(rows.flatMap(o=>Object.keys(o.settings)))];
+  return `<section class="panel toppanel">${panelHead('Configured settings','Select a policy to inspect or change its value.')}
+    ${labels.map(key=>{
+      const policies=rows.filter(o=>Object.hasOwn(o.settings,key));
+      return `<div class="indexrow"><div><b>${key}</b><small>${policies[0].type} · ${policies.length} ${policies.length===1?'policy':'policies'}</small></div>
+        <div>${policies.map(o=>button('object:'+o.id,`<span>${o.name}</span><b class="end">${esc(o.settings[key])}</b>${i('right','sm')}`,'row comparelink')).join('')}</div></div>`;
+    }).join('')||empty('No settings found','Try searching for encryption or password.','resetarea','Clear filters')}</section>`;
+}
+function folderPage(){
+  const side=(label,names,source)=>`<section class="panel toppanel">${panelHead(label,source)}
+    ${names.map(([name,version,format])=>button('package:'+name,`<span class="glyph accent">${i('package')}</span><span class="grow"><b>${name}</b><small>${format} · ${version}</small></span>${i('right','sm')}`,'assetline')).join('')||'<p class="note">No local client folder linked.</p>'}</section>`;
+  return `<div class="resource">${title('Local application catalog',areas.library[2],areaLink('apps','All tenant apps '+i('arrow','sm'),'btn'),'Library')}
+    <div class="twins">${side('Client catalog',s.tenant?[]:[['Studio tools','2.4','Win32'],['Creative fonts','3.0','Win32']],client().folder||'No client folder')}${side('Global Folder',[['Acrobat Reader','25.1','Win32'],['Visual Studio Code','1.106','Win32'],['Zoom Workplace','6.5','macOS PKG']],'Available across clients')}</div>
+    <p class="note">Local packages are separate from apps deployed to ${client().name}. File access is simulated.</p></div>`;
+}
+function tenantPage(){
+  if(s.tab==='library')return folderPage();
+  const [name]=areas[s.tab],app=s.tab==='apps',rows=tenantRows(),all=areaRows();
+  const types=[...new Set(all.map(o=>o.type))];
+  const action=app?areaLink('library',i('folder','sm')+'Local catalog','btn'):s.tab==='catalog'?button('browsetoggle',i('search','sm')+(listState.browse?'Policy list':'Browse settings'),'btn'):'';
+  const stamp=lastRead.get(client().short+s.tab)||'09:42';
+  const count=`${rows.length} of ${all.length} · Intune · ${stamp} UTC`;
+  const header=title(name,count,action+button('areaRefresh',i('refresh','sm')+'Refresh','btn')+button('objectExport:all',i('download','sm')+'Export JSON','btn',rows.length?'':'disabled'));
+  return `<div class="resource">${header}<div class="stacked">
+    <div class="filters"><div class="chips">${systemFilter('all')}${systems.filter(p=>all.some(o=>o.os===p.key)).map(p=>systemFilter(p.key)).join('')}</div>
+    <label class="input">${i('search','sm')}<input aria-label="Search ${name}" id="tenantSearch" type="search" placeholder="${app?'Search app, publisher or type':'Search name, setting or assignment'}" value="${esc(listState.term)}"></label>
+    <select id="objectType" aria-label="Filter by type"><option value="all">All types</option>${types.map(t=>`<option ${listState.kind===t?'selected':''}>${t}</option>`).join('')}</select>
+    ${listState.term||listState.kind!=='all'||listState.os!=='all'?button('resetarea','Reset','link'):''}
+    </div>${listState.browse?settingIndex(rows):tenantTable(rows)}</div></div>`;
+}
+function settingsDetail(o){
+  if(o.area==='apps'){
+    return `<div><h3>Application details</h3>${facts([['Publisher',o.publisher],['Version',o.version],['Platform',osName(o.os)],['App type',o.type],['Install intent',o.intent],['Last modified',o.modified]])}</div>`;
+  }
+  const others=objects().filter(p=>p.id!==o.id&&p.os===o.os&&p.area===o.area&&p.scope!=='none'&&o.scope!=='none');
+  return `<div><div class="headrow"><h3>Configured settings</h3>${button('edit:'+o.id,i('edit','sm')+'Edit settings','btn mini',readOnly()?'disabled':'')}</div>
+    <div class="relList">${Object.entries(o.settings).map(([k,v])=>`<div class="assetline"><div class="grow"><b>${k}</b><small>${o.type}</small></div><b>${esc(v)}</b></div>`).join('')}</div></div>
+    ${others.filter(p=>Object.keys(p.settings).some(k=>Object.hasOwn(o.settings,k)&&p.settings[k]!==o.settings[k])).map(p=>`<div class="clash"><strong class="red">Different value in another policy</strong>${button('object:'+p.id,`<span>${p.name}</span><b class="end">${esc(p.settings[Object.keys(o.settings)[0]])}</b>${i('right','sm')}`,'row comparelink')}</div>`).join('')}`;
+}
+function reportList(o,metrics){
+  const types=[...new Set(metrics.results)];
+  const selected=objectState.status;
+  const list=metrics.devices.filter(d=>selected==='all'||outcome(o,d)===selected);
+  return `<div class="stacked"><div class="chips">${['all',...types].map(t=>pill('result:'+t,`${t==='all'?'All':t} <b>${t==='all'?metrics.n:metrics.results.filter(v=>v===t).length}</b>`,selected===t)).join('')}</div>
+    <div class="relList">${list.slice(0,objectState.limit).map(d=>button('related:'+d.id,`${deviceIcon(d)}<span class="grow"><b>${d.name}</b><small>${d.user} · ${relative(d)}</small></span>${badgeFor(outcome(o,d))}${i('right','sm')}`,'assetline')).join('')||'<p class="note">No device results for this assignment.</p>'}</div>
+    ${list.length>objectState.limit?button('moreresults',`Show ${Math.min(12,list.length-objectState.limit)} more devices`,'link'):''}</div>`;
+}
+function objectDetail(o){
+  const app=o.area==='apps',m=tenantMetrics(o),section=objectState.section;
+  const d=byid(objectState.device);
+  const status=app?'Installed':o.area==='compliance'?'Compliant':'Succeeded';
+  const tiles=[['Devices',m.n,''],[status,m.good,'green'],[app?'Failed':'Issues',m.bad,m.bad?'red':''],[m.other[0]||'Pending',m.waiting,'dim']];
+  return `<section class="detail object-detail">
+    <div class="dhead">${appIcon(o)}<div class="grow"><h2>${o.name}</h2><p>${o.type} · ${osName(o.os)} · ${client().name}</p></div>${ib('objectRefresh','refresh','Refresh this object')}</div>
+    <div class="row between wrap"><div class="meta">${o.scope==='none'?'Unassigned':scopeText(o)}</div>${areaLink(o.area,areas[o.area][0]+' '+i('go','sm'))}</div>
+    ${d&&applies(o,d)?`<div class="row current-result">${deviceIcon(d)}<b>${d.name}</b><span class="muted">${app?o.intent:'Device result'}</span><span class="end">${badgeFor(outcome(o,d))}</span></div><h3>Tenant totals</h3>`:''}
+    <div class="tallies">${tiles.map(([t,n,c])=>`<div><b class="${c}">${num(n)}</b><small>${t}</small></div>`).join('')}</div>
+    <div class="inspectorTabs">${[['info',app?'App details':'Settings'],['assignment','Assignments'],['results','Device status']].map(([k,t])=>pill('assetTab:'+k,t,section===k,'subtab')).join('')}</div>
+    <div class="inspectorbody">
+    ${o.pending?'<div class="alert">Preview changes saved. Device reports are pending.</div>':''}
+    ${section==='results'?reportList(o,m):section==='assignment'?`<div class="headrow"><h3>Assignment scope</h3>${button('assign:'+o.id,'Edit assignment','btn mini',readOnly()?'disabled':'')}</div>
+      ${facts([['Target',scopeText(o)],['Devices',num(m.n)],['Platform',osName(o.os)],...(app?[['Install intent',o.intent]]:[])])}
+      ${button('assetTab:results','View device results '+i('arrow','sm'),'link')}`:settingsDetail(o)}
+    </div>
+    <div class="foot">${button('objectRaw:'+o.id,i('code','sm')+'Raw JSON','btn mini')}${button('objectExport:'+o.id,i('download','sm')+'Export','btn mini')}${button('drop:'+o.id,i('trash','sm')+'Delete','btn mini sensitive',readOnly()?'disabled':'')}<span class="meta">${lastRead.get(o.id)||lastRead.get(client().short+o.area)||'09:42'} UTC</span></div>
+  </section>`;
+}
+
+const commands={
+  sync:['Sync','refresh','Request a fresh device check-in. The current inventory remains visible until a new report arrives.'],
+  reboot:['Reboot','power','Queue a restart. Unsaved work on the device may be lost.'],
+  lock:['Remote lock','lock','Lock this device remotely. Availability depends on platform support.'],
+  remediate:['Run remediation','config','Select a remediation to run on this device.'],
+  diagnostics:['Collect diagnostics','activity','Request a diagnostic package for this device.'],
+  rotate:['Rotate LAPS password','recycle','Request a new local administrator password at the next check-in.'],
+  laps:['Reveal LAPS password','key','A real credential read would be audited in Entra. This shows a placeholder for 20 seconds.'],
+  bitlocker:['Reveal BitLocker recovery key','lock','A real recovery key read would be audited in Entra. This shows a placeholder for 20 seconds.'],
+  retire:['Retire','user','Remove company data and management from this device. Personal data is retained.'],
+  wipe:['Factory reset (Wipe)','recycle','A factory wipe erases apps, personal files and settings. The wipe cannot be undone from Axis.'],
+  delete:['Delete from Intune','trash','Remove the management record from the sample inventory. This leaves the device data intact.']
+};
+const sensitive=key=>['retire','wipe','delete'].includes(key);
+const reveal=key=>key==='laps'||key==='bitlocker';
+function actionButton(key,d,label,icon,cls='btn'){
+  return button(`cmd:${key}:${d.id}`,`${i(icon,'sm')}${label}`,cls,readOnly()?'disabled title="Read-only access"':`title="${commands[key][0]}"`);
+}
+let hideTimer;
+function promptBox(title,body){
+  clearTimeout(hideTimer);
+  extraDialog.innerHTML=`<div class="modalhead"><h2 id="extraTitle">${title}</h2>${ib('dismiss','close','Close','flat')}</div><div class="modalbody stacked">${body}</div>`;
+  if(!extraDialog.open)extraDialog.showModal();
+  extraDialog.scrollTop=0;
+  extraDialog.querySelector('button').focus({preventScroll:true});
+}
+function closePrompt(){
+  clearTimeout(hideTimer);
+  if(extraDialog.open)extraDialog.close();
+  extraDialog.replaceChildren();
+}
+extraDialog.addEventListener('cancel',e=>{e.preventDefault();closePrompt()});
+extraDialog.addEventListener('click',e=>{
+  if(e.target===extraDialog){
+    const r=extraDialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closePrompt();
+  }
+});
+const targetInfo=d=>`<div class="row target">${clMark()}<div><b>${d.name}</b><small>${client().name} · ${d.sys.name} · ${client().access}</small></div></div>`;
+function commandList(d){
+  const keys=['sync','reboot',...(d.os==='win'?['remediate','diagnostics','rotate']:['lock']),'retire','wipe','delete'];
+  promptBox('Device actions',`${targetInfo(d)}${readOnly()?'<div class="meta">Switch to the Harbour Studio sample to try actions with write access.</div>':''}
+    <div class="relList">${keys.map(key=>{
+      const [name,icon,desc]=commands[key];
+      return button(`cmd:${key}:${d.id}`,`${i(icon)}<span class="grow"><b>${name}</b>${sensitive(key)?`<small>${desc}</small>`:''}</span>${i('right','sm')}`,
+        `assetline ${sensitive(key)?'danger':''}`,readOnly()?'disabled':'');
+    }).join('')}</div>
+    <small>All actions run only inside this offline preview.</small>`);
+}
+function confirmCommand(key,d){
+  if(!d||!Object.hasOwn(commands,key)||readOnly()&&!reveal(key))return;
+  if(reveal(key)&&d.os!=='win')return;
+  const [label,icon,desc]=commands[key];
+  const guard=sensitive(key)?`<label class="typed">Type <strong>${d.name}</strong> to confirm
+    <input class="input" id="confirmName" autocomplete="off" data-required="${d.name}" spellcheck="false"></label>`:'';
+  const pick=key==='remediate'?`<label class="typed">Remediation<select id="remedy"><option>Repair Company Portal</option><option>Check disk space</option></select></label>`:'';
+  promptBox(label+'?',`${targetInfo(d)}<p>${desc}</p>${pick}${guard}
+    <small>Preview only · No request will be sent to Microsoft Graph.</small>
+    <div class="row wrap between">${button('dismiss','Cancel','btn')}${button(`applycmd:${key}:${d.id}`,i(icon,'sm')+(reveal(key)?'Show sample':`Simulate ${key==='wipe'?'wipe':label.toLowerCase()}`),sensitive(key)?'btn destructive':'btn primary',guard?'disabled id="applyConfirm"':'')}</div>`);
+}
+function simulateCommand(key,d){
+  if(!d||!Object.hasOwn(commands,key)||readOnly()&&!reveal(key))return;
+  if(sensitive(key)&&$('#confirmName')?.value!==d.name)return;
+  if(reveal(key)&&d.os!=='win')return;
+  const [name,icon]=commands[key];
+  const chosen=$('#remedy')?.value;
+  actionLog.unshift({device:d.id,name:chosen||name,icon,result:reveal(key)?'Sample viewed':'Simulated request',time:nextTime()});
+  if(reveal(key)){
+    promptBox(name,`${targetInfo(d)}<small>This placeholder hides after 20 seconds or when closed.</small>
+      <code class="placeholder">${key==='laps'?'SAMPLE · LAPS PASSWORD':'SAMPLE · BITLOCKER RECOVERY KEY'}</code>
+      ${button('dismiss','Hide now','btn primary')}`);
+    hideTimer=setTimeout(closePrompt,20000);
+    return;
+  }
+  closePrompt();
+  if(key==='delete'){
+    if(modal.open)modal.close();
+    s.removed.add(d.id);s.checked.delete(d.id);s.selected=null;
+    if(hasPage(s.tab))listState.chosen.clear();
+    render(true);toast('Sample Intune record removed');return;
+  }
+  setDetail(d,'activity');
+}
+function openSheet(kind,id,remember=false){
+  const device=kind==='object'&&remember
+    ?(modal.open&&modalKind==='inspect'?modalId:root.querySelector('.detail[data-device]')?.dataset.device)
+    :null;
+  if(remember&&modal.open&&['inspect','object'].includes(modalKind)){
+    historyStack.push({kind:modalKind,id:modalId,detail:{...detailState},object:{...objectState},scroll:modal.scrollTop});
+  }else if(!remember)historyStack=[];
+  modalKind=kind;modalId=id;
+  if(kind==='object')objectState={id,device,section:'info',status:'all',limit:6};
+  if(kind==='inspect'&&detailState.id!==id)detailState={id,section:'overview',appView:'managed'};
+  paintSheet();
+}
+function paintSheet(keep=false){
+  const d=byid(modalId),o=lookup(modalId),oldScroll=modal.scrollTop;
+  const device=modalKind==='inspect';
+  if(device?!d:!o)return;
+  const previous=historyStack.at(-1);
+  const back=previous?button('sheetback',`${i('back','sm')} Back to ${previous.kind==='inspect'?'device':previous.object.id&&lookup(previous.id)?.area==='apps'?'app':'policy'}`,'link sheetback'):'';
+  dialog(device?'Device details':areas[o.area][0],back+(device?detail(d):objectDetail(o)),true);
+  modal.classList.add('inspector');
+  if(keep)modal.scrollTop=oldScroll;
+}
+function goBackSheet(){
+  const prev=historyStack.pop();
+  if(!prev){modal.close();return}
+  modalKind=prev.kind;modalId=prev.id;detailState=prev.detail;objectState=prev.object;
+  paintSheet();modal.scrollTop=prev.scroll;
+}
+function setDetail(d,section,mode='managed'){
+  detailState={id:d.id,section,appView:mode};
+  if(modal.open&&modalKind==='inspect'&&modalId===d.id)paintSheet(true);
+  else render(true);
+  const holder=modal.open?modal:root;
+  const tab=holder.querySelector('.detail .subtab.active');
+  if(tab){
+    tab.focus({preventScroll:true});
+    const pos=tab.getBoundingClientRect();
+    if(pos.top<65||pos.bottom>innerHeight-90)tab.scrollIntoView({block:'center'});
+  }
+}
+function showRaw(name,record,action){
+  promptBox('Raw JSON',`<small>${client().name} · ${name} · Sample data</small><pre class="raw">${esc(JSON.stringify(record,null,2))}</pre>
+    <div class="row between">${button('dismiss','Back','btn')}${button(action,i('download','sm')+'Export JSON','btn primary')}</div>`);
+}
+function exportRecords(rows,filename){
+  if(!rows.length)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download=client().short+'-sample-'+filename+'.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+function selectedObjects(arg){
+  if(arg==='all')return tenantRows();
+  if(arg==='bulk')return tenantRows().filter(o=>listState.chosen.has(o.id));
+  return [lookup(arg)].filter(Boolean);
+}
+function updateObjectView(){
+  closePrompt();render(true);
+  if(modal.open&&modalKind==='object')paintSheet();
+}
+function editScope(arg){
+  const rows=selectedObjects(arg);
+  if(readOnly()||!rows.length)return;
+  const selected=rows.length===1?rows[0].scope:'';
+  const windows=rows.every(o=>o.os==='win')&&!s.tenant;
+  const app=rows.every(o=>o.area==='apps');
+  const opts=[['all','All devices on each matching platform'],...(windows?[['pilot','Design lab · Windows']]:[]),['none','Remove assignment']];
+  const choices=opts.map(([v,label])=>`<option value="${v}" ${v===selected?'selected':''}>${label}</option>`).join('');
+  promptBox('Edit assignments',`<small>${client().name} · ${rows.length} selected</small>
+    <div class="editlist">${rows.map(o=>`<div class="row between"><b>${o.name}</b><small>${scopeText(o)}</small></div>`).join('')}</div>
+    <label class="typed">Replace assignment with<select id="scopeChoice"><option value="">Choose a target</option>${choices}</select></label>
+    ${app?`<label class="typed">Install intent<select id="intentChoice"><option value="">Keep current intent</option><option>Required</option><option>Available</option></select></label>`:''}
+    <small>Sample data only. Newly assigned apps default to Available unless you choose Required.</small>
+    <div class="row between">${button('dismiss','Cancel','btn')}${button(`saveScope:${arg}`,'Apply to preview','btn primary')}</div>`);
+}
+function saveScope(arg){
+  const scope=$('#scopeChoice')?.value,intent=$('#intentChoice')?.value;
+  if(readOnly()||!scope)return $('#scopeChoice')?.focus();
+  for(const o of selectedObjects(arg)){
+    const nextIntent=scope==='none'?'Unassigned':intent||(o.intent==='Unassigned'?'Available':o.intent);
+    if(scope===o.scope&&(o.area!=='apps'||nextIntent===o.intent))continue;
+    o.scope=scope;
+    if(o.area==='apps')o.intent=nextIntent;
+    o.pending=scope!=='none';o.modified='27 Dec';
+  }
+  listState.chosen.clear();updateObjectView();
+}
+function editSettings(o){
+  if(readOnly()||!o?.settings)return;
+  const fields=Object.entries(o.settings).map(([k,value],idx)=>{
+    const pair=[['Enabled','Disabled'],['Required','Not configured'],['Yes','No'],['Allow','Block'],['5','10','15','30']].find(v=>v.includes(value));
+    return `<label class="typed">${k}${pair?`<select id="field${idx}">${pair.map(v=>`<option ${v===value?'selected':''}>${v}</option>`).join('')}</select>`:`<input class="input" id="field${idx}" value="${esc(value)}" maxlength="32">`}</label>`;
+  }).join('');
+  promptBox('Edit settings',`<small>${client().name} · ${o.name}</small>${fields}
+    <p>Changes apply only to this sample policy. The preview will mark the assignment as awaiting a new report.</p>
+    <div class="row between">${button('dismiss','Cancel','btn')}${button(`saveEdit:${o.id}`,'Save in preview','btn primary')}</div>`);
+}
+function saveSettings(o){
+  if(readOnly()||!o?.settings)return;
+  const fields=Object.keys(o.settings).map((_,j)=>$('#field'+j));
+  for(const field of fields)if(!field.value.trim())return field.focus();
+  if(Object.values(o.settings).some((v,idx)=>v!==fields[idx].value.trim())){
+    Object.keys(o.settings).forEach((k,idx)=>o.settings[k]=fields[idx].value.trim());
+    o.pending=o.scope!=='none';o.modified='27 Dec';
+  }
+  updateObjectView();
+}
+function dropObject(o){
+  if(!o||readOnly())return;
+  const assigned=o.scope!=='none';
+  promptBox(assigned?'Remove the assignment first':'Delete sample record?',`<small>${client().name} · ${areas[o.area][0]}</small>
+    <h3>${o.name}</h3><p>${assigned?'This record is assigned to '+scopeText(o)+'. Remove the assignment before deleting it.':'This removes the unassigned sample record until you reload the prototype.'}</p>
+    <div class="row between">${button('dismiss','Cancel','btn')}${assigned?button('assign:'+o.id,'Review assignment','btn primary'):button('confirmDrop:'+o.id,'Delete from preview','btn destructive')}</div>`);
+}
+function handleWorkspace(key,arg,extra){
+  switch(key){
+    case 'area':goArea(arg);break;
+    case 'browse':goArea('catalog',true);break;
+    case 'browsetoggle':goArea('catalog',!listState.browse);break;
+    case 'resetarea':goArea(s.tab,listState.browse);break;
+    case 'os':listState.os=arg;listState.chosen.clear();render();break;
+    case 'uncheck':listState.chosen.clear();render(true);break;
+    case 'areaRefresh':lastRead.set(client().short+s.tab,nextTime());render(true);toast('Sample list refreshed');break;
+    case 'package':promptBox(arg,`<p>Local package · Sample files</p><code class="placeholder">Applications / ${arg}</code>${areaLink('apps','View tenant apps '+i('arrow','sm'),'link')}`);break;
+    case 'object':case 'reports':
+      if(!lookup(arg))break;
+      openSheet('object',arg,true);
+      if(key==='reports'){objectState.section='results';objectState.status=extra||'all';paintSheet()}
+      break;
+    case 'related':
+      if(!byid(arg))break;
+      openSheet('inspect',arg,true);break;
+    case 'sheetback':goBackSheet();break;
+    case 'objectRefresh':lastRead.set(modalId,nextTime());paintSheet(true);break;
+    case 'assetTab':objectState.section=arg;objectState.status='all';objectState.limit=6;paintSheet();break;
+    case 'result':objectState.status=arg;objectState.limit=6;paintSheet(true);break;
+    case 'moreresults':objectState.limit+=12;paintSheet(true);break;
+    case 'objectRaw':{
+      const o=lookup(arg);
+      showRaw(o.name,objectRecord(o),'objectExport:'+o.id);break;
+    }
+    case 'objectExport':{
+      const rows=selectedObjects(arg);
+      if(rows.length)exportRecords(rows.map(objectRecord),rows[0].area);
+      break;
+    }
+    case 'assign':editScope(arg);break;
+    case 'saveScope':saveScope(arg);break;
+    case 'edit':editSettings(lookup(arg));break;
+    case 'saveEdit':saveSettings(lookup(arg));break;
+    case 'drop':dropObject(lookup(arg));break;
+    case 'confirmDrop':{
+      const o=lookup(arg);
+      if(!o||readOnly()||o.scope!=='none')break;
+      objectSets[s.tenant]=objects().filter(item=>item!==o);
+      closePrompt();modal.close();listState.chosen.delete(arg);render(true);toast('Sample record removed');break;
+    }
+    case 'dismiss':closePrompt();break;
+    case 'tab':setDetail(byid(extra),arg);break;
+    case 'appmode':setDetail(byid(extra),'apps',arg);break;
+    case 'jump':{
+      setDetail(byid(extra),'recovery');
+      const block=(modal.open?modal:root).querySelector('#block-'+arg);
+      if(block){block.classList.add('highlight');block.scrollIntoView({block:'nearest'});block.querySelector('button:last-child')?.focus({preventScroll:true})}
+      break;
+    }
+    case 'commands':commandList(byid(arg));break;
+    case 'cmd':confirmCommand(arg,byid(extra));break;
+    case 'applycmd':simulateCommand(arg,byid(extra));break;
+    case 'raw':showRaw(byid(arg).name,record(byid(arg)),'download:'+arg);break;
+    case 'deviceRefresh':
+      s.refreshed[arg]=nextTime();
+      if(modal.open)paintSheet(true);else render(true);
+      toast('Sample device refreshed');break;
+    default:return false;
+  }
+  return true;
+}
+function rememberDevice(d){
+  detailState={id:d.id,section:'overview',appView:'managed'};
+}
+function handleObjectSelection(input){
+  const ids=input.dataset.objectCheck==='all'?tenantRows().map(o=>o.id):[input.dataset.objectCheck];
+  for(const id of ids)input.checked?listState.chosen.add(id):listState.chosen.delete(id);
+  render(true);
+  root.querySelector(`[data-object-check="${input.dataset.objectCheck}"]`)?.focus({preventScroll:true});
+}
+function restoreInspector(){
+  const d=byid(query.get('device')),o=lookup(query.get('object'));
+  if(isDev()&&d){
+    s.selected=d.id;
+    detailState={id:d.id,section:sectionKeys.includes(query.get('section'))?query.get('section'):'overview',appView:query.get('mode')==='detected'?'detected':'managed'};
+    const n=filtered().findIndex(row=>row.id===d.id);
+    s.page=Math.floor(n/pageSize);
+    if(isC()){
+      s.expanded=new Set([d.os]);
+      s.spans[d.os]=Math.max(groupSize,mix(filtered(),d.sys).findIndex(row=>row.id===d.id)+1);
+    }
+    render();
+    if(s.variant==='A'&&data().length>1)openSheet('inspect',d.id);
+  }else if(o&&o.area===s.tab)openSheet('object',o.id);
+}
+
+let toastTimer,modalKind='',modalId='';
+function toast(message){
+  const bar=$('#toast');
+  bar.textContent=message;
+  bar.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>bar.classList.remove('show'),2600);
+}
+function dialog(title,content,sheet=false){
+  modal.className='dialog'+(sheet?' sheet':'');
+  modal.innerHTML=`<header class="modalhead"><h2 id="modalTitle">${title}</h2>${ib('close','close','Close dialog','flat')}</header><div class="modalbody">${content}</div>`;
+  if(!modal.open)modal.showModal();
+  modal.scrollTop=0;
+  modal.querySelector('button').focus({preventScroll:true});
+}
+function menu(kind,id){
+  if(kind==='inspect')return openSheet('inspect',id);
+  modalKind=kind;modalId=id;
+  const c=client(),rows=data();
+  if(kind==='clients'||kind==='demo'){
+    const list=clients.map((v,k)=>button('client:'+k,`${clMark(k)}<div class="grow"><b>${v.name}</b><small>${v.domain} · ${num(fleets[k].length)} ${k?'device':'devices'}</small></div>${k===s.tenant?i('check'):i('right','sm')}`,`option ${k===s.tenant?'selected':''}`)).join('');
+    return dialog(kind==='demo'?'Compare sample clients':'Portfolio · Sample clients',`<div class="stacked">
+      <p>This prototype uses fictional records. Switching clients clears the current filters and selection.</p>
+      ${list}<div class="kicker">Inventory state</div>
+      ${button('scenario',`${i(s.offline?'warning':'data')}<div class="grow"><b>${s.offline?'Last refresh failed':'Complete inventory'}</b><small>${s.offline?'Restore a successful refresh':'Simulate a failed refresh'}</small></div>${i('right','sm')}`,'option')}
+      <small>Use ← and → to compare layouts. Refresh and removal affect only this preview. Reload to restore the original records.</small>
+    </div>`);
+  }
+  if(kind==='context')return dialog('Client context',`<div class="stacked"><div class="row">${clMark()}<div><h3>${c.name}</h3><small>${c.domain}</small></div></div>
+    ${facts([['Tenant',c.domain],['Signed in as','Jordan Reed'],['Access',c.access],['Local folder',c.folder?'Clients / '+c.folder:'No local folder linked'],['Source','Intune managed devices']])}
+    <p>The tenant determines which devices you see. The local folder holds this client’s files and packages.</p>
+    ${button('clients','Switch sample client '+i('arrow','sm'),'btn')}</div>`);
+  if(kind==='sources')return dialog('Data sources',`<div class="stacked"><div class="row">${clMark()}<h3>${c.name}</h3></div>
+    <p>Sample snapshot from 27 December 2026. All times are in UTC.</p>
+    ${facts([['Inventory',s.offline?'Refresh failed · Saved results':`Complete · ${num(rows.length)} devices`],['Last success',updated()+' UTC'],['Compliance',`${count(rows,'ok')} compliant of ${num(rows.length)} managed`],['Encryption',`${num(count(rows,'reported'))} reported · ${num(count(rows,'missing'))} unknown`],['Check-ins','Stale after 7 days'],['Activity','Sample audit events · 09:30 UTC']])}
+    <small>Missing encryption values are excluded from the encryption rate. Issue totals can overlap.</small>
+    <div class="row wrap">${refresh()}${!s.offline?button('scenario','Simulate failure','btn'):''}</div></div>`);
+  if(kind==='activity')return dialog('Recent activity',`<small>${c.name} · Sample audit log · UTC</small><div style="margin:14px 0">${recentActivity(true)}</div>`);
+  if(kind==='enrolled'){
+    const doc=document.createElement('div');doc.innerHTML=enrollments();
+    return dialog('Daily enrollments',`<small>${c.name} · Last 30 days</small><div class="stacked" style="gap:0;margin-top:14px">${[...doc.querySelectorAll('.bar')].reverse().map(node=>`<div class="row" style="padding:6px 0"><span style="width:58px">${node.title.split(' · ')[0]}</span><div class="grow">${bar(+node.dataset.count,9)}</div><b>${node.dataset.count}</b></div>`).join('')}</div>`);
+  }
+}
+function download(rows){
+  if(!rows.length)return;
+  const blob=new Blob([JSON.stringify(rows.map(record),null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=`${client().short}-sample-devices.json`;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  toast(`Exported ${num(rows.length)} sample ${rows.length===1?'device':'devices'}`);
+}
+function clearSelection(){
+  s.checked.clear();s.selected=null;s.page=0;s.expanded.clear();s.collapsed=false;s.spans={};
+}
+function resetList(f='all',p='all'){
+  clearSelection();s.searchOpen=false;s.search='';s.platform=p;s.filter=f;s.desc=false;s.order='attention';
+}
+function openList(f='all',p='all'){
+  s.tab='devices';resetList(f,p);
+}
+function saveLink(){
+  const url=new URL(location.href);
+  url.hash='';url.search='';
+  url.searchParams.set('variant',s.variant);url.searchParams.set('view',s.tab);
+  if(s.tenant)url.searchParams.set('client','juniper');
+  if(!mode())url.searchParams.set('theme','light');
+  try{history.replaceState(null,'',url.href)}catch{location.hash=url.search}
+}
+function fitInlineDetail(){
+  const cell=$('.detail-row td');
+  if(!cell)return;
+  const visible=[...cell.closest('table').tHead.rows[0].cells].filter(th=>th.offsetWidth).length;
+  if(visible)cell.colSpan=visible;
+}
+window.addEventListener('resize',fitInlineDetail);
+function render(keep=false){
+  const scroll=keep?$('.main')?.scrollTop||0:0,rows=data();
+  document.documentElement.dataset.theme=s.theme;
+  document.title=`Axis · ${client().name} · ${hasPage(s.tab)?areas[s.tab][0]:isDev()?'Devices':'Overview'} · ${variants[s.variant]} prototype`;
+  const content=hasPage(s.tab)?tenantPage():isDev()?devices(rows):({A:VariantA,B:VariantB,C:VariantC})[s.variant](rows);
+  const navScroll=$('#pages')?.scrollTop||0;
+  const listScroll=keep?$('.inbox .list')?.scrollTop||0:0;
+  root.innerHTML=`<div class="app" data-variant="${s.variant}">${sidebar(rows)}
+    <main class="main" aria-label="${client().name} ${s.tab}"><div class="canvas">${content}</div></main></div>`;
+  if(isC()&&isDev())fitInlineDetail();
+  $('.main').scrollTop=scroll;
+  $('#pages').scrollTop=navScroll;
+  if(listScroll&&$('.inbox .list'))$('.inbox .list').scrollTop=listScroll;
+  if(!keep)$('#pages [aria-current]')?.scrollIntoView({block:'nearest'});
+  document.querySelectorAll('[data-check=page]').forEach(input=>{
+    const checks=[...input.closest('table').querySelectorAll('tbody [data-check]')];
+    input.indeterminate=checks.some(el=>el.checked)&&checks.some(el=>!el.checked);
+  });
+  const master=root.querySelector('[data-object-check="all"]');
+  if(master)master.indeterminate=listState.chosen.size>0&&listState.chosen.size<tenantRows().length;
+  saveLink();
+}
+function switchLayout(which){
+  const keys=Object.keys(variants), index=keys.indexOf(s.variant);
+  const target=keys.includes(which)?which:keys[(index+(which==='prev'?2:1))%3];
+  if(target===s.variant)return;
+  const n=s.selected?filtered().findIndex(d=>d.id===s.selected):-1;
+  s.variant=target;
+  if(isDev()){
+    s.page=n<0?0:Math.floor(n/pageSize);
+    if(isC()&&n>=0){
+      const d=byid(s.selected);
+      s.expanded=new Set([d.os]);s.spans[d.os]=Math.max(groupSize,mix(filtered(),d.sys).findIndex(r=>r.id===d.id)+1);
+    }
+  }
+  render();
+}
+function selectMany(rows,checked){
+  for(const d of rows){if(checked)s.checked.add(d.id);else s.checked.delete(d.id)}
+}
+function act(value){
+  const [key,arg,extra]=value.split(':');
+  if(handleWorkspace(key,arg,extra))return;
+  if(['clients','context','sources','activity','enrolled','demo'].includes(key))return menu(key,arg);
+  if(key==='close'){modal.close();return}
+  if(key==='download')return download([byid(arg)].filter(Boolean));
+  if(key==='export')return download(s.checked.size?selectedIds(filtered()):filtered());
+  if(modal.open)modal.close();
+  let keep=false;
+  switch(key){
+    case 'rail':rail=!rail;render(true);$('[data-action="rail"]').focus({preventScroll:true});return;
+    case 'theme':s.theme=mode()?'light':'dark';keep=true;break;
+    case 'client':
+      if(+arg===s.tenant)return;
+      detailState={id:null,section:'overview',appView:'managed'};listState=controlsState();historyStack=[];
+      s.tenant=+arg;s.tab='overview';s.queue=s.tenant?'off':'fail';s.clock=actionClock=582;s.refreshed={};s.offline=false;resetList();break;
+    case 'scenario':s.offline=!s.offline;if(!s.offline)s.clock=++actionClock;break;
+    case 'refresh':s.offline=false;s.clock=++actionClock;s.refreshed={};keep=true;toast('Sample inventory refreshed');break;
+    case 'home':s.tab='overview';break;
+    case 'devices':openList();break;
+    case 'list':openList(arg,extra);break;
+    case 'search':
+      if(!isDev())openList();
+      s.searchOpen=true;
+      render();$('#search').focus();$('#search').select();return;
+    case 'queue':s.queue=arg;break;
+    case 'filter':s.filter=arg;clearSelection();break;
+    case 'clear':resetList();break;
+    case 'sort':s.desc=s.order===arg?!s.desc:false;s.order=arg;s.page=0;keep=true;break;
+    case 'reverse':s.desc=!s.desc;s.page=0;keep=true;break;
+    case 'page':s.page+=+arg;s.selected=null;break;
+    case 'deselect':s.checked.clear();keep=true;break;
+    case 'selectAll':selectMany(filtered(),true);keep=true;break;
+    case 'selectPage':selectMany(filtered().slice(s.page*pageSize,(s.page+1)*pageSize),true);keep=true;break;
+    case 'investigate':
+      rememberDevice(byid(arg));openList(s.queue);s.selected=arg;
+      s.page=Math.max(0,Math.floor(filtered().findIndex(d=>d.id===arg)/pageSize));break;
+    case 'inspect':
+      rememberDevice(byid(arg));
+      if(extra)detailState.section=extra;
+      if(s.variant==='A'){s.selected=arg;render(true);return menu('inspect',arg)}
+      s.selected=isC()&&s.selected===arg&&!extra?null:arg;keep=true;break;
+    case 'more':s.spans[arg]=(s.spans[arg]||groupSize)+10;keep=true;break;
+    case 'variant':return switchLayout(arg);
+    case 'prev':case 'next':return switchLayout(key);
+    default:return;
+  }
+  render(keep);
+  if((key==='inspect'||key==='investigate')&&s.selected){
+    const target=isC()?$('.subdetail'):$('.inbox .detail');
+    if(target&&target.getBoundingClientRect().top>innerHeight*.6)target.scrollIntoView({block:'start'});
+  }
+}
+document.addEventListener('click',e=>{
+  if(e.target.closest('input,select,summary,label,.tick'))return;
+  const button=e.target.closest('[data-action]');
+  if(button){act(button.dataset.action);return}
+  const row=e.target.closest('[data-row]');
+  if(row)act(row.dataset.row);
+});
+document.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.dataset.objectCheck)return handleObjectSelection(el);
+  if(el.id==='objectType'){listState.kind=el.value;listState.chosen.clear();render();return}
+  if(el.dataset.check){
+    const ids=el.dataset.check==='page'?[...el.closest('table').querySelectorAll('tbody [data-check]')].map(v=>v.dataset.check):[el.dataset.check];
+    selectMany(ids.map(byid).filter(Boolean),el.checked);render(true);
+    document.querySelector(`[data-check="${ids[0]}"]`)?.focus({preventScroll:true});return;
+  }
+  if(el.id==='platform'){s.platform=el.value;clearSelection();render()}
+  if(el.id==='sort'){s.order=el.value;s.desc=false;s.page=0;render()}
+});
+document.addEventListener('input',e=>{
+  if(e.target.id==='confirmName'){
+    $('#applyConfirm').disabled=e.target.value!==e.target.dataset.required;return;
+  }
+  if(e.target.id==='tenantSearch'&&!e.isComposing){
+    listState.term=e.target.value;const caret=e.target.selectionStart;
+    listState.chosen.clear();render();$('#tenantSearch').focus({preventScroll:true});$('#tenantSearch').setSelectionRange(caret,caret);return;
+  }
+  if(e.target.id!=='search'||e.isComposing)return;
+  s.search=e.target.value;const at=e.target.selectionStart;
+  clearSelection();render();$('#search').focus({preventScroll:true});$('#search').setSelectionRange(at,at);
+});
+document.addEventListener('toggle',e=>{
+  const group=e.target.dataset?.group;
+  if(!group||!e.target.isConnected)return;
+  if(e.target.open)s.expanded.add(group);else s.expanded.delete(group);
+  s.collapsed=!s.expanded.size;
+},true);
+document.addEventListener('keydown',e=>{
+  if(modal.open||extraDialog.open)return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();act('search');return}
+  if(e.altKey||e.ctrlKey||e.metaKey||e.target.closest('input,textarea,select,[contenteditable]'))return;
+  if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();switchLayout(e.key==='ArrowLeft'?'prev':'next')}
+});
+modal.addEventListener('click',e=>{
+  if(e.target!==modal)return;
+  const r=modal.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close();
+});
+render();
+restoreInspector();
+
+</script>
+</body>
+</html>

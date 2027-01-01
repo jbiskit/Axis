@@ -10,7 +10,7 @@ import {
 } from "../../lib/tauri";
 import { PageHeader, Panel, PanelHead } from "../ui/PageChrome";
 import { LocationTip } from "../ui/LocationTip";
-import { looksLikeId, Picker, type PickOption } from "../ui/Picker";
+import { isDirectoryId, looksLikeId, Picker, type PickOption } from "../ui/Picker";
 import { BooleanToggle } from "../workbench/BooleanToggle";
 import { SelectCheckbox, useCheckedIds } from "../workbench/PolicyBulkAssign";
 import {
@@ -390,15 +390,19 @@ export function CaViewer({ signedIn }: { signedIn: boolean }) {
           <div className="ca-form">
             <Picker
               label="User"
+              selectedId={form.user}
               text={form.userLabel}
               placeholder="Search by name or UPN"
+              acceptTyped={looksLikeId}
               search={searchUsers}
               onPick={(user) => setForm({ ...form, user: user.id, userLabel: user.detail ? `${user.label} (${user.detail})` : user.label })}
             />
             <Picker
               label="App"
+              selectedId={form.app}
               text={form.appLabel}
               placeholder="Search apps"
+              acceptTyped={isDirectoryId}
               local={allAppOptions}
               search={searchApps}
               onPick={(app) => setForm({ ...form, app: app.id, appLabel: app.label })}

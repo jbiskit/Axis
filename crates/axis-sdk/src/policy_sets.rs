@@ -273,6 +273,33 @@ pub(crate) async fn fetch_policy_set(access_token: &str, id: &str) -> Result<Val
     Ok(set)
 }
 
+/// Remove exactly the reviewed membership, leaving other members and group targets in place.
+pub async fn remove_policy_set_member(
+    access_token: &str,
+    set_id: &str,
+    payload_id: &str,
+    item_id: &str,
+    last_modified: &str,
+    targets: &[Value],
+) -> Result<(), GraphError> {
+    let live = fetch_policy_set(access_token, set_id).await?;
+    let assignments = live["assignments"].as_array().ok_or_else(|| invalid("Cannot verify policy set assignments."))?;
+    if last_modified.is_empty() || text(&live, "lastModifiedDateTime") != last_modified
+        || assignments.len() != targets.len()
+        || !assignments.iter().map(|row| &row["target"]).eq(targets.iter())
+    {
+        return Err(invalid("Policy set or targets changed. Refresh and review the removal again."));
+    }
+    let mut matches = live["items"].as_array().into_iter().flatten()
+        .filter(|row| text(row, "payloadId").eq_ignore_ascii_case(payload_id));
+    if item_id.is_empty() || payload_id.is_empty() || matches.next().is_none_or(|row| text(row, "id") != item_id)
+        || matches.next().is_some()
+    {
+        return Err(invalid("The policy set membership changed. Refresh before removing this item."));
+    }
+    post_update(&GraphClient::new(), access_token, set_id, vec![], vec![], vec![item_id.to_string()], &live["assignments"]).await
+}
+
 /// Creates a set, or saves an existing one's name, description and items. Items not in `input`
 /// are removed, new ones added, and app intents that changed are updated. Returns the set's id.
 pub async fn save_policy_set(access_token: &str, input: PolicySetInput) -> Result<String, GraphError> {

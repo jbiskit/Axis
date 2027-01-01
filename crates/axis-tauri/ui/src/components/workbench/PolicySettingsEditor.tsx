@@ -40,6 +40,7 @@ import { SettingDescription } from "./SettingDescription";
 import { SettingDraftEditor, settingDraftHasDependents } from "./SettingDraftEditor";
 import { SettingPicker } from "./SettingPicker";
 import { SettingValueDiff } from "./SettingValueDiff";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -101,15 +102,6 @@ export function PolicySettingsEditor({
     setMessage(null);
     setConfirmSave(false);
   }, [policyId]);
-
-  useEffect(() => {
-    if (!adding) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAdding(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [adding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -487,11 +479,10 @@ export function PolicySettingsEditor({
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
       {message ? <div className="axis-alert axis-alert-info">{message}</div> : null}
       {adding ? (
-        <div
+        <ModalBackdrop
           className="settings-drawer-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy) setAdding(false);
-          }}
+          onDismiss={() => { setAdding(false); setPicked(new Map()); }}
+          disabled={busy} dirty={picked.size > 0}
         >
           <aside className="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="add-settings-title">
             <header className="settings-drawer-head">
@@ -500,9 +491,7 @@ export function PolicySettingsEditor({
                 <h3 id="add-settings-title">Add settings</h3>
                 {indexHint ? <p className="muted settings-drawer-hint">{indexHint}</p> : null}
               </div>
-              <button type="button" className="axis-btn" onClick={() => setAdding(false)}>
-                Close
-              </button>
+              <ModalClose>Close</ModalClose>
             </header>
             <div className="settings-drawer-body">
               <SettingPicker
@@ -577,7 +566,7 @@ export function PolicySettingsEditor({
               </div>
             </footer>
           </aside>
-        </div>
+        </ModalBackdrop>
       ) : null}
       {addingNewSetting && activeEdit ? (
         <section className="policy-setting-editor is-added">
@@ -950,12 +939,7 @@ export function PolicySettingsEditor({
         <CatalogSettingInstances settings={settings} />
       )}
       {confirmSave && pendingCount > 0 ? (
-        <div
-          className="axis-modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy) setConfirmSave(false);
-          }}
-        >
+        <ModalBackdrop onDismiss={() => setConfirmSave(false)} disabled={busy}>
           <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true" aria-labelledby="save-settings-title">
             <div className="assignment-dialog-head">
               <div>
@@ -1004,14 +988,7 @@ export function PolicySettingsEditor({
               ))}
             </ul>
             <div className="axis-modal-actions">
-              <button
-                type="button"
-                className="axis-btn"
-                disabled={busy}
-                onClick={() => setConfirmSave(false)}
-              >
-                Cancel
-              </button>
+              <ModalClose>Cancel</ModalClose>
               <button
                 type="button"
                 className="axis-btn axis-btn-primary"
@@ -1022,7 +999,7 @@ export function PolicySettingsEditor({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       ) : null}
     </div>
   );

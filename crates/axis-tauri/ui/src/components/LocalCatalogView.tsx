@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { CloseButton } from "./ui/CloseButton";
+import { sameLocalPath as sameFolder } from "./packs/packCompare";
+import { navigate } from "../lib/route";
+import { requestLeave } from "../lib/inspectorDrafts";
 import { PageHeader } from "./ui/PageChrome";
 import { SelectCheckbox, useCheckedIds } from "./workbench/PolicyBulkAssign";
 import { useColumnSort } from "./workbench/shared";
@@ -15,6 +17,7 @@ import {
   pickLocalPackFolder,
   type CatalogAppSummary,
 } from "../lib/tauri";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 function CatalogSortButton({
   column,
@@ -50,11 +53,6 @@ function containerRoot(container: ClientContainerStatus | null | undefined): str
 
 function savedRepo(): string | null {
   return window.localStorage.getItem(APP_CATALOG_ROOT_KEY)?.trim() || null;
-}
-
-function sameFolder(left: string, right: string): boolean {
-  const norm = (value: string) => value.trim().replace(/[\\/]+$/, "").toLowerCase();
-  return norm(left) === norm(right);
 }
 
 type CatalogKind = "tenant" | "generic";
@@ -156,13 +154,19 @@ function groupCatalogApps<T extends CatalogAppSummary>(
 
 export function LocalCatalogView({
   container,
+  globalOnly = false,
+  builder = false,
 }: {
   container: ClientContainerStatus | null;
+  globalOnly?: boolean;
+  builder?: boolean;
 }) {
-  const bound = containerRoot(container);
+  const clientRoot = containerRoot(container);
+  const bound = globalOnly ? null : clientRoot;
   const tenantLabel = container?.manifest?.name?.trim() || "Tenant catalog";
   const [repoRoot, setRepoRoot] = useState<string | null>(() => savedRepo());
-  const genericRoot = repoRoot && bound && sameFolder(repoRoot, bound) ? null : repoRoot;
+  const conflict = repoRoot && clientRoot && sameFolder(repoRoot, clientRoot);
+  const genericRoot = conflict ? null : repoRoot;
   const tenantChoice: CatalogChoice | null = bound ? { kind: "tenant", label: tenantLabel, root: bound } : null;
   const genericChoice: CatalogChoice | null = genericRoot
     ? { kind: "generic", label: "Global Folder", root: genericRoot }
@@ -263,8 +267,19 @@ export function LocalCatalogView({
     const picked = await pickLocalPackFolder("Global Folder");
     const folder = picked?.trim();
     if (!folder) return;
-    window.localStorage.setItem(APP_CATALOG_ROOT_KEY, folder);
-    setRepoRoot(folder);
+    if (clientRoot && sameFolder(folder, clientRoot)) {
+      setError("Choose a Global Folder separate from the open client container.");
+      return;
+    }
+    if (repoRoot && sameFolder(folder, repoRoot)) return;
+    requestLeave(() => {
+      try {
+        window.localStorage.setItem(APP_CATALOG_ROOT_KEY, folder);
+        setSelectedId(null);
+        selection.clear();
+        setRepoRoot(folder);
+      } catch (err) { setError(String(err)); }
+    });
   }
 
   const scopedApps = filteredApps.filter((app) => scope === "both" || app.catalogKind === scope);
@@ -292,34 +307,44 @@ export function LocalCatalogView({
   return (
     <div className="stack app-catalog">
       <PageHeader
-        eyebrow="Library"
-        title="Local application catalog"
+        eyebrow={builder ? "Apps" : "Library"}
+        title={builder ? "Win32 app builder" : globalOnly ? "Global app catalogue" : "Local application catalog"}
         description={
           catalogs.length > 0
             ? catalogs.map((choice) => `${choice.label}: ${choice.root}`).join(" · ")
-            : "Choose a global folder, or open a client container."
+            : globalOnly ? "Choose a shared folder for your Win32 packages." : "Choose a global folder, or open a client container."
         }
         onRefresh={() => void reload(tenantChoice, genericChoice)}
         refreshing={loading}
         actions={
-          <button type="button" className="axis-btn" onClick={() => void chooseFolder()}>
-            {genericRoot ? "Change Global Folder…" : "Choose Global Folder…"}
-          </button>
+          <>
+            {!globalOnly && <button type="button" className="axis-btn" onClick={() => navigate("/intune/apps/tenant")}>All tenant apps</button>}
+            {catalogs.length > 0 && <button className="axis-btn" disabled={loading}
+              onClick={() => void reload(tenantChoice, genericChoice)}>{loading ? "Reading…" : "Refresh"}</button>}
+            <button type="button" className="axis-btn" onClick={() => void chooseFolder()}>
+              {genericRoot ? "Change Global Folder…" : "Choose Global Folder…"}
+            </button>
+          </>
         }
       />
 
+      {globalOnly && <div className="axis-panel axis-panel-padded tenant-tools">
+        <strong>{new Set(apps.map(a => a.vendor + "/" + a.name)).size} apps · {apps.length} versions</strong>
+        <span>Prepare packages here. To upload, open the target tenant, then choose Library → Local application catalog → Global.</span>
+      </div>}
+      {globalOnly && conflict && <div role="alert" className="axis-alert axis-alert-warning">The saved folder belongs to the open client. Choose another Global Folder.</div>}
       {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
 
       {catalogs.length === 0 ? (
         <p className="muted">
-          Choose a global folder, or open a client container. Packages are stored as{" "}
+          {globalOnly ? "Choose a folder to start a catalogue or open an existing one." : "Choose a global folder, or open a client container."} Packages are stored as{" "}
           <code>Applications\Vendor\App\Version</code>.
         </p>
       ) : (
         <div className="app-catalog-split">
           <section className="axis-panel app-catalog-list" aria-label="Applications">
             <div className="app-catalog-list-head">
-              <div className="app-catalog-scope" role="tablist" aria-label="Catalog">
+              {!globalOnly && <div className="app-catalog-scope" role="tablist" aria-label="Catalog">
                 {scopeOptions.map((option) => (
                   <button
                     key={option.value}
@@ -334,7 +359,7 @@ export function LocalCatalogView({
                     <span className="app-catalog-scope-count">{option.count}</span>
                   </button>
                 ))}
-              </div>
+              </div>}
               <div className="app-catalog-tools">
                 <input
                   className="axis-input"
@@ -350,7 +375,7 @@ export function LocalCatalogView({
                   className="axis-btn axis-btn-primary"
                   disabled={!createTarget}
                   title={createTarget ? `New app in ${createTarget.label}` : undefined}
-                  onClick={() => createTarget && setCreateChoice(createTarget)}
+                  onClick={() => createTarget && requestLeave(() => setCreateChoice(createTarget))}
                 >
                   + New app
                 </button>
@@ -392,7 +417,7 @@ export function LocalCatalogView({
                           label={`Select ${group.name}`}
                           onChange={() => selection.setMany(ids, !all)}
                         />
-                        <button type="button" className="app-catalog-row-main" onClick={() => setSelectedId(latest.listId)}>
+                        <button type="button" className="app-catalog-row-main" onClick={() => latest.listId !== selectedId && requestLeave(() => setSelectedId(latest.listId))}>
                           <span className="app-catalog-icon" aria-hidden="true">
                             {(group.name.match(/[A-Za-z0-9]/)?.[0] ?? "?").toUpperCase()}
                           </span>
@@ -493,7 +518,7 @@ export function LocalCatalogView({
                         aria-selected={version.listId === selectedApp.listId}
                         className={`app-catalog-version is-${tone}${version.listId === selectedApp.listId ? " is-active" : ""}`}
                         title={versionStatusTitle(version)}
-                        onClick={() => setSelectedId(version.listId)}
+                        onClick={() => version.listId !== selectedId && requestLeave(() => setSelectedId(version.listId))}
                       >
                         <span className="app-catalog-dot" aria-hidden="true" />
                         <span className="tabular">{version.version || "no version"}</span>
@@ -504,7 +529,8 @@ export function LocalCatalogView({
                 </div>
               ) : null}
               <CatalogAppBuilder
-                key={selectedApp.listId}
+                key={selectedApp.localPath}
+                localOnly={globalOnly}
                 app={selectedApp}
                 sourceRoot={selectedApp.sourceRoot}
                 catalogApps={apps.filter((app) => sameFolder(app.sourceRoot, selectedApp.sourceRoot))}
@@ -513,12 +539,16 @@ export function LocalCatalogView({
             </section>
           ) : (
             <section className="app-house-build app-house-build-empty">
-              <p className="axis-kicker">Win32 package</p>
-              <h2>Select an application</h2>
+              <h2>{builder ? "Build a Win32 package" : "Select an application"}</h2>
               <p className="muted">
-                Each version is an Intune Win32 package. Open one to set the name, install commands,
-                requirements, and detection rules stored in PackageInformation\config.json.
+                Open a version to edit its install commands, requirements, detection rules and package contents.
+                {!globalOnly && " Review the package and upload it to Intune when ready."}
               </p>
+              {builder && createTarget && (
+                <button type="button" className="axis-btn axis-btn-primary" onClick={() => setCreateChoice(createTarget)}>
+                  Create Win32 app in {createTarget.label}
+                </button>
+              )}
             </section>
           )}
         </div>
@@ -634,7 +664,7 @@ function DeleteCatalogDialog({
   }
 
   return (
-    <div className="axis-modal-backdrop" onClick={busy ? undefined : onClose}>
+    <ModalBackdrop onDismiss={onClose} disabled={busy}>
       <div
         className="axis-modal"
         role="dialog"
@@ -647,7 +677,7 @@ function DeleteCatalogDialog({
             <p className="axis-kicker">Local application catalog</p>
             <h2>{title}</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
         <div className="create-script-form">
           <p className="muted">
@@ -664,16 +694,14 @@ function DeleteCatalogDialog({
           </ul>
           {error ? <p className="axis-alert axis-alert-danger">{error}</p> : null}
           <div className="page-header-actions">
-            <button type="button" className="axis-btn" onClick={onClose} disabled={busy}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button type="button" className="axis-btn axis-btn-danger" onClick={() => void confirm()} disabled={busy}>
               {busy ? "Deleting…" : "Delete"}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -731,7 +759,7 @@ function CatalogAppDialog({
   }
 
   return (
-    <div className="axis-modal-backdrop" onClick={onClose}>
+    <ModalBackdrop onDismiss={onClose} disabled={busy} draft={[vendor, name, version, description, targetRoot]}>
       <div
         className="axis-modal"
         role="dialog"
@@ -782,16 +810,14 @@ function CatalogAppDialog({
           ) : null}
           {error ? <p className="axis-alert axis-alert-danger">{error}</p> : null}
           <div className="page-header-actions">
-            <button type="button" className="axis-btn" onClick={onClose} disabled={busy}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button type="button" className="axis-btn axis-btn-primary" onClick={() => void submit()} disabled={busy}>
               {busy ? "Saving…" : submitLabel}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

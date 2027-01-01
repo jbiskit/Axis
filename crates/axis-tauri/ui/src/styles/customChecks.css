@@ -1,0 +1,75 @@
+.profile-main:has(.custom-builder) { container: check-editor / inline-size; }
+.custom-profile { max-width: 45cqi; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.custom-builder .custom-jump { display: none; }
+.custom-builder {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: .8rem;
+  min-height: 0;
+  font-size: var(--axis-text-sm);
+}
+.custom-builder .custom-edit { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.custom-scroll { padding: .85rem 1rem; flex: 1; overflow: auto; }
+.custom-edit footer small { flex: 1 1 9rem; }
+.custom-edit .profile-field { margin-top: .55rem; min-width: 0; }
+.custom-edit .axis-input { min-width: 0; background-color: var(--axis-crust); text-overflow: ellipsis; }
+.custom-edit .profile-line > select { width: auto; max-width: 100%; }
+.custom-edit .profile-line > .custom-example { width: min(100%, 15rem); }
+.custom-edit textarea { resize: vertical; min-height: 3.75rem; }
+.custom-edit section, .custom-preview section { border-top: 1px solid var(--axis-border); margin-top: .85rem; padding-top: .75rem; }
+.custom-edit section > .axis-link { margin-top: .4rem; }
+.custom-pair, .custom-condition, .custom-allowance {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(8rem, 1fr);
+  gap: .55rem;
+  align-items: center;
+}
+.custom-allowance { grid-template-columns: minmax(4rem, 1fr) minmax(7rem, 1.6fr); }
+.custom-condition {
+  margin-top: .45rem;
+  grid-template-columns: minmax(0, 1.45fr) minmax(6.5rem, 1fr) minmax(6.5rem, 1.15fr) 1.65rem;
+  gap: .4rem;
+}
+.custom-value, .custom-bool, .custom-counts { display: flex; align-items: center; gap: .5rem; }
+.custom-edit .custom-remove { font-size: 1.25rem; line-height: 1.65rem; color: var(--axis-muted-strong); }
+.custom-edit .custom-remove:enabled:hover { color: var(--axis-danger); }
+.custom-preview .custom-sample {
+  color: var(--portfolio-accent);
+  background: var(--axis-accent-soft);
+  font-size: var(--axis-text-xs);
+  padding: .18rem .5rem;
+  border-radius: var(--axis-radius);
+}
+.custom-verdict { margin: .85rem 0; }
+.custom-verdict strong { font-size: 1.17rem; }
+.custom-counts { flex-wrap: wrap; gap: .3rem .9rem; font-size: var(--axis-text-xs); }
+.custom-meter { display: flex; margin-top: .45rem; border-radius: var(--axis-radius); height: .32rem; overflow: hidden; }
+.custom-meter i { background: currentColor; }
+.custom-preview [data-verdict="Failed"] { color: var(--axis-danger); }
+.custom-preview [data-verdict="Passed"] { color: var(--axis-success); }
+.custom-preview :is([data-verdict="Unknown"], [data-verdict="Verify evidence"]) { color: var(--axis-warning); }
+.custom-preview .axis-table { table-layout: fixed; width: 100%; margin-bottom: .45rem; }
+.custom-preview .axis-table :is(td,th) { padding: .45rem; font-size: var(--axis-text-xs); overflow-wrap: anywhere; }
+.custom-preview .axis-table th:first-child { width: 31%; }
+.custom-preview .axis-table th:last-child { width: 22%; }
+.custom-preview section p { white-space: pre-line; }
+@container check-editor (max-width: 51rem) {
+  .custom-scroll, .custom-builder .custom-preview { padding: .75rem; }
+  .custom-edit .profile-line > .custom-example { width: min(100%, 12rem); }
+  .custom-edit .axis-input { font-size: var(--axis-text-xs); }
+}
+@container check-editor (max-width: 46rem) {
+  .custom-builder { display: block; overflow: auto; }
+  .custom-builder .custom-jump { display: inline; }
+  .custom-builder .profile-page, .custom-scroll { display: block; overflow: visible; }
+  .custom-preview { margin-top: .8rem; }
+  .custom-edit footer { position: sticky; bottom: 0; background: var(--axis-mantle); z-index: 1; }
+}
+@container check-editor (max-width: 32rem) {
+  .custom-pair { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .custom-condition { grid-template-columns: repeat(2, minmax(0, 1fr)) 1.65rem; }
+  .custom-condition > :first-child { grid-column: span 2; }
+  .custom-condition > .custom-remove { grid-area: 1 / 3; }
+}

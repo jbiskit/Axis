@@ -3,8 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { applyPackKit, planPackKitApply } from "../lib/tauri";
 import { WriteActionButton } from "../lib/readOnly";
 import { mergeRetry, reviewedIds } from "../lib/restore";
-import { CloseButton } from "./ui/CloseButton";
 import type { KitApplyMode, KitApplyPlan, KitApplyPlanItem, KitApplyResult } from "../types/packs";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 function statusLabel(status: KitApplyPlanItem["status"]): string {
   switch (status) {
@@ -179,13 +179,11 @@ export function ApplyKitDialog({
   const applyButtonClass =
     mode === "update" ? "axis-btn axis-btn-warning" : "axis-btn axis-btn-success";
 
+  const hasChanges = !result && (mode !== "add" ||
+    !!plan?.items.some(item => selected[item.key] !== isActionable(item.status)));
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={hasChanges}>
       <div
         className="axis-modal axis-modal-wide"
         role="dialog"
@@ -198,11 +196,9 @@ export function ApplyKitDialog({
             <h2 id="apply-kit-title">{kitName}</h2>
           </div>
           {result ? (
-            <CloseButton onClick={onClose} disabled={busy} />
+            <ModalClose />
           ) : (
-            <button type="button" className="axis-btn" onClick={onClose} disabled={busy}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
           )}
         </div>
 
@@ -356,6 +352,6 @@ export function ApplyKitDialog({
           </div>
         ) : null}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

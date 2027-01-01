@@ -377,9 +377,13 @@ fn lookup_portal_text(
 }
 
 fn docs_from_pack(pack: &PortalPack) -> Vec<CompliancePropertyDoc> {
+    property_docs(pack, PORTAL_KEYS)
+}
+
+fn property_docs(pack: &PortalPack, aliases: &[(&str, &str, &str)]) -> Vec<CompliancePropertyDoc> {
     let mut docs = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for (graph_key, _, _) in PORTAL_KEYS {
+    for (graph_key, _, _) in aliases {
         if !seen.insert(graph_key) {
             continue;
         }
@@ -457,10 +461,15 @@ async fn load_portal_pack() -> Result<PortalPack, GraphError> {
 }
 
 pub async fn fetch_compliance_property_docs(
-    _odata_type: &str,
+    odata_type: &str,
 ) -> Result<Vec<CompliancePropertyDoc>, GraphError> {
     let pack = load_portal_pack().await?;
-    Ok(docs_from_pack(&pack))
+    // Classic device profiles share property names with compliance rules but have different meanings.
+    if odata_type.is_empty() || odata_type.to_ascii_lowercase().contains("compliance") {
+        Ok(docs_from_pack(&pack))
+    } else {
+        Ok(property_docs(&pack, &[]))
+    }
 }
 
 #[cfg(test)]

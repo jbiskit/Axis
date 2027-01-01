@@ -755,72 +755,86 @@ function EntraOverview({ signedIn }: { signedIn: boolean }) {
   }).length;
 
   const roleOf = (row: ReviewRow) => asRecord(row.roleDefinition);
-  const permanent = (row: ReviewRow) => asRecord(asRecord(row.scheduleInfo).expiration).type === "noExpiration" || !row.scheduleInfo;
+  const duration = (row: ReviewRow) => asRecord(asRecord(row.scheduleInfo).expiration).type;
+  const isGlobal = (row: ReviewRow) => String(roleOf(row).templateId ?? row.roleDefinitionId ?? roleOf(row).id).toLowerCase() === GLOBAL_ADMIN_TEMPLATE;
+  const principal = (row: ReviewRow) => row.principalId || asRecord(row.principal).id;
+  const coverage = assignments.roleCoverage;
+  const rolesKnown = !!coverage && !assignments.loading && !assignments.stale && !assignments.truncated &&
+    assignments.items.every(row => (roleOf(row).templateId || row.roleDefinitionId || roleOf(row).id) && (!isGlobal(row) || principal(row)));
   const active = assignments.items.filter((row) => row.state !== "Eligible");
-  const globalAdmins = active.filter((row) => roleOf(row).templateId === GLOBAL_ADMIN_TEMPLATE || roleOf(row).displayName === "Global Administrator").length;
-  const standing = active.filter((row) => roleOf(row).isPrivileged && permanent(row) && row.assignmentType !== "Activated").length;
+  const globalAdmins = new Set(active.filter(isGlobal).map(principal)).size;
   const eligible = assignments.items.length - active.length;
+  const eligibleAdmins = new Set(assignments.items.filter(row => row.state === "Eligible" && isGlobal(row)).map(principal)).size;
+  const standingKnown = rolesKnown && coverage?.schedules && active.every(row =>
+    typeof roleOf(row).isPrivileged === "boolean" && (!roleOf(row).isPrivileged || row.assignmentType === "Activated" || duration(row)));
+  const standing = active.filter(row => roleOf(row).isPrivileged && duration(row) === "noExpiration" && row.assignmentType !== "Activated").length;
+  const registrationKnown = registration.fetchedAt && !registration.loading && !registration.error && !registration.truncated;
+  const credentialsKnown = credentials.fetchedAt && !credentials.loading && !credentials.error && !credentials.truncated;
+  const policiesKnown = policies.fetchedAt && !policies.loading && !policies.error && !policies.truncated;
 
   const kpis: Kpi[] = [
     {
+      source: policies,
       label: "Enforced",
       base: "Conditional Access",
-      value: count(on),
-      unit: `of ${plural(rows.length, "policy", "policies")}`,
+      value: policiesKnown ? count(on) : "—",
+      unit: policiesKnown ? `of ${plural(rows.length, "policy", "policies")}` : "Unavailable",
       fill: pct(on, rows.length),
       tone: "quiet",
-      foot: `${count(reportOnly)} report-only · ${count(off)} off`,
+      foot: policiesKnown ? `${count(reportOnly)} report-only · ${count(off)} off` : "",
       state: "",
       tip: "Enabled policies are enforced; report-only policies are logged, not enforced",
       href: POLICIES_PATH,
     },
     {
+      source: registration,
       label: "MFA registered",
       base: `Target ${MFA_TARGET}%`,
-      value: mfaPct == null ? "—" : `${Math.round(mfaPct)}%`,
-      unit: `of ${plural(users.length, "user")}`,
+      value: !registrationKnown || mfaPct == null ? "—" : `${Math.round(mfaPct)}%`,
+      unit: registrationKnown ? `of ${plural(users.length, "user")}` : "Unavailable",
       fill: mfaPct ?? 0,
       tick: MFA_TARGET,
       tone: adminsWithout > 0 ? "bad" : mfaPct != null && mfaPct < MFA_TARGET ? "warn" : "quiet",
-      foot: `${plural(adminsWithout, "admin")} without`,
-      state: adminsWithout > 0 ? "Act" : mfaPct == null ? "" : mfaPct < MFA_TARGET ? "Below target" : "Healthy",
+      foot: !registrationKnown ? "" : `${plural(adminsWithout, "admin")} without`,
+      state: !registrationKnown ? "" : adminsWithout > 0 ? "Act" : mfaPct == null ? "" : mfaPct < MFA_TARGET ? "Below target" : "Healthy",
       tip: registration.error || `${count(mfaRegistered)} of ${count(users.length)} users have registered an MFA method`,
       href: AUTH_REGISTRATION_PATH,
     },
     {
       label: "Global admins",
       base: `Under ${GLOBAL_ADMIN_LIMIT + 1}`,
-      value: assignments.error ? "—" : count(globalAdmins),
-      unit: "active",
+      value: rolesKnown ? count(globalAdmins) : "—",
+      unit: rolesKnown ? "active principals" : "Unavailable",
       fill: pct(globalAdmins, GLOBAL_ADMIN_LIMIT + 1),
       tick: pct(GLOBAL_ADMIN_LIMIT, GLOBAL_ADMIN_LIMIT + 1),
-      tone: globalAdmins > GLOBAL_ADMIN_LIMIT ? "warn" : "quiet",
-      foot: `${count(eligible)} eligible via PIM`,
-      state: globalAdmins > GLOBAL_ADMIN_LIMIT ? "Too many" : globalAdmins > 0 ? "Healthy" : "",
+      tone: rolesKnown && globalAdmins > GLOBAL_ADMIN_LIMIT ? "warn" : "quiet",
+      foot: rolesKnown && coverage?.eligibility ? `${count(eligibleAdmins)} eligible via PIM` : "Eligibility unavailable",
+      state: !rolesKnown ? "" : globalAdmins > GLOBAL_ADMIN_LIMIT ? "Too many" : globalAdmins > 0 ? "Healthy" : "",
       tip: assignments.error || "Microsoft recommends fewer than five Global Administrators",
       href: "/entra/roles/assignments",
     },
     {
       label: "Standing access",
       base: "Privileged roles",
-      value: assignments.error ? "—" : count(standing),
+      value: standingKnown ? count(standing) : "—",
       unit: "permanent",
       fill: standing > 0 ? 100 : 0,
       tone: standing > 0 ? "warn" : "quiet",
-      foot: `${plural(active.length, "active assignment")}`,
-      state: standing > 0 ? "Review" : "Clear",
+      foot: rolesKnown ? plural(active.length, "active assignment") : "Unavailable",
+      state: !standingKnown ? "Unknown" : standing > 0 ? "Review" : "Clear",
       tip: "Permanent active assignments to privileged roles, outside PIM activation",
       href: "/entra/roles/assignments",
     },
     {
+      source: credentials,
       label: "App credentials",
       base: `Expiry ${CREDENTIAL_WARN_DAYS} d`,
-      value: credentials.error ? "—" : count(expired + expiring),
+      value: !credentialsKnown ? "—" : count(expired + expiring),
       unit: "need renewal",
       fill: expired + expiring > 0 ? 100 : 0,
       tone: expired > 0 ? "bad" : expiring > 0 ? "warn" : "quiet",
-      foot: `${count(expired)} expired · ${count(expiring)} soon`,
-      state: expired > 0 ? "Act" : expiring > 0 ? "Renew" : "Clear",
+      foot: !credentialsKnown ? "Unavailable" : `${count(expired)} expired · ${count(expiring)} soon`,
+      state: !credentialsKnown ? "" : expired > 0 ? "Act" : expiring > 0 ? "Renew" : "Clear",
       tip: credentials.error || `${count(credentials.items.length)} secrets and certificates across app registrations and SAML apps`,
       href: "/entra/applications/credentials",
     },
@@ -867,32 +881,36 @@ function EntraOverview({ signedIn }: { signedIn: boolean }) {
       key: "creds-soon", tone: "warn" as const, item: "App credentials", detail: `expire within ${CREDENTIAL_WARN_DAYS} d`, area: "Applications", count: expiring,
       action: "Open", href: "/entra/applications/credentials",
     }] : []),
-    ...(globalAdmins > GLOBAL_ADMIN_LIMIT ? [{
+    ...(rolesKnown && globalAdmins > GLOBAL_ADMIN_LIMIT ? [{
       key: "global-admins", tone: "warn" as const, item: "Global Administrators", detail: `recommended ${GLOBAL_ADMIN_LIMIT} or fewer`, area: "Roles", count: globalAdmins,
       action: "Open", href: "/entra/roles/assignments",
     }] : []),
-    ...(standing > 0 ? [{
+    ...(standingKnown && standing > 0 ? [{
       key: "standing", tone: "warn" as const, item: "Permanent privileged assignments", area: "Roles", count: standing,
       tip: "Make these eligible through PIM", action: "Open", href: "/entra/roles/assignments",
     }] : []),
   ];
 
   const controls = findings.filter((finding) => ["mfa", "block", "locations", "device-filters"].includes(finding.key));
-  const gaps = sources.map((source) => source.error).filter((error): error is string => Boolean(error));
+  const gaps = sources.flatMap((source, i) => {
+    const name = ["Policies", "Locations", "Registration", "Credentials", "Roles"][i];
+    return source.truncated ? [name + " inventory is incomplete."] : source.error ? [name + " · " + source.error] : [];
+  });
+  if (rolesKnown && coverage?.schedules && !standingKnown) gaps.push("Privileged role or duration information is incomplete.");
 
   return (
     <div className="stack ov-page">
       <OverviewHeader
         eyebrow="Entra"
         description="Conditional Access, authentication, roles and app credentials"
-        fetchedAt={policies.fetchedAt}
+        fetchedAt={sources.every(source => source.fetchedAt) ? sources.map(source => source.fetchedAt!).sort()[0] : null}
         gaps={gaps}
         loading={loading}
         onRefresh={refresh}
       />
       <KpiTiles kpis={kpis} />
       <div className="ov-split">
-        <AttentionTable issues={issues} countLabel="Count" loading={loading && rows.length === 0} />
+        <AttentionTable issues={issues} countLabel="Count" loading={loading} incomplete={!!gaps.length || !standingKnown} />
         <ShareCard
           className="ov-health"
           title="Policy states"
@@ -911,7 +929,7 @@ function EntraOverview({ signedIn }: { signedIn: boolean }) {
           of={rows.length}
           rows={controls.map((finding) => ({ label: finding.title.replace(/^Require /, "").replace(/^Use /, ""), count: finding.items.length }))}
         />
-        <ShareCard
+        {standingKnown && coverage?.eligibility ? <ShareCard
           title="Role assignments"
           base={plural(assignments.items.length, "assignment")}
           rows={[
@@ -919,7 +937,7 @@ function EntraOverview({ signedIn }: { signedIn: boolean }) {
             { label: "Other active", count: active.length - standing },
             { label: "Eligible", count: eligible },
           ].filter((row) => row.count > 0)}
-        />
+        /> : <p className="muted">Role breakdown unavailable until active and eligible schedules are complete.</p>}
         <ShareCard
           title="Named locations"
           base={plural(locations.items.length, "location")}

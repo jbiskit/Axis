@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createWindowsUpdateRing, type WindowsUpdateRing } from "../../lib/tauri";
 import { WindowsUpdateRingFields } from "./WindowsUpdateRingFields";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 /** Blank ring — Graph fills anything left null with its own default. */
 export function draftRing(): WindowsUpdateRing {
@@ -106,12 +107,7 @@ export function CreateWindowsUpdateRingDialog({
   if (!open) return null;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={JSON.stringify(ring) !== JSON.stringify(draftRing())}>
       <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -177,9 +173,7 @@ export function CreateWindowsUpdateRingDialog({
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
 
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -190,6 +184,6 @@ export function CreateWindowsUpdateRingDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

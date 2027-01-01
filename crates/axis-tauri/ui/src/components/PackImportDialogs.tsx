@@ -8,13 +8,13 @@ import {
 import { tokenForSource } from "../lib/baselines/sources";
 import { navigate } from "../lib/route";
 import { useWriteGate } from "../lib/readOnly";
-import { CloseButton } from "./ui/CloseButton";
 import {
   fetchBaselineExport,
   fetchPackArtifactText,
   importPackJsonDocument,
   importPackScriptText,
 } from "../lib/tauri";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 function displayNameFromDocument(document: Record<string, unknown>, fallback: string): string {
   if (typeof document.displayName === "string" && document.displayName.trim()) {
@@ -58,7 +58,7 @@ export function BaselineImportDialog({
   const script = isScriptPackArtifact(reference.artifactKind);
   const [name, setName] = useState(reference.name);
   const [description, setDescription] = useState("");
-  const [document, setDocument] = useState<unknown | null>(null);
+  const [document, setDocument] = useState<Record<string, unknown> | null>(null);
   const [scriptText, setScriptText] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -111,14 +111,6 @@ export function BaselineImportDialog({
     script,
   ]);
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
-
   async function importArtifact() {
     setSaving(true);
     setError(null);
@@ -148,13 +140,11 @@ export function BaselineImportDialog({
 
   const ready = script ? Boolean(scriptText?.trim()) : document != null;
 
+  const hasChanges = name !== (document ? displayNameFromDocument(document, reference.name) : reference.name) ||
+    description !== (document ? descriptionFromDocument(document) : "");
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={saving} dirty={hasChanges}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -164,7 +154,7 @@ export function BaselineImportDialog({
               {packArtifactKindLabel(reference.artifactKind)}
             </p>
           </div>
-          <CloseButton onClick={onClose} disabled={saving} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {loading ? <p className="muted">Downloading pack export…</p> : null}
@@ -192,9 +182,7 @@ export function BaselineImportDialog({
         <div className="object-action-footer">
           <p className="muted">The imported object is created unassigned.</p>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
@@ -207,7 +195,7 @@ export function BaselineImportDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -377,12 +365,7 @@ export function BaselineBulkImportDialog({
   const readyCount = rows.filter((row) => row.include && row.status === "ready").length;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={saving} dirty={rows.some(row => row.status === "ready" && !row.include)}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -391,7 +374,7 @@ export function BaselineBulkImportDialog({
               Import {references.length} pack item{references.length === 1 ? "" : "s"}
             </h2>
           </div>
-          <CloseButton onClick={onClose} disabled={saving} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {progress ? <p className="muted">{progress}</p> : null}
@@ -427,9 +410,7 @@ export function BaselineBulkImportDialog({
         <div className="object-action-footer">
           <p className="muted">{readyCount} ready to import, unassigned.</p>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
@@ -442,6 +423,6 @@ export function BaselineBulkImportDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

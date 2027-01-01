@@ -50,10 +50,10 @@ export function useInspectorSaveAction(action: InspectorSaveAction | null) {
   }, [busy, disabled, label, present, readOnly, setAction]);
 }
 
-export function InspectorSaveButton() {
+export function InspectorSaveButton({ hideWhenDisabled = false }: { hideWhenDisabled?: boolean }) {
   const action = useContext(ActionContext);
   const readOnly = useReadOnly();
-  if (!action) return null;
+  if (!action || (hideWhenDisabled && action.disabled && !action.busy)) return null;
   const disabled = action.disabled || action.busy || readOnly;
   return (
     <button

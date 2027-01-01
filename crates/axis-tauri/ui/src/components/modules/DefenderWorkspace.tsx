@@ -1,3 +1,4 @@
+import { scorePercent, type SecureScoreSnapshot } from "../../types/glance";
 import { useState, type ReactNode } from "react";
 import {
   MDO_CREATE_KINDS,
@@ -163,15 +164,15 @@ const current = (row: ReviewRow) => asRecord(row.current);
 const points = (row: ReviewRow) => `${num(current(row).score)} / ${num(row.maxScore)}`;
 
 function secureScoreHeadline(rows: ReviewRow[]) {
-  const earned = rows.reduce((sum, row) => sum + num(current(row).score), 0);
-  const max = rows.reduce((sum, row) => sum + num(row.maxScore), 0);
-  const percent = max > 0 ? Math.round((earned / max) * 100) : 0;
+  const snapshot = rows[0]?.secureScore as SecureScoreSnapshot | undefined;
+  const percent = scorePercent(snapshot);
   return (
     <div className="axis-panel axis-panel-padded">
       <p className="axis-kicker">Current score</p>
       <h2 style={{ margin: 0 }}>
-        {earned.toFixed(2)} / {max} ({percent}%)
+        {snapshot && percent != null ? percent.toFixed(1) + "% · " + snapshot.currentScore + " / " + snapshot.maxScore : "Unavailable"}
       </h2>
+      {snapshot?.createdDateTime && <p className="muted">Microsoft snapshot · {new Date(snapshot.createdDateTime).toLocaleDateString()}</p>}
     </div>
   );
 }

@@ -19,7 +19,7 @@ export type ReviewColumn = {
   key: string;
   label: string;
   value: (row: ReviewRow, names: ReviewNames) => string;
-  /** Hidden while the inspector is open, so the table narrows by dropping whole columns. */
+  /** Lower-priority columns collapse first as the list narrows. */
   secondary?: boolean;
   /** Adds a dropdown above the list that keeps only rows with the chosen value. */
   filter?: boolean;
@@ -192,7 +192,7 @@ export function ReviewWorkbench({
   headerActions,
   bulkActions,
   canDeleteRow = () => true,
-  inspectorNote = "Read-only review. The full Graph object is shown.",
+  inspectorNote = "Read-only review",
 }: {
   /** Extra page-header buttons, before Refresh. */
   headerActions?: ReactNode | ((helpers: ReviewHelpers) => ReactNode);
@@ -200,7 +200,7 @@ export function ReviewWorkbench({
   bulkActions?: (checked: ReviewRow[], helpers: ReviewHelpers) => ReactNode;
   /** Rows of a deletable kind that still can't be deleted (a default policy) get no trash control. */
   canDeleteRow?: (row: ReviewRow) => boolean;
-  /** Banner on the inspector; empty for kinds Axis can edit. */
+  /** Inspector label for read-only views. */
   inspectorNote?: string;
   kind: ReviewKind;
   eyebrow: string;
@@ -408,7 +408,9 @@ export function ReviewWorkbench({
     />
   );
 
-  const shown = selected ? columns.filter((column) => !column.secondary) : columns;
+  const primary = columns.find(column => !column.secondary);
+  const columnClass = (column: ReviewColumn) =>
+    column.secondary ? "col-secondary" : column === primary ? "col-primary" : "col-context";
   const master = (
     <div className="stack review-master">
       <PageHeader
@@ -428,7 +430,7 @@ export function ReviewWorkbench({
       />
       {exportError && <div className="axis-alert axis-alert-danger" role="alert">{exportError}</div>}
       {note ? <div className="axis-alert">{note}</div> : null}
-      {headline && rows.length > 0 ? headline(rows) : null}
+      {headline && !inventory.loading && !inventory.truncated && !inventory.error && rows.length > 0 ? headline(rows) : null}
       {inventory.error ? <div className="axis-alert axis-alert-danger">{inventory.error}</div> : null}
       {inventory.truncated ? <div className="axis-alert">Showing the first {rows.length} items.</div> : null}
       {bulkBar}
@@ -470,7 +472,7 @@ export function ReviewWorkbench({
         ))}
       />
       <section className="axis-panel axis-table-wrap workspace-scroll">
-        <table className={`axis-table review-table${selected ? " is-inspecting" : ""}`}>
+        <table className="axis-table inventory-table review-table">
           <thead>
             <tr>
               <th className="axis-table-check">
@@ -483,8 +485,8 @@ export function ReviewWorkbench({
                 />
               </th>
               <SortableTh column="name" label="Name" sort={sort} onSort={toggle} />
-              {shown.map((column) => (
-                <SortableTh key={column.key} column={column.key} label={column.label} sort={sort} onSort={toggle} />
+              {columns.map((column) => (
+                <SortableTh key={column.key} column={column.key} label={column.label} sort={sort} onSort={toggle} className={columnClass(column)} />
               ))}
             </tr>
           </thead>
@@ -493,7 +495,7 @@ export function ReviewWorkbench({
               ...(grouping
                 ? [
                     <tr key={`group:${label}`} className="review-group-row" onClick={() => toggleGroup(label)}>
-                      <td colSpan={shown.length + 2}>
+                      <td colSpan={columns.length + 2}>
                         <button type="button" className="review-group-toggle" aria-expanded={!collapsed.has(label)}>
                           {collapsed.has(label) ? "▸" : "▾"} {label}
                         </button>
@@ -520,11 +522,10 @@ export function ReviewWorkbench({
                     />
                   </td>
                   <td style={indent(row) ? { paddingLeft: `${0.75 + indent(row) * 1.25}rem` } : undefined}>
-                    {indent(row) ? <span className="muted">↳ </span> : null}
-                    <span className="review-name">{name}</span>
+                    <span className="list-name" title={name}>{indent(row) ? "↳ " : ""}{name}</span>
                   </td>
-                  {shown.map((column) => (
-                    <td key={column.key} className="muted">
+                  {columns.map((column) => (
+                    <td key={column.key} className={`muted ${columnClass(column)}`}>
                       {column.value(row, names) || "—"}
                     </td>
                   ))}
@@ -534,7 +535,7 @@ export function ReviewWorkbench({
             ])}
             {!inventory.loading && !inventory.error && sorted.length === 0 ? (
               <tr>
-                <td colSpan={shown.length + 2} className="muted">
+                <td colSpan={columns.length + 2} className="muted">
                   Nothing found.
                 </td>
               </tr>
@@ -565,7 +566,7 @@ export function ReviewWorkbench({
                 kind={kind}
                 id={String(selected.id)}
                 fallbackTitle={titleOf(selected)}
-                incomplete={inspectorNote || undefined}
+                eyebrow={inspectorNote || undefined}
                 onClose={closeActive}
                 summary={summary?.(selected, names)}
               />

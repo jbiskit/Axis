@@ -181,10 +181,7 @@ fn spec_for(kind: &str, id: &str) -> Result<KindSpec, GraphError> {
                 "/deviceAppManagement/mobileApps/{enc}/assignments"
             )),
             settings_path: None,
-            extra_paths: vec![(
-                "installSummary",
-                format!("/deviceAppManagement/mobileApps/{enc}/installSummary"),
-            )],
+            extra_paths: vec![],
             decode_scripts: false,
         },
         "script:platform-powershell" => KindSpec {
@@ -284,6 +281,13 @@ fn spec_for(kind: &str, id: &str) -> Result<KindSpec, GraphError> {
             assignments_path: Some(format!(
                 "/deviceManagement/windowsDriverUpdateProfiles/{enc}/assignments"
             )),
+            settings_path: None,
+            extra_paths: vec![],
+            decode_scripts: false,
+        },
+        "directoryGroup" => KindSpec {
+            object_path: format!("/groups/{enc}"),
+            assignments_path: None,
             settings_path: None,
             extra_paths: vec![],
             decode_scripts: false,
@@ -591,7 +595,31 @@ pub async fn fetch_graph_object_detail(
     kind: &str,
     id: &str,
 ) -> Result<GraphObjectDetail, GraphError> {
-    let spec = spec_for(kind, id)?;
+    read_detail(access_token, kind, id, spec_for(kind, id)?).await
+}
+
+/// Compliance counts are live tenant data and don't belong in reusable packs.
+pub async fn fetch_inspector_detail(
+    access_token: &str,
+    kind: &str,
+    id: &str,
+) -> Result<GraphObjectDetail, GraphError> {
+    let mut spec = spec_for(kind, id)?;
+    if kind == "compliancePolicy" {
+        spec.extra_paths.push((
+            "deviceStatusOverview",
+            crate::compliance_status::device_status_overview_path(id),
+        ));
+    }
+    read_detail(access_token, kind, id, spec).await
+}
+
+async fn read_detail(
+    access_token: &str,
+    kind: &str,
+    id: &str,
+    spec: KindSpec,
+) -> Result<GraphObjectDetail, GraphError> {
     let client = GraphClient::new();
     let object_path = if kind == "compliancePolicy" {
         format!("{}?{COMPLIANCE_SCHEDULED_ACTIONS_EXPAND}", spec.object_path)
@@ -653,9 +681,8 @@ pub async fn fetch_graph_object_detail(
         warnings.push("Assignments: Graph did not return the policy set's assignments.".into());
     }
     let mut assignments = take_embedded_assignments(&object);
-    let winget = object["@odata.type"].as_str().unwrap_or("").to_ascii_lowercase().contains("wingetapp");
-    // Read the parent first. It can supply assignments and determines which app reports apply.
-    let (assignment_rows, setting_rows, icon, extras_read, store_reports) = tokio::join!(
+    // Read the parent first. It can supply assignments and the app icon.
+    let (assignment_rows, setting_rows, icon, extras_read) = tokio::join!(
         async {
             let path = spec.assignments_path.as_deref().filter(|_| assignments.is_empty())?;
             Some(client.fetch_all_pages::<Value>(access_token, path, "beta", usize::MAX).await)
@@ -681,27 +708,9 @@ pub async fn fetch_graph_object_detail(
         async {
             let mut results = Vec::new();
             for (name, path) in &spec.extra_paths {
-                if winget && *name == "installSummary" {
-                    continue;
-                }
                 results.push((*name, client.fetch_plain::<Value>(access_token, path, "beta").await));
             }
             results
-        },
-        async {
-            if !winget {
-                return None;
-            }
-            Some(tokio::join!(
-                fetch_store_install_report(
-                    &client, access_token, id,
-                    "/deviceManagement/reports/retrieveDeviceAppInstallationStatusReport", DEVICE_INSTALL_SELECT,
-                ),
-                fetch_store_install_report(
-                    &client, access_token, id,
-                    "/deviceManagement/reports/getUserInstallStatusReport", USER_INSTALL_SELECT,
-                ),
-            ))
         },
     );
 
@@ -744,20 +753,6 @@ pub async fn fetch_graph_object_detail(
             Err(error) => warnings.push(format!("{name}: {error}")),
         }
     }
-    if let Some((devices, users)) = store_reports {
-        for (name, label, result) in [
-            ("deviceInstallStatus", "Device install status", devices),
-            ("userInstallStatus", "User install status", users),
-        ] {
-            match result {
-                Ok(value) => {
-                    extras.insert(name.into(), value);
-                }
-                Err(error) => warnings.push(format!("{label}: {error}")),
-            }
-        }
-    }
-
     let (script_text, detection_script_text, remediation_script_text) = if spec.decode_scripts {
         let script_text = decode_b64(object.get("scriptContent").and_then(Value::as_str));
         let detection_script_text =
@@ -811,161 +806,6 @@ pub async fn fetch_graph_object_detail(
         },
         warnings,
     })
-}
-
-const DEVICE_INSTALL_SELECT: &[&str] = &[
-    "AppInstallState",
-    "AppInstallStateDetails",
-    "ApplicationId",
-    "AppVersion",
-    "AssignmentFilterIdsExist",
-    "AssignmentFilterIdsList",
-    "DeviceId",
-    "DeviceName",
-    "ErrorCode",
-    "HexErrorCode",
-    "InstallState",
-    "InstallStateDetail",
-    "LastModifiedDateTime",
-    "Platform",
-    "UserName",
-    "UserId",
-    "UserPrincipalName",
-];
-
-const USER_INSTALL_SELECT: &[&str] = &[
-    "UserName",
-    "UserPrincipalName",
-    "FailedCount",
-    "InstalledCount",
-    "PendingInstallCount",
-    "NotInstalledCount",
-    "NotApplicableCount",
-    "UserId",
-    "ApplicationId",
-];
-
-const STORE_INSTALL_ROW_CAP: i64 = 500;
-
-async fn fetch_store_install_report(
-    client: &GraphClient,
-    access_token: &str,
-    app_id: &str,
-    path: &str,
-    select: &[&str],
-) -> Result<Value, GraphError> {
-    let filter = format!("(ApplicationId eq '{app_id}')");
-    let mut skip = 0i64;
-    let mut rows = Vec::new();
-    let mut total;
-    loop {
-        let body = json!({
-            "top": 50,
-            "skip": skip,
-            "select": select,
-            "orderBy": [],
-            "search": "",
-            "filter": filter,
-        });
-        let text = client
-            .post_intune_report_text(access_token, path, &body)
-            .await?;
-        let document = decode_report_document(&text)?;
-        let (page_total, page_rows) = report_rows(&document);
-        total = page_total;
-        let page_len = page_rows.len() as i64;
-        rows.extend(page_rows);
-        if page_len == 0 {
-            break;
-        }
-        skip += page_len;
-        if skip >= total || skip >= STORE_INSTALL_ROW_CAP || page_len < 50 {
-            break;
-        }
-    }
-    Ok(json!({
-        "total": total,
-        "rows": rows,
-    }))
-}
-
-fn decode_report_document(text: &str) -> Result<Value, GraphError> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(json!({ "Schema": [], "Values": [], "TotalRowCount": 0 }));
-    }
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        if let Value::String(encoded) = value {
-            return decode_b64_json(&encoded);
-        }
-        if value.is_object() {
-            return Ok(value);
-        }
-    }
-    decode_b64_json(trimmed.trim_matches('"'))
-}
-
-fn decode_b64_json(raw: &str) -> Result<Value, GraphError> {
-    let compact: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(compact.as_bytes())
-        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact.as_bytes()))
-        .map_err(|_| GraphError::Request {
-            status: 502,
-            code: None,
-            message: "Install status report was not readable.".into(),
-            permission_related: false,
-        })?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-fn report_rows(document: &Value) -> (i64, Vec<Value>) {
-    let columns: Vec<String> = document
-        .get("Schema")
-        .or_else(|| document.get("schema"))
-        .and_then(Value::as_array)
-        .map(|columns| {
-            columns
-                .iter()
-                .filter_map(|column| {
-                    column
-                        .get("Column")
-                        .or_else(|| column.get("column"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let values = document
-        .get("Values")
-        .or_else(|| document.get("values"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let total = document
-        .get("TotalRowCount")
-        .or_else(|| document.get("totalRowCount"))
-        .and_then(Value::as_i64)
-        .unwrap_or(values.len() as i64);
-    let rows = values
-        .into_iter()
-        .map(|row| {
-            if row.is_object() {
-                return row;
-            }
-            let cells = row.as_array().cloned().unwrap_or_default();
-            let mut record = serde_json::Map::new();
-            for (index, key) in columns.iter().enumerate() {
-                record.insert(
-                    key.clone(),
-                    cells.get(index).cloned().unwrap_or(Value::Null),
-                );
-            }
-            Value::Object(record)
-        })
-        .collect();
-    (total, rows)
 }
 
 fn encode_b64(text: &str) -> String {

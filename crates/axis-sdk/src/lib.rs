@@ -5,6 +5,9 @@ mod assignments;
 mod auth;
 mod autopilot_profiles;
 mod licence_names;
+mod tenant_reports;
+mod core_evidence;
+pub use tenant_reports::{archive_usage, audit_search_records, exchange_mailboxes, tenant_reports, tenant_reports_with_progress, ReportSource};
 mod ca_coverage;
 mod catalog_index;
 mod client_container;
@@ -12,6 +15,8 @@ mod compliance_docs;
 mod compliance_policy;
 mod compliance_status;
 mod device_actions;
+mod device_configuration;
+pub use device_configuration::save_device_configuration;
 mod device_compare;
 mod device_detail;
 mod device_policies;
@@ -38,6 +43,7 @@ mod pack_diff;
 mod pack_export;
 mod pack_kits;
 mod pack_restore;
+mod policy_facts;
 mod policy_health;
 mod policy_sets;
 mod purview;
@@ -53,6 +59,7 @@ mod tenant_health;
 mod types;
 mod whatif;
 mod win32_apps;
+pub mod autopatch;
 mod windows_update;
 mod write_log;
 pub mod agent_tools;
@@ -86,7 +93,8 @@ pub use auth::{
     decode_access_token_claims, device_code_client_id, device_code_scopes, device_code_tenant,
     is_graph_command_line_tools_client, is_write_or_privileged_scope, parse_extra_scopes,
     scopes_for_mode, scopes_for_mode_with_extras, token_scp_has_write_scopes, AuthError, AuthManager,
-    BrowserSignIn, PollResult, SessionTokens, StoredSignIn, StoredSignInOutcome, TokenClaims,
+    BrowserSignIn, PollResult, SessionTokens, StoredSignIn, StoredSignInOutcome,
+    TenantConnectionPreview, TokenClaims,
 };
 pub use autopilot_profiles::{
     autopilot_profile_create_body_from_export, create_autopilot_profile,
@@ -110,7 +118,8 @@ pub use compliance_policy::{
     CreateCompliancePolicyInput, UpdateCompliancePolicyInput,
 };
 pub use compliance_status::{
-    fetch_compliance_policy_status, fetch_compliance_policy_status_with_options,
+    fetch_compliance_policy_settings, fetch_compliance_policy_status,
+    fetch_compliance_policy_status_with_options,
     ComplianceDeviceStatus, ComplianceDeviceStatusOverview, CompliancePolicyStatusReport,
     ComplianceSettingStatusSummary, ComplianceSettingsReportState, ComplianceUserStatus,
 };
@@ -136,7 +145,7 @@ pub use device_recovery::{
     reveal_laps_credentials, rotate_managed_device_laps_password, BitLockerRecoveryKeySummary,
     LapsCredentialInfo,
 };
-pub use devices::fetch_managed_device_list;
+pub use devices::{fetch_managed_device_list, fetch_managed_device_list_with_limit};
 pub use domain_join::{
     create_domain_join_body, create_domain_join_profile, CreateDomainJoinInput,
     CreatedDomainJoinProfile,
@@ -164,7 +173,7 @@ pub use feature_updates::{
     fetch_feature_update_profile, update_feature_update_profile, FeatureUpdateEligibility,
     fetch_feature_update_catalog, FeatureUpdateCatalogItem, FeatureUpdateProfile,
 };
-pub use glance::{fetch_tenant_glance, list_intune_audit_events};
+pub use glance::{fetch_assessment_inventory, fetch_assessment_inventory_with_progress, fetch_tenant_glance, list_intune_audit_events, InventoryCheck};
 pub use graph::{set_throttle_listener, GraphClient, GraphError, ThrottleNotice};
 pub use intunewin::{
     find_catalog_upload_matches, link_win32_app_dependency, link_win32_app_supersedence,
@@ -182,7 +191,7 @@ pub use remote_help::{
     RemoteHelpSettings, RemoteHelpStatus,
 };
 pub use object_detail::{
-    create_tenant_script, fetch_configuration_policy_template, fetch_graph_object_detail,
+    create_tenant_script, fetch_configuration_policy_template, fetch_graph_object_detail, fetch_inspector_detail,
     list_configuration_policy_templates, update_script_content, ConfigurationPolicyTemplateSummary,
     CreateTenantScriptInput, GraphObjectDetail, SnapshotReads, UpdateScriptContentInput,
 };
@@ -199,7 +208,7 @@ pub use exchange_write::{
 };
 pub use purview::{fetch_sensitive_types, purview_catalog, PURVIEW_CATALOG_JSON};
 pub use assignment_filters::{save_assignment_filter, AssignmentFilterInput};
-pub use policy_sets::{policy_set_candidates, save_policy_set, PolicySetCandidates, PolicySetInput};
+pub use policy_sets::{policy_set_candidates, remove_policy_set_member, save_policy_set, PolicySetCandidates, PolicySetInput};
 pub use object_metadata::{
     can_delete_graph_object, can_update_object_metadata, delete_graph_object,
     fetch_windows_autopilot_settings, mobile_app_delete_links, mobile_app_relationships,
@@ -224,13 +233,15 @@ pub use pack_kits::{
     PackKitsError, PackManifestView, PackWorkspace,
 };
 pub use pack_restore::{
+    preview_pack_policy,
     apply_kit_apply, apply_restore, import_pack_json_document, preview_policy_set_import, import_pack_script_text,
     kit_apply_selection_preview, list_restore_candidates, plan_kit_apply, plan_restore,
     KitApplyPlan, KitApplyResult, PackImportResult, PackRestoreError, RestoreApplyResult,
     RestoreCandidate, RestoreItemStatus, RestoreMode, RestoreOptions, RestoreStep, RestorePlan, RestorePlanItem,
 };
 pub use policy_health::{
-    fetch_app_install_health, fetch_configuration_policy_health, fetch_device_configuration_devices, index_app_install,
+    fetch_app_install_health, fetch_compliance_policy_health, fetch_configuration_policy_health,
+    fetch_deployment_status, index_app_install,
     index_policy_health, lookup_app_install, lookup_policy_health, AppInstallHealth, PolicyHealth,
 };
 pub use ca_coverage::{evaluate_conditional_access, fetch_conditional_access_coverage, fetch_conditional_access_sign_ins, search_conditional_access_apps, create_conditional_access_policy, create_named_location, update_conditional_access_policy, fetch_signed_in_user, ConditionalAccessCoverage};
@@ -255,7 +266,7 @@ pub use store_apps::{
     CreateWinGetAppInput, StoreCatalogHit, StoreCatalogManifest, UpdateWinGetAppInput,
 };
 pub use setting_usage::{
-    fetch_setting_usage_index, SettingUsage, SettingUsageIndex, SettingUsagePolicy,
+    dashboard_settings, fetch_setting_usage_index, SettingUsage, SettingUsageIndex, SettingUsagePolicy,
     SettingUsageValue,
 };
 pub use tenant_health::{fetch_tenant_health, HealthItem, HealthStatus, TenantHealth};

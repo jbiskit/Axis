@@ -16,13 +16,15 @@ function daysUntil(value: string | null): number | null {
 /** Short value for the right of the row: days to expiry, or time since the last sync. */
 export function healthValue(item: HealthItem): string {
   const left = daysUntil(item.expires);
+  if (item.status === "error") return left != null && left < 0 ? "Expired" : "Failed";
+  if (item.status === "unknown") return "Unknown";
   if (left != null) return left < 0 ? "Expired" : `${left} d`;
   const since = daysUntil(item.lastSync);
   if (since != null) {
     const ago = -since;
     return ago >= 7 ? `No sync ${ago} d` : ago >= 1 ? `Synced ${ago} d` : "Synced today";
   }
-  return item.status === "unknown" ? "Unknown" : "OK";
+  return item.status === "warning" ? "Warning" : "OK";
 }
 
 /** Expiry bars fill by days left out of a year; sync-based items are full. */
@@ -34,7 +36,7 @@ function healthFill(item: HealthItem): number {
 
 /**
  * Certificates, tokens, and connectors. Loaded on its own so the rest of the
- * overview does not wait on eight extra Graph reads; `refreshKey` reloads it.
+ * overview does not wait on connector reads; `refreshKey` reloads it.
  */
 export function useTenantHealth(refreshKey: string) {
   const [health, setHealth] = useState<TenantHealth | null>(null);

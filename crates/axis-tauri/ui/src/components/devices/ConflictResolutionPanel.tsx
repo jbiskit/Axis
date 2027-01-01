@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useNativeDialogDismiss } from "../ui/useDialogDismiss";
 import {
   conflictValue, findConflictPairs, inheritedSets, planSettings, policyKind, policyVersion, readPolicy,
   type ConflictPair, type LivePolicy,
@@ -47,6 +48,7 @@ export function ConflictResolutionPanel({ device, anchor, initialKey, onClose }:
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState("");
   const readOnly = useReadOnly();
   const [synced, setSynced] = useState(false);
@@ -105,15 +107,17 @@ export function ConflictResolutionPanel({ device, anchor, initialKey, onClose }:
     finally { setBusy(false); }
   }
 
+  const { requestDismiss, confirmation, dialogProps } = useNativeDialogDismiss(dialog, () => onClose(Boolean(saved)), dirty && !saved, busy);
   return (
     <dialog ref={dialog} className="axis-modal conflict-panel" aria-labelledby="resolve-title"
-      onCancel={(e) => { e.preventDefault(); if (!busy) onClose(Boolean(saved)); }}>
+      {...dialogProps}>
+      {confirmation}
       <header>
         <div>
           <span className="muted">{device.deviceName} · Settings Catalog</span>
           <h2 id="resolve-title">{saved ? "Pending verification" : "Resolve policy conflicts"}</h2>
         </div>
-        <button className="axis-btn" disabled={busy} onClick={() => onClose(Boolean(saved))}>Close</button>
+        <button className="axis-btn" disabled={busy} onClick={requestDismiss}>Close</button>
       </header>
       {saved ? (
         <div className="stack">
@@ -143,7 +147,7 @@ export function ConflictResolutionPanel({ device, anchor, initialKey, onClose }:
             : !pair && !error ? <p>No matching pair of editable Settings Catalog policies was found.</p> : null}
           {pair && policies.length === 2 && !loading && (
             <ResolutionEditor key={pair.peer.id} device={device} policies={policies} pair={pair}
-              initialKey={initialKey} counts={counts} busy={busy} setBusy={setBusy} onSaved={setSaved} />
+              initialKey={initialKey} counts={counts} busy={busy} setBusy={setBusy} setDirty={setDirty} onSaved={setSaved} />
           )}
         </>
       )}
@@ -152,7 +156,7 @@ export function ConflictResolutionPanel({ device, anchor, initialKey, onClose }:
   );
 }
 
-function ResolutionEditor({ device, policies, pair, initialKey, counts, busy, setBusy, onSaved }: {
+function ResolutionEditor({ device, policies, pair, initialKey, counts, busy, setBusy, setDirty, onSaved }: {
   device: ManagedDeviceDetail;
   policies: LivePolicy[];
   pair: ConflictPair;
@@ -160,6 +164,7 @@ function ResolutionEditor({ device, policies, pair, initialKey, counts, busy, se
   counts: Record<string, number>;
   busy: boolean;
   setBusy: (busy: boolean) => void;
+  setDirty: (dirty: boolean) => void;
   onSaved: (message: string) => void;
 }) {
   const readOnly = useReadOnly();
@@ -180,6 +185,13 @@ function ResolutionEditor({ device, policies, pair, initialKey, counts, busy, se
   const target = policies[1 - winnerIndex];
   const selected = pair.rows.filter((row) => keys.includes(row.key));
   const settingsAction = action === "match" || action === "remove";
+  const keysChanged = initialKey ? keys.length !== 1 || keys[0] !== initialKey : keys.length > 0;
+  const dirty = !!review || winnerIndex !== 0 || action !== "match" || keysChanged ||
+    groupIds.length > 0 || assignment !== -1 || !!filterId || filterMode !== "exclude";
+  useEffect(() => {
+    setDirty(dirty);
+    return () => setDirty(false);
+  }, [dirty, setDirty]);
   const incompatible = selected.some((row) => row.ids[0] !== row.ids[1]);
   const inherited = inheritedSets(target).length > 0;
   const groupOptions = [...device.deviceGroups, ...device.userGroups].map((g) => ({

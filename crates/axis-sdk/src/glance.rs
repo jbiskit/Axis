@@ -15,39 +15,12 @@ struct Organization {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ManagedDevice {
-    #[serde(default)]
-    operating_system: Option<String>,
-    #[serde(default)]
-    compliance_state: Option<String>,
-    #[serde(default)]
-    last_sync_date_time: Option<String>,
-    #[serde(default)]
-    os_version: Option<String>,
-    #[serde(default)]
-    is_encrypted: Option<bool>,
-    #[serde(default)]
-    managed_device_owner_type: Option<String>,
-    #[serde(default)]
-    enrolled_date_time: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConflictingPolicy {
-    id: Option<String>,
-    #[serde(default)]
-    display_name: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ConflictSummary {
     id: Option<String>,
     #[serde(default)]
     contributing_settings: Vec<String>,
     #[serde(default)]
-    conflicting_device_configurations: Vec<ConflictingPolicy>,
+    conflicting_device_configurations: Vec<GlanceConflictPolicy>,
     #[serde(default)]
     device_checkins_impacted: Option<u32>,
 }
@@ -123,17 +96,57 @@ struct ActivityResult {
     permission_related: bool,
 }
 
-struct AppFailureResult {
-    failed_device_count: Option<u32>,
-    sample_size: Option<u32>,
-    warning: Option<String>,
-}
-
 pub async fn fetch_tenant_glance(
     access_token: &str,
     token_scopes: &[String],
 ) -> Result<TenantGlance, GraphError> {
-    Ok(fetch_glance_and_policy_health(access_token, token_scopes).await.0)
+    Ok(fetch_glance_and_policy_health(access_token, token_scopes, true).await.0)
+}
+
+#[derive(serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum InventoryCheck { Encryption, Compliance, Sync, Policies, Conflicts }
+
+pub async fn fetch_assessment_inventory(token: &str, checks: &[InventoryCheck]) -> serde_json::Value {
+    fetch_assessment_inventory_with_progress(token, checks, |_| {}).await
+}
+
+pub async fn fetch_assessment_inventory_with_progress(
+    token: &str, checks: &[InventoryCheck], mut on_count: impl FnMut(usize),
+) -> serde_json::Value {
+    use InventoryCheck::*;
+    use serde_json::json;
+    let client = GraphClient::new();
+    let mut data = json!({ "warnings": [] });
+    let mut fields = Vec::new();
+    if checks.contains(&Sync) { fields.push("lastSyncDateTime"); }
+    if checks.contains(&Encryption) { fields.push("isEncrypted"); }
+    if checks.contains(&Compliance) { fields.push("complianceState"); }
+    let mut done = fields.len();
+    if !fields.is_empty() {
+        let result = fetch_managed_devices(&client, token, &fields, true).await;
+        if let Some(issue) = result.warning { data["warnings"] = json!([issue.message]); }
+        if checks.contains(&Compliance) {
+            data["compliance"] = json!(summarize_compliance(&result.devices.by_compliance, result.devices.total));
+        }
+        data["devices"] = json!(result.devices);
+        on_count(done);
+    }
+    if checks.contains(&Policies) {
+        let reads = GLANCE_OBJECT_TYPES.iter()
+            .filter(|kind| matches!(kind.id, "CompliancePolicies" | "CompliancePoliciesV2"))
+            .map(|kind| count_family(&client, token, kind)).collect();
+        data["inventory"] = json!(crate::graph::read_in_order(reads).await);
+        done += 1;
+        on_count(done);
+    }
+    if checks.contains(&Conflicts) {
+        let (result, _) = fetch_conflicts(&client, token).await;
+        data["conflicts"] = json!(summarize_conflicts(result));
+        on_count(done + 1);
+    }
+    data["at"] = json!(Utc::now().to_rfc3339());
+    data
 }
 
 /// The environment report uses the same policy rows that drive the conflict
@@ -141,16 +154,17 @@ pub async fn fetch_tenant_glance(
 pub(crate) async fn fetch_glance_and_policy_health(
     access_token: &str,
     token_scopes: &[String],
+    retain_devices: bool,
 ) -> (TenantGlance, Result<Vec<PolicyHealth>, GraphError>) {
     let client = GraphClient::new();
-    let (org_result, devices_result, inventory, (conflict_result, health), app_failure_result, activity_result) =
+    let (org_result, devices_result, inventory, (conflict_result, health), activity_result, score) =
         tokio::join!(
             fetch_organization(&client, access_token),
-            fetch_managed_devices(&client, access_token),
+            fetch_managed_devices(&client, access_token, DEVICE_SUMMARY_FIELDS, retain_devices),
             fetch_inventory(&client, access_token),
             fetch_conflicts(&client, access_token),
-            fetch_app_failures(&client, access_token),
             fetch_recent_audits(access_token),
+            fetch_secure_score(&client, access_token),
         );
 
     let devices = devices_result.devices;
@@ -165,70 +179,13 @@ pub(crate) async fn fetch_glance_and_policy_health(
         endpoint_security: pick_count(&inventory, "EndpointSecurity"),
     };
 
-    let conflicts_to_show = conflict_result.summaries.iter().filter(|item| {
-        item.device_checkins_impacted.unwrap_or(0) > 0
-            || item.conflicting_device_configurations.len() >= 2
-            || !item.contributing_settings.is_empty()
-    });
-    // The detail list is a preview. Count all reported conflicts for the KPI.
-    let conflict_count = conflicts_to_show.clone().count() as u32;
-    let conflict_items: Vec<GlanceConflictItem> = conflicts_to_show
-        .take(8)
-        .enumerate()
-        .map(|(index, item)| {
-            let names: Vec<&str> = item
-                .conflicting_device_configurations
-                .iter()
-                .filter_map(|policy| {
-                    policy
-                        .display_name
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .or(policy.id.as_deref().filter(|id| !id.is_empty()))
-                })
-                .collect();
-            GlanceConflictItem {
-                id: item
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| format!("conflict-{index}")),
-                label: if names.is_empty() {
-                    item.contributing_settings
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "Conflict set".into())
-                } else {
-                    names.into_iter().take(2).collect::<Vec<_>>().join(" ↔ ")
-                },
-                setting_count: item.contributing_settings.len() as u32,
-                policy_count: item.conflicting_device_configurations.len().max(1) as u32,
-                device_checkins_impacted: item.device_checkins_impacted,
-            }
-        })
-        .collect();
+    let conflicts = summarize_conflicts(conflict_result);
+    let conflict_warning = conflicts.warning.clone();
 
-    let devices_impacted = conflict_result
-        .summaries
-        .iter()
-        .filter_map(|item| item.device_checkins_impacted)
-        .filter(|value| *value > 0)
-        .sum();
-
-    let conflict_warning = conflict_result.warning.clone();
-    let conflicts = GlanceConflicts {
-        summary_count: conflict_count,
-        devices_impacted,
-        items: conflict_items,
-        warning: conflict_warning.clone(),
-    };
-
-    let config_error_devices = pick_compliance_bucket(&devices.by_compliance, &["error", "failed"]);
     let failures = GlanceFailures {
-        app_failed_device_count: app_failure_result.failed_device_count,
-        app_failure_sample_size: app_failure_result.sample_size,
-        config_noncompliant_devices: compliance.noncompliant,
-        config_error_devices,
-        warning: app_failure_result.warning,
+        app_failed_device_count: None,
+        compliance_error_devices: pick_compliance_bucket(&devices.by_compliance, &["error", "failed"]),
+        warning: Some("App installation failure totals are not collected.".into()),
     };
 
     let failed_inventory: Vec<_> = inventory
@@ -280,6 +237,8 @@ pub(crate) async fn fetch_glance_and_policy_health(
 
     let glance = TenantGlance {
         organization_name: org_result.organization_name,
+        secure_score: score.0,
+        secure_score_warning: score.1,
         devices,
         policies,
         inventory,
@@ -301,6 +260,31 @@ pub(crate) async fn fetch_glance_and_policy_health(
         fetched_at: Utc::now().to_rfc3339(),
     };
     (glance, health)
+}
+
+async fn fetch_secure_score(
+    client: &GraphClient,
+    token: &str,
+) -> (Option<SecureScoreSnapshot>, Option<String>) {
+    // Microsoft reports the score independently of Intune's device inventory.
+    match client
+        .fetch_plain::<GraphCollection<SecureScoreSnapshot>>(token, "/security/secureScores?$top=1", "v1.0")
+        .await
+    {
+        Ok(rows) => match rows.value.into_iter().next() {
+            Some(score) if score.max_score > 0.0 && score.current_score >= 0.0 => (Some(score), None),
+            _ => (None, Some("Microsoft has no usable Secure Score snapshot for this tenant.".into())),
+        },
+        Err(error) => {
+            let (message, permission_related) = format_graph_error("Secure Score", &error);
+            let detail = if permission_related {
+                format!("{message} Check SecurityEvents.Read.All and the account's access in Defender.")
+            } else {
+                message
+            };
+            (None, Some(detail))
+        }
+    }
 }
 
 struct OrganizationResult {
@@ -339,8 +323,14 @@ async fn fetch_organization(client: &GraphClient, access_token: &str) -> Organiz
     }
 }
 
-async fn fetch_managed_devices(client: &GraphClient, access_token: &str) -> DevicesResult {
-    let path = "/deviceManagement/managedDevices?$select=operatingSystem,osVersion,complianceState,lastSyncDateTime,isEncrypted,managedDeviceOwnerType,enrolledDateTime&$top=999";
+const DEVICE_SUMMARY_FIELDS: &[&str] = &[
+    "osVersion", "complianceState", "lastSyncDateTime", "isEncrypted", "managedDeviceOwnerType", "enrolledDateTime",
+];
+
+async fn fetch_managed_devices(client: &GraphClient, access_token: &str, fields: &[&str], retain: bool) -> DevicesResult {
+    let identity = if retain { "id,deviceName,userPrincipalName," } else { "" };
+    let path = format!("/deviceManagement/managedDevices?$select={identity}operatingSystem,{}&$top=999", fields.join(","));
+    let check_sync = fields.contains(&"lastSyncDateTime");
     let mut devices = DeviceSummary {
         enrolled_last_30_days: vec![0; 30],
         ..Default::default()
@@ -349,15 +339,15 @@ async fn fetch_managed_devices(client: &GraphClient, access_token: &str) -> Devi
     let now = Utc::now();
     let threshold = now - Duration::days(STALE_DEVICE_DAYS);
     let today = now.date_naive();
-    let result = client.for_each_page(access_token, path, "beta", |page: Vec<ManagedDevice>| {
-        for device in page {
+    let result = client.for_each_page(access_token, &path, "beta", |page: Vec<ManagedDeviceSummary>| {
+        for mut device in page {
             devices.total += 1;
             if device.operating_system.as_deref().is_some_and(|os| os.eq_ignore_ascii_case("windows")) {
                 *releases.entry(windows_release(device.os_version.as_deref())).or_insert(0u32) += 1;
             }
-            increment(&mut devices.by_os, device.operating_system);
-            increment(&mut devices.by_compliance, device.compliance_state);
-            increment(&mut devices.by_ownership, device.managed_device_owner_type);
+            increment(&mut devices.by_os, device.operating_system.as_deref());
+            increment(&mut devices.by_compliance, device.compliance_state.as_deref());
+            increment(&mut devices.by_ownership, device.managed_device_owner_type.as_deref());
             if let Some(encrypted) = device.is_encrypted {
                 devices.encryption_reported += 1;
                 if encrypted { devices.encrypted += 1; }
@@ -365,7 +355,9 @@ async fn fetch_managed_devices(client: &GraphClient, access_token: &str) -> Devi
             let active = device.last_sync_date_time.as_deref()
                 .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
                 .is_some_and(|time| time.with_timezone(&Utc) >= threshold);
-            if active { devices.active += 1; } else { devices.stale += 1; }
+            if check_sync {
+                if active { devices.active += 1; } else { devices.stale += 1; }
+            }
             if let Some(enrolled) = device.enrolled_date_time.as_deref()
                 .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
             {
@@ -373,6 +365,10 @@ async fn fetch_managed_devices(client: &GraphClient, access_token: &str) -> Devi
                 if (0..30).contains(&age) {
                     devices.enrolled_last_30_days[(29 - age) as usize] += 1;
                 }
+            }
+            if retain {
+                if device.device_name.trim().is_empty() { device.device_name = device.id.clone(); }
+                devices.records.push(ObservedDevice { device, stale_at_collection: check_sync.then_some(!active) });
             }
         }
     }).await;
@@ -446,6 +442,63 @@ async fn count_family(
     }
 }
 
+fn summarize_conflicts(conflict_result: ConflictResult) -> GlanceConflicts {
+    let conflicts_to_show = conflict_result.summaries.iter().filter(|item| {
+        item.device_checkins_impacted.unwrap_or(0) > 0
+            || item.conflicting_device_configurations.len() >= 2
+            || !item.contributing_settings.is_empty()
+    });
+    let conflict_items: Vec<GlanceConflictItem> = conflicts_to_show
+        .enumerate()
+        .map(|(index, item)| {
+            let names: Vec<&str> = item
+                .conflicting_device_configurations
+                .iter()
+                .filter_map(|policy| {
+                    policy
+                        .display_name
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .or(policy.id.as_deref().filter(|id| !id.is_empty()))
+                })
+                .collect();
+            GlanceConflictItem {
+                id: item
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| format!("conflict-{index}")),
+                label: if names.is_empty() {
+                    item.contributing_settings
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "Conflict set".into())
+                } else {
+                    names.into_iter().take(2).collect::<Vec<_>>().join(" ↔ ")
+                },
+                setting_count: item.contributing_settings.len() as u32,
+                contributing_settings: item.contributing_settings.clone(),
+                policies: item.conflicting_device_configurations.clone(),
+                policy_count: item.conflicting_device_configurations.len().max(1) as u32,
+                device_checkins_impacted: item.device_checkins_impacted,
+            }
+        })
+        .collect();
+
+    let devices_impacted = conflict_result
+        .summaries
+        .iter()
+        .filter_map(|item| item.device_checkins_impacted)
+        .filter(|value| *value > 0)
+        .sum();
+
+    GlanceConflicts {
+        summary_count: conflict_items.len() as u32,
+        devices_impacted,
+        items: conflict_items,
+        warning: conflict_result.warning,
+    }
+}
+
 async fn fetch_conflicts(
     client: &GraphClient,
     access_token: &str,
@@ -459,7 +512,7 @@ async fn fetch_conflicts(
                 .map(|row| ConflictSummary {
                     id: Some(row.policy_id.clone()),
                     contributing_settings: vec![],
-                    conflicting_device_configurations: vec![ConflictingPolicy {
+                    conflicting_device_configurations: vec![GlanceConflictPolicy {
                         id: None,
                         display_name: Some(row.policy_name.clone()),
                     }],
@@ -497,42 +550,6 @@ async fn fetch_conflicts(
         }
     };
     (conflicts, health)
-}
-
-async fn fetch_app_failures(client: &GraphClient, access_token: &str) -> AppFailureResult {
-    let path =
-        "/deviceAppManagement/mobileApps?$filter=isAssigned eq true&$select=id,displayName&$top=12";
-    match client
-        .fetch_all_pages::<serde_json::Value>(access_token, path, "beta", 12)
-        .await
-    {
-        Ok(apps) => {
-            let sample_size = apps.len() as u32;
-            if sample_size == 0 {
-                return AppFailureResult {
-                    failed_device_count: Some(0),
-                    sample_size: Some(0),
-                    warning: None,
-                };
-            }
-            AppFailureResult {
-                failed_device_count: None,
-                sample_size: Some(sample_size),
-                warning: Some(
-                    "App install failure rollup is not yet implemented in the desktop SDK — sample size only."
-                        .into(),
-                ),
-            }
-        }
-        Err(error) => {
-            let (message, _) = format_graph_error("App failures", &error);
-            AppFailureResult {
-                failed_device_count: None,
-                sample_size: None,
-                warning: Some(message),
-            }
-        }
-    }
 }
 
 async fn fetch_recent_audits(access_token: &str) -> ActivityResult {
@@ -747,8 +764,8 @@ fn windows_release(version: Option<&str>) -> String {
     }
 }
 
-fn increment(counts: &mut HashMap<String, u32>, value: Option<String>) {
-    let label = value.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("Unknown");
+fn increment(counts: &mut HashMap<String, u32>, value: Option<&str>) {
+    let label = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("Unknown");
     *counts.entry(label.to_owned()).or_default() += 1;
 }
 

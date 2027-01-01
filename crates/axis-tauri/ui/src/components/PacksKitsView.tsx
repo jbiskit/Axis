@@ -27,6 +27,7 @@ import {
   sanitizeSource,
   saveStoredSources,
 } from "../lib/baselines/sources";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 const PLATFORM_LABELS: Record<string, string> = {
   windows: "Windows",
@@ -130,10 +131,12 @@ function sourceLabel(source: BaselineReferenceSourceInput): string {
 }
 
 export function PacksKitsView({
+  portfolio = false,
   preferredSourceId = null,
   onBack,
 }: {
   preferredSourceId?: string | null;
+  portfolio?: boolean;
   onBack?: () => void;
 } = {}) {
   const [sources, setSources] = useState<BaselineReferenceSourceInput[]>(() =>
@@ -275,6 +278,13 @@ export function PacksKitsView({
     await loadSource(source);
   }
 
+  function closeCreate() {
+    setCreateOpen(false);
+    setCreateName("");
+    setCreatePlatforms(["windows"]);
+    setCreateError(null);
+  }
+
   async function createPack() {
     const name = createName.trim();
     if (!name) {
@@ -320,9 +330,7 @@ export function PacksKitsView({
           /* ignore */
         }
       }
-      setCreateOpen(false);
-      setCreateName("");
-      setCreatePlatforms(["windows"]);
+      closeCreate();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -512,21 +520,15 @@ export function PacksKitsView({
       ) : null}
 
       {createOpen ? (
-        <div
-          className="axis-modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy) setCreateOpen(false);
-          }}
-        >
+        <ModalBackdrop onDismiss={closeCreate}
+          disabled={busy} dirty={!!createName || createPlatforms.length !== 1 || createPlatforms[0] !== "windows"}>
           <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="create-pack-title">
             <div className="assignment-dialog-head">
               <div>
                 <p className="axis-kicker">Local pack</p>
                 <h2 id="create-pack-title">Create pack</h2>
               </div>
-              <button type="button" className="axis-btn" onClick={() => setCreateOpen(false)} disabled={busy}>
-                Cancel
-              </button>
+              <ModalClose>Cancel</ModalClose>
             </div>
             <p className="muted" style={{ margin: 0 }}>
               Axis creates a folder under the parent you choose, with{" "}
@@ -586,7 +588,7 @@ export function PacksKitsView({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       ) : null}
 
       {githubOpen ? (
@@ -769,7 +771,7 @@ export function PacksKitsView({
                       <span className="muted">Saved {savedAt}</span>
                     ) : null}
                     {writable && dirty ? <span className="muted">Unsaved changes</span> : null}
-                    {writable ? (
+                    {portfolio ? null : writable ? (
                       <WriteActionButton
                         type="button"
                         className="axis-btn axis-btn-success"
@@ -880,7 +882,7 @@ export function PacksKitsView({
                     )}
                   </div>
                   <p className="muted packs-kits-hint">
-                    {writable
+                    {portfolio ? "Kits group pack items for reuse. Open the tenant workspace to apply a kit." : writable
                       ? "Kit saves path membership only. Apply kit… pushes supported includes into the signed-in tenant (unassigned)."
                       : "Browse-only on GitHub. Clone locally to edit or apply kits."}
                   </p>

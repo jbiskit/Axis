@@ -46,4 +46,3 @@ dialog.conflict-panel {
 }
 .conflict-comparison > .conflict-values { background: var(--axis-surface-2); }
 .conflict-row .conflict-values { margin-top: 0.5rem; }
-.conflict-panel .ca-multi-menu { position: relative; }

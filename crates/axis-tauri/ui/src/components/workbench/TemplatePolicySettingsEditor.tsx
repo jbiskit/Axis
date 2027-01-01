@@ -32,6 +32,7 @@ import { settingEditIsDirty, usePersistedPolicySettingsDraft } from "../../lib/i
 import { useInspectorSaveAction } from "./inspectorSave";
 import { useConfiguredSearch } from "./useConfiguredSearch";
 import { useDebugTools } from "../../lib/debugTools";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 function templateIdFromObject(object: Record<string, unknown>): string | null {
   const reference =
@@ -649,12 +650,7 @@ export function TemplatePolicySettingsEditor({
         </p>
       ) : null}
       {confirmSave && pendingCount > 0 ? (
-        <div
-          className="axis-modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !busy) setConfirmSave(false);
-          }}
-        >
+        <ModalBackdrop onDismiss={() => setConfirmSave(false)} disabled={busy}>
           <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true" aria-labelledby="template-save-title">
             <div className="assignment-dialog-head">
               <div>
@@ -703,14 +699,7 @@ export function TemplatePolicySettingsEditor({
               ))}
             </ul>
             <div className="axis-modal-actions">
-              <button
-                type="button"
-                className="axis-btn"
-                disabled={busy}
-                onClick={() => setConfirmSave(false)}
-              >
-                Cancel
-              </button>
+              <ModalClose>Cancel</ModalClose>
               <button
                 type="button"
                 className="axis-btn axis-btn-primary"
@@ -721,7 +710,7 @@ export function TemplatePolicySettingsEditor({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       ) : null}
     </div>
   );

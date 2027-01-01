@@ -142,8 +142,8 @@ async fn get(path: &str, token: &str) -> Result<Value, GraphError> {
     GraphClient::new().fetch_plain(token, path, "beta").await
 }
 
-fn rows(value: &Value) -> Vec<Value> {
-    value.get("value").and_then(Value::as_array).cloned().unwrap_or_default()
+async fn rows(path: &str, token: &str) -> Result<Vec<Value>, GraphError> {
+    GraphClient::new().fetch_all_pages(token, path, "beta", usize::MAX).await
 }
 
 async fn apple_push(token: &str) -> Vec<HealthItem> {
@@ -171,8 +171,8 @@ async fn apple_push(token: &str) -> Vec<HealthItem> {
 async fn apple_enrollment_tokens(token: &str) -> Vec<HealthItem> {
     const KEY: &str = "apple-enrollment-token";
     const AREA: &str = "Apple Business Manager token";
-    let tokens = match get("/deviceManagement/depOnboardingSettings", token).await {
-        Ok(value) => rows(&value),
+    let tokens = match rows("/deviceManagement/depOnboardingSettings", token).await {
+        Ok(tokens) => tokens,
         Err(error) => return unreadable(KEY, AREA, &error),
     };
     if tokens.is_empty() {
@@ -203,8 +203,8 @@ async fn apple_enrollment_tokens(token: &str) -> Vec<HealthItem> {
 async fn vpp_tokens(token: &str) -> Vec<HealthItem> {
     const KEY: &str = "apple-vpp-token";
     const AREA: &str = "Apple VPP token";
-    let tokens = match get("/deviceAppManagement/vppTokens", token).await {
-        Ok(value) => rows(&value),
+    let tokens = match rows("/deviceAppManagement/vppTokens", token).await {
+        Ok(tokens) => tokens,
         Err(error) => return unreadable(KEY, AREA, &error),
     };
     if tokens.is_empty() {
@@ -292,8 +292,8 @@ async fn autopilot_sync(token: &str) -> Vec<HealthItem> {
 
 /// Connectors listed as a collection with a state and a last connection time.
 async fn connectors(token: &str, path: &str, key: &str, area: &str, none: &str) -> Vec<HealthItem> {
-    let connectors = match get(path, token).await {
-        Ok(value) => rows(&value),
+    let connectors = match rows(path, token).await {
+        Ok(connectors) => connectors,
         Err(error) => return unreadable(key, area, &error),
     };
     if connectors.is_empty() {
@@ -305,10 +305,14 @@ async fn connectors(token: &str, path: &str, key: &str, area: &str, none: &str) 
             let last_sync = text(row, "lastConnectionDateTime");
             let (mut status, mut detail) = sync_status(last_sync.as_deref(), "connection");
             match text(row, "state").as_deref() {
-                Some("active") | None => {}
-                Some(other) => {
+                Some("active") => {}
+                Some(value @ ("inactive" | "error")) => {
                     status = HealthStatus::Error;
-                    detail = format!("State is {other}. {detail}");
+                    detail = format!("Connector state is {value}. {detail}");
+                }
+                other => {
+                    status = HealthStatus::Unknown;
+                    detail = format!("Connector state is {}. {detail}", other.unwrap_or("unreported"));
                 }
             }
             if let Some(version) = text(row, "version") {
@@ -316,42 +320,42 @@ async fn connectors(token: &str, path: &str, key: &str, area: &str, none: &str) 
             }
             HealthItem {
                 last_sync,
-                ..item(key, area, text(row, "displayName"), status, detail)
+                ..item(key, area, text(row, "displayName").or_else(|| text(row, "machineName")).or_else(|| text(row, "id")), status, detail)
             }
         })
         .collect()
 }
 
-async fn threat_defense(token: &str) -> Vec<HealthItem> {
-    const KEY: &str = "mobile-threat-defense";
-    const AREA: &str = "Mobile Threat Defense connector";
-    let connectors = match get("/deviceManagement/mobileThreatDefenseConnectors", token).await {
-        Ok(value) => rows(&value),
-        Err(error) => return unreadable(KEY, AREA, &error),
+async fn partners(token: &str, path: &str, key: &str, area: &str) -> Vec<HealthItem> {
+    let connectors = match rows(path, token).await {
+        Ok(connectors) => connectors,
+        Err(error) => return unreadable(key, area, &error),
     };
     if connectors.is_empty() {
-        return not_configured(KEY, AREA, "No partner connected.");
+        return not_configured(key, area, "No partner connected.");
     }
     connectors
         .iter()
         .map(|row| {
             let last_sync = text(row, "lastHeartbeatDateTime");
-            let (mut status, mut detail) = sync_status(last_sync.as_deref(), "heartbeat");
-            match text(row, "partnerState").as_deref() {
-                Some("enabled") | Some("available") | None => {}
-                Some("notSetUp") => {
-                    status = HealthStatus::NotConfigured;
-                    detail = "Not set up.".into();
-                }
-                Some(other) => {
-                    status = HealthStatus::Error;
-                    detail = format!("Partner state is {other}. {detail}");
-                }
-            }
+            let state = text(row, "partnerState").or_else(|| text(row, "onboardingStatus"));
+            let (status, detail) = match state.as_deref() {
+                _ if row.get("isConfigured").and_then(Value::as_bool) == Some(false) =>
+                    (HealthStatus::NotConfigured, "Not configured.".into()),
+                Some("notSetUp" | "notOnboarded") => (HealthStatus::NotConfigured, "Not set up.".into()),
+                // Remote assistance records requests only when someone initiates a session.
+                Some("onboarded") => (HealthStatus::Ok, "Onboarded.".into()),
+                Some("onboarding") => (HealthStatus::Warning, "Partner onboarding is in progress.".into()),
+                Some("available") => (HealthStatus::Ok, "Available. No platform enabled.".into()),
+                Some("enabled") => sync_status(last_sync.as_deref(), "heartbeat"),
+                Some(value @ ("unresponsive" | "error" | "terminated" | "rejected" | "unavailable")) =>
+                    (HealthStatus::Error, format!("Partner state is {value}.")),
+                other => (HealthStatus::Unknown, format!("Partner state is {}.", other.unwrap_or("unreported"))),
+            };
+            let name = text(row, "partnerDisplayName").or_else(|| text(row, "displayName")).or_else(|| text(row, "id"));
             HealthItem {
                 last_sync,
-                // Graph does not name the partner; the id is its well-known GUID.
-                ..item(KEY, AREA, text(row, "id"), status, detail)
+                ..item(key, area, name, status, detail)
             }
         })
         .collect()
@@ -360,7 +364,7 @@ async fn threat_defense(token: &str) -> Vec<HealthItem> {
 /// Read every connector and token at once. Each failure stays on its own item.
 pub async fn fetch_tenant_health(access_token: &str) -> TenantHealth {
     let token = access_token;
-    let (push, enrollment, vpp, google, autopilot, ad, certificates, threat) = tokio::join!(
+    let (push, enrollment, vpp, google, autopilot, ad, certificates, threat, management, assistance) = tokio::join!(
         apple_push(token),
         apple_enrollment_tokens(token),
         vpp_tokens(token),
@@ -380,10 +384,12 @@ pub async fn fetch_tenant_health(access_token: &str) -> TenantHealth {
             "Certificate connector",
             "None installed. Needed only for SCEP or PKCS certificates.",
         ),
-        threat_defense(token),
+        partners(token, "/deviceManagement/mobileThreatDefenseConnectors", "mobile-threat-defense", "Mobile Threat Defense connector"),
+        partners(token, "/deviceManagement/deviceManagementPartners", "device-management-partner", "Device management partner"),
+        partners(token, "/deviceManagement/remoteAssistancePartners", "remote-assistance", "Remote assistance"),
     );
     TenantHealth {
-        items: [push, enrollment, vpp, google, autopilot, ad, certificates, threat]
+        items: [push, enrollment, vpp, google, autopilot, ad, certificates, threat, management, assistance]
             .into_iter()
             .flatten()
             .collect(),

@@ -21,7 +21,7 @@ import {
   searchReadinessUsers,
   type ExchangeCall,
 } from "../../lib/tauri";
-import { Picker } from "../ui/Picker";
+import { isAddress, Picker } from "../ui/Picker";
 import { JsonInput, KeyValuesInput, RECIPIENT_LIST, SensitiveInfoInput, ToggleSet } from "../ui/PurviewFields";
 import { asList, asRecord, loaderFor } from "../modules/ReviewWorkbench";
 import { BooleanToggle } from "./BooleanToggle";
@@ -161,6 +161,7 @@ export function ScopeTargets({
               label={label}
               text=""
               placeholder={mode === "exclude" ? `Search ${label.toLowerCase()} to exclude` : `Search ${label.toLowerCase()} to include`}
+              acceptTyped={isAddress}
               search={target === "users" ? searchMailUsers : searchMailGroups}
               onPick={(option) => set([option.id], mode)}
             />
@@ -266,6 +267,7 @@ function EntryList({
               label="Add user"
               text=""
               placeholder="Search users to protect"
+              acceptTyped={isAddress}
               search={searchMailUsers}
               // A typed address has no name yet; the note below asks for one.
               onPick={(option) => merge([option.label === option.id ? option.id : `${option.label};${option.id}`])}
@@ -276,6 +278,7 @@ function EntryList({
               label="Add"
               text=""
               placeholder="Search users and groups"
+              acceptTyped={isAddress}
               search={(query) => Promise.all([searchMailUsers(query), searchMailGroups(query)]).then(([users, groups]) => [...users, ...groups])}
               onPick={(option) => merge([option.id])}
             />
@@ -283,6 +286,7 @@ function EntryList({
           <textarea
             className="axis-input"
             rows={1}
+            data-prevent-dismiss={!!text}
             aria-label={`Add to ${label}`}
             placeholder={placeholder}
             value={text}

@@ -1,5 +1,6 @@
 import type { UpdateCheck, UpdateDownloadProgress } from "../types/updater";
 import type { UpdaterPhase } from "../hooks/useUpdater";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 function formatBytes(value: number) {
   if (value < 1024) return `${value} B`;
@@ -62,7 +63,7 @@ export function UpdateDialog({
       : `Axis ${version} is available. You're running ${current}.`;
 
   return (
-    <div className="axis-modal-backdrop">
+    <ModalBackdrop onDismiss={onLater} disabled={downloading || busy}>
       <div className="axis-modal" role="dialog" aria-modal="true" aria-labelledby="update-title">
         <h2 id="update-title">{title}</h2>
         <p className="muted">{message}</p>
@@ -80,9 +81,7 @@ export function UpdateDialog({
         ) : null}
         {error ? <p className="update-error">{error}</p> : null}
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={downloading || busy} onClick={onLater}>
-            Later
-          </button>
+          <ModalClose>Later</ModalClose>
           {ready ? (
             <button
               type="button"
@@ -104,6 +103,6 @@ export function UpdateDialog({
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

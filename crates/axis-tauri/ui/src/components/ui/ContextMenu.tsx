@@ -107,6 +107,7 @@ export function ContextMenu({
   return createPortal(
     <div
       ref={menuRef}
+      data-dismiss-layer=""
       className="axis-context-menu"
       role="menu"
       style={{ left: state.x, top: state.y }}

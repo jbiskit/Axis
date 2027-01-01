@@ -9,34 +9,56 @@ function key(kind: string, id: string): string {
   return `${kind}\0${id}`;
 }
 
-const details = new Map<string, GraphObjectDetail>();
-const assignmentDrafts = new Map<string, AssignmentDraft[]>();
-const runStatus = new Map<string, RemediationDeviceStatusReport>();
-const complianceStatus = new Map<string, CompliancePolicyStatusReport>();
+type InspectorEntry = {
+  detail?: GraphObjectDetail;
+  assignments?: AssignmentDraft[];
+  run?: RemediationDeviceStatusReport;
+  compliance?: CompliancePolicyStatusReport;
+  expires: number;
+};
+
+const entries = new Map<string, InspectorEntry>();
+const MAX_OBJECTS = 48;
+const CACHE_MS = 15 * 60 * 1000;
+
+function read(kind: string, id: string) {
+  const k = key(kind, id);
+  const entry = entries.get(k);
+  if (entry && entry.expires <= Date.now()) {
+    entries.delete(k);
+    return;
+  }
+  return entry;
+}
+
+function store(kind: string, id: string, patch: Partial<InspectorEntry>) {
+  const k = key(kind, id);
+  const entry = read(kind, id) ?? { expires: Date.now() + CACHE_MS };
+  entries.delete(k);
+  entries.set(k, { ...entry, ...patch });
+  if (entries.size > MAX_OBJECTS) entries.delete(entries.keys().next().value!);
+}
 
 export function clearInspectorCache(): void {
-  details.clear();
-  assignmentDrafts.clear();
-  runStatus.clear();
-  complianceStatus.clear();
+  entries.clear();
 }
 
 export function readCachedObjectDetail(
   kind: string,
   id: string,
 ): GraphObjectDetail | null {
-  return details.get(key(kind, id)) ?? null;
+  return read(kind, id)?.detail ?? null;
 }
 
 export function writeCachedObjectDetail(detail: GraphObjectDetail): void {
-  details.set(key(detail.kind, detail.id), detail);
+  store(detail.kind, detail.id, { detail });
 }
 
 export function readCachedAssignmentDrafts(
   kind: string,
   id: string,
 ): AssignmentDraft[] | null {
-  return assignmentDrafts.get(key(kind, id)) ?? null;
+  return read(kind, id)?.assignments ?? null;
 }
 
 export function writeCachedAssignmentDrafts(
@@ -44,14 +66,14 @@ export function writeCachedAssignmentDrafts(
   id: string,
   drafts: AssignmentDraft[],
 ): void {
-  assignmentDrafts.set(key(kind, id), drafts);
+  store(kind, id, { assignments: drafts });
 }
 
 export function readCachedRunStatus(
   kind: string,
   scriptId: string,
 ): RemediationDeviceStatusReport | null {
-  return runStatus.get(key(kind, scriptId)) ?? null;
+  return read(kind, scriptId)?.run ?? null;
 }
 
 export function writeCachedRunStatus(
@@ -59,28 +81,24 @@ export function writeCachedRunStatus(
   scriptId: string,
   report: RemediationDeviceStatusReport,
 ): void {
-  runStatus.set(key(kind, scriptId), report);
+  store(kind, scriptId, { run: report });
 }
 
 export function readCachedComplianceStatus(
   policyId: string,
 ): CompliancePolicyStatusReport | null {
-  return complianceStatus.get(policyId) ?? null;
+  return read("compliancePolicy", policyId)?.compliance ?? null;
 }
 
 export function writeCachedComplianceStatus(
   policyId: string,
   report: CompliancePolicyStatusReport,
 ): void {
-  complianceStatus.set(policyId, report);
+  store("compliancePolicy", policyId, { compliance: report });
 }
 
 export function clearCachedObject(kind: string, id: string): void {
-  const cacheKey = key(kind, id);
-  details.delete(cacheKey);
-  assignmentDrafts.delete(cacheKey);
-  runStatus.delete(cacheKey);
-  complianceStatus.delete(id);
+  entries.delete(key(kind, id));
 }
 
 export function requestObjectRefresh(id: string): void {

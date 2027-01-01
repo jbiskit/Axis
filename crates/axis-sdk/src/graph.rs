@@ -11,6 +11,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use crate::write_log;
 
 const GRAPH_BASE: &str = "https://graph.microsoft.com";
+pub(crate) const APP_ASSIGNMENTS_PATH: &str =
+    "/deviceAppManagement/mobileApps?$select=id,isAssigned&$expand=assignments($select=intent,target)&$top=100";
 
 /// Retries after the first throttled response. Graph asks clients to honour
 /// `Retry-After`; without one, back off 2s, 4s, 8s … up to `MAX_BACKOFF_SECS`.
@@ -284,60 +286,82 @@ impl GraphClient {
         access_token: &str,
         requests: &[Value],
     ) -> Result<Vec<Value>, GraphError> {
-        let payload = json!({ "requests": requests });
-        let tracked = (write_log::enabled() && write_log::batch_is_write(requests)).then_some(None);
-        let result = self.post_batch_inner(access_token, requests, &payload).await;
-        self.finish_write(tracked, access_token, &Method::POST, "/$batch", "beta", Some(&payload), None, result.as_ref().err())
-            .await;
-        result
-    }
-
-    async fn post_batch_inner(
-        &self,
-        access_token: &str,
-        requests: &[Value],
-        payload: &Value,
-    ) -> Result<Vec<Value>, GraphError> {
-        let response: Value = self
-            .request(
-                Method::POST,
-                access_token,
-                "/$batch",
-                "beta",
-                Some(payload.clone()),
-                false,
-            )
-            .await?;
-        let responses = response
-            .get("responses")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        for entry in &responses {
-            let status = entry.get("status").and_then(Value::as_u64).unwrap_or(0);
-            if !(200..300).contains(&status) {
-                let body = entry.get("body").cloned().unwrap_or(Value::Null);
-                let message = body
-                    .get("error")
-                    .and_then(|error| error.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("Batch request failed with HTTP {status}."));
+        let mut ids = std::collections::HashSet::new();
+        for request in requests {
+            let id = request["id"].as_str().unwrap_or_default();
+            if id.is_empty() || !ids.insert(id.to_ascii_lowercase()) {
                 return Err(GraphError::Request {
-                    status: status as u16,
-                    code: body
-                        .get("error")
-                        .and_then(|error| error.get("code"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    // Include what was sent, so a rejected value is visible
-                    // without a packet capture.
-                    message: format!("{message} (sent {})", requests.first().cloned().unwrap_or(Value::Null)),
-                    permission_related: status == 401 || status == 403,
+                    status: 400, code: None, permission_related: false,
+                    message: "Every batch item needs a unique request ID.".into(),
                 });
             }
         }
-        Ok(responses)
+        let mut applied = Vec::new();
+        for chunk in requests.chunks(20) {
+            let mut pending = chunk.to_vec();
+            for attempt in 0..=MAX_RETRIES {
+                let result = self.request::<Value>(
+                    Method::POST, access_token, "/$batch", "beta",
+                    Some(json!({ "requests": pending })), false,
+                ).await;
+                let entries = result.as_ref().ok()
+                    .and_then(|value| value["responses"].as_array());
+                let mut retry = Vec::new();
+                let mut wait = 0;
+                let mut failed = 0;
+                let mut unknown = 0;
+                let mut failure = result.as_ref().err().and_then(GraphError::status);
+                for item in &pending {
+                    let id = item["id"].as_str().unwrap_or_default();
+                    let mut matches = entries.into_iter().flatten().filter(|row|
+                        row["id"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(id)));
+                    let row = matches.next().filter(|_| matches.next().is_none());
+                    let status = row.and_then(|r| r["status"].as_u64())
+                        .filter(|s| (200..600).contains(s)).map(|s| s as u16);
+                    if status == Some(429) && attempt < MAX_RETRIES {
+                        let delay = row.and_then(|r| r["headers"].as_object())
+                            .and_then(|h| h.iter().find(|(key, _)| key.eq_ignore_ascii_case("retry-after")))
+                            .and_then(|(_, v)| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+                            .unwrap_or((2u64 << attempt).min(MAX_BACKOFF_SECS)).max(1);
+                        if delay <= MAX_INLINE_WAIT.as_secs() {
+                            wait = wait.max(delay);
+                            retry.push(item.clone());
+                            continue;
+                        }
+                    }
+                    let ok = matches!(status, Some(200..=299));
+                    if ok {
+                        applied.push(row.unwrap().clone());
+                    } else if let Some(code) = status {
+                        failed += 1;
+                        failure.get_or_insert(code);
+                    } else {
+                        unknown += 1;
+                    }
+                    if write_log::enabled() && write_log::batch_is_write(std::slice::from_ref(item)) {
+                        let method = item["method"].as_str().and_then(|m| m.parse().ok()).unwrap_or(Method::POST);
+                        write_log::record(write_log::WriteRecord {
+                            access_token, method: &method, version: "beta",
+                            path: item["url"].as_str().unwrap_or("/$batch"),
+                            body: item.get("body"), before: None, after: None, created_id: None,
+                            state_tracked: false, status, failed: !ok,
+                        });
+                    }
+                }
+                if failed + unknown > 0 {
+                    let status = failure.unwrap_or(502);
+                    let remaining = requests.len() - applied.len() - failed - unknown;
+                    return Err(GraphError::Request {
+                        status, code: None, permission_related: matches!(status, 401 | 403),
+                        message: format!("Batch stopped. {} applied, {failed} failed, {unknown} unverified, {remaining} outstanding. Check write activity and refresh before retrying.", applied.len()),
+                    });
+                }
+                if retry.is_empty() { break; }
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                pending = retry;
+            }
+        }
+        Ok(applied)
     }
 
     pub async fn put_empty(
@@ -501,7 +525,7 @@ impl GraphClient {
             created_id,
             state_tracked,
             status: error.and_then(GraphError::status),
-            error: error.map(ToString::to_string),
+            failed: error.is_some(),
         });
     }
 
@@ -573,8 +597,22 @@ impl GraphClient {
             return None;
         }
         let mut state = response.json::<Value>().await.ok()?;
-        self.complete_expansion(access_token, &mut state, "settings").await.ok()?;
-        if path.ends_with("?$expand=settings") {
+        let complete = self.complete_expansion(access_token, &mut state, "settings").await;
+        if let Some(policy_id) = path.strip_prefix("/deviceManagement/configurationPolicies/")
+            .and_then(|path| path.strip_suffix("?$expand=settings"))
+        {
+            // Intune may cap the expanded collection. Save a verified snapshot for recovery.
+            if let Some(count) = state["settingCount"].as_u64() {
+                if complete.is_err() || state["settings"].as_array().is_none_or(|rows| rows.len() as u64 != count) {
+                    let rows = self.fetch_policy_settings(access_token, policy_id, count).await.ok()?;
+                    let fields = state.as_object_mut()?;
+                    fields.remove("settings@odata.nextLink");
+                    fields.remove("settings@odata.count");
+                    fields.insert("settings".into(), Value::Array(rows));
+                }
+            } else {
+                complete.ok()?;
+            }
             let rows = state["settings"].as_array()?;
             if state["settingCount"].as_u64().is_some_and(|count| count != rows.len() as u64)
                 || rows.iter().any(|row| !row["settingInstance"].is_object())
@@ -582,6 +620,8 @@ impl GraphClient {
                 return None;
             }
             crate::settings_catalog::validate_setting_collection(rows).ok()?;
+        } else {
+            complete.ok()?;
         }
         Some(state)
     }
@@ -610,36 +650,31 @@ impl GraphClient {
         ))
     }
 
-    /// POST Intune report endpoints with portal-like Accept headers.
+    /// Intune can return the report as JSON, or as a raw or JSON-quoted base64 document.
     pub async fn post_intune_report<T: DeserializeOwned>(
         &self,
         access_token: &str,
         path: &str,
         body: &impl Serialize,
     ) -> Result<T, GraphError> {
-        let payload = serde_json::to_value(body)?;
-        let url = format!("{GRAPH_BASE}/beta{path}");
-        let request = self
-            .http
-            .post(url)
-            .bearer_auth(access_token)
-            .header("Accept", "*/*")
-            .header("Accept-Language", "en")
-            .header("x-ms-effective-locale", "en.en-us")
-            .json(&payload);
-        let response = self.send(request).await?;
-        let status = response.status();
-        if status.is_success() {
-            let text = response.text().await?;
-            if text.trim().is_empty() {
-                return serde_json::from_str("{}").map_err(GraphError::from);
-            }
-            return Ok(serde_json::from_str(&text)?);
+        use base64::Engine;
+        let text = self.post_intune_report_text(access_token, path, body).await?;
+        let text = text.trim_start_matches('\u{feff}').trim();
+        if text.is_empty() {
+            return Ok(serde_json::from_str("{}")?);
         }
-        Err(graph_error_from_response(
-            status,
-            response.json().await.unwrap_or_default(),
-        ))
+        if text.starts_with('{') || text.starts_with('[') {
+            return Ok(serde_json::from_str(text)?);
+        }
+        let encoded = serde_json::from_str::<String>(text).unwrap_or_else(|_| text.to_owned());
+        let compact: String = encoded.split_whitespace().collect();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&compact)
+            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
+            .map_err(|_| GraphError::Request {
+                status: 502, code: None, permission_related: false,
+                message: format!("Invalid Intune report document from {path}."),
+            })?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Same POST as `post_intune_report`, returning the raw success body.
@@ -936,7 +971,11 @@ impl GraphClient {
             }
             let mut page: GraphCollection<T> = response.json().await?;
             if visited.len() == 1 && check_collection_count && max_items == usize::MAX {
-                expected = page.odata_count;
+                // Intune returns @odata.count=0 even on populated app assignment pages.
+                // Keep following all links and validate every nonzero count.
+                let spurious_zero = page.odata_count == Some(0) && !page.value.is_empty()
+                    && url == format!("{GRAPH_BASE}/beta{APP_ASSIGNMENTS_PATH}");
+                if !spurious_zero { expected = page.odata_count; }
             }
             page.value.truncate(max_items - received);
             received += page.value.len();

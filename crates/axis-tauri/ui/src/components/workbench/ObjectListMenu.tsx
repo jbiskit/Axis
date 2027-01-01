@@ -40,9 +40,9 @@ import {
   type ContextMenuState,
 } from "../ui/ContextMenu";
 import { AssignmentsEditor } from "./AssignmentsEditor";
-import { CloseButton } from "../ui/CloseButton";
 import { BooleanToggle } from "./BooleanToggle";
 import { PolicyCompareDialog } from "./BaselineMergeDialog";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export type ObjectListTarget = {
   id: string;
@@ -52,7 +52,7 @@ export type ObjectListTarget = {
 
 const ObjectDeleteContext = createContext<((target: ObjectListTarget) => void) | null>(null);
 
-function TrashIcon() {
+export function TrashIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" />
@@ -224,6 +224,7 @@ function ObjectActionPane({
     mode === "duplicate" ? copyDisplayName(target.title) : target.title,
   );
   const [description, setDescription] = useState("");
+  const [originalDescription, setOriginalDescription] = useState("");
   const [sourceAssignments, setSourceAssignments] = useState<Record<string, unknown>[]>([]);
   const [assignmentDrafts, setAssignmentDrafts] = useState<AssignmentDraft[]>([]);
   const [assignmentsWritable, setAssignmentsWritable] = useState(false);
@@ -250,7 +251,9 @@ function ObjectActionPane({
           return;
         }
         const value = response.detail.object.description;
-        setDescription(typeof value === "string" ? value : "");
+        const original = typeof value === "string" ? value : "";
+        setDescription(original);
+        setOriginalDescription(original);
         setSourceAssignments(response.detail.assignments ?? []);
         const odata = response.detail.object["@odata.type"];
         setObjectOdataType(typeof odata === "string" ? odata : null);
@@ -267,14 +270,6 @@ function ObjectActionPane({
       cancelled = true;
     };
   }, [target.id, target.kind]);
-
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
 
   async function submit() {
     const nextName = name.trim();
@@ -352,11 +347,10 @@ function ObjectActionPane({
   }, []);
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
+    <ModalBackdrop
+      onDismiss={onClose}
+      disabled={saving} dirty={!!pendingCopy || description !== originalDescription}
+      draft={name}
     >
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
@@ -364,7 +358,7 @@ function ObjectActionPane({
             <p className="axis-kicker">{mode === "duplicate" ? "Duplicate" : "Metadata"}</p>
             <h2>{mode === "duplicate" ? `Copy ${target.title}` : target.title}</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={saving} />
+          <ModalClose />
         </div>
         {pendingCopy ? (
           <div className="axis-alert axis-alert-warning">
@@ -418,9 +412,7 @@ function ObjectActionPane({
               : "Changes are written directly to Microsoft Graph."}
           </p>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
-              {pendingCopy ? "Close" : "Cancel"}
-            </button>
+            <ModalClose>{pendingCopy ? "Close" : "Cancel"}</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
@@ -432,7 +424,7 @@ function ObjectActionPane({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -565,19 +557,14 @@ function DeleteObjectDialog({
   }
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !deleting) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={deleting}>
       <div className="axis-modal object-action-pane" role="alertdialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Delete</p>
             <h2>Delete {target.title}?</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={deleting} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <p>
@@ -587,9 +574,7 @@ function DeleteObjectDialog({
         <div className="object-action-footer">
           <span />
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={deleting} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-danger"
@@ -601,7 +586,7 @@ function DeleteObjectDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -721,19 +706,14 @@ function ScopeTagsDialog({
   const many = targets.length > 1;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={saving} dirty={changes.length > 0}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Scope tags</p>
             <h2>{many ? `${targets.length} selected objects` : targets[0]?.title}</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={saving} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {loading ? (
@@ -791,9 +771,7 @@ function ScopeTagsDialog({
                 Reset
               </button>
             ) : null}
-            <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button
               type="button"
               className="axis-btn axis-btn-primary"
@@ -805,7 +783,7 @@ function ScopeTagsDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -1054,19 +1032,14 @@ function BulkRenameDialog({
   }
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={saving} draft={[find, replace, matchCase]}>
       <div className="axis-modal object-action-pane" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Find and replace in names</p>
             <h2>{targets.length === 1 ? targets[0].title : `${targets.length} selected objects`}</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={saving} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div className="object-action-fields">
@@ -1144,16 +1117,14 @@ function BulkRenameDialog({
                 : `${changes.length} of ${targets.length} will be renamed.${blank ? ` ${blank} skipped: no name would be left.` : ""}`}
           </p>
           <div className="device-actions">
-            <button type="button" className="axis-btn" disabled={saving} onClick={onClose}>
-              Cancel
-            </button>
+            <ModalClose>Cancel</ModalClose>
             <button type="button" className="axis-btn axis-btn-primary" disabled={saving || changes.length === 0} onClick={() => void save()}>
               {saving ? "Renaming…" : `Rename ${changes.length}`}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -1223,19 +1194,14 @@ export function BulkDeleteAction({
       </button>
       )}
       {open ? (
-        <div
-          className="axis-modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !deleting) setOpen(false);
-          }}
-        >
+        <ModalBackdrop onDismiss={() => setOpen(false)} disabled={deleting}>
           <div className="axis-modal object-action-pane" role="alertdialog" aria-modal="true">
             <div className="assignment-dialog-head">
               <div>
                 <p className="axis-kicker">Bulk delete</p>
                 <h2>Delete {deletableTargets.length} selected objects?</h2>
               </div>
-              <CloseButton onClick={() => setOpen(false)} disabled={deleting} />
+              <ModalClose />
             </div>
             {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
             <p>
@@ -1251,14 +1217,7 @@ export function BulkDeleteAction({
             <div className="object-action-footer">
               <span />
               <div className="device-actions">
-                <button
-                  type="button"
-                  className="axis-btn"
-                  disabled={deleting}
-                  onClick={() => setOpen(false)}
-                >
-                  Cancel
-                </button>
+                <ModalClose>Cancel</ModalClose>
                 <button
                   type="button"
                   className="axis-btn axis-btn-danger"
@@ -1270,7 +1229,7 @@ export function BulkDeleteAction({
               </div>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       ) : null}
     </>
   );

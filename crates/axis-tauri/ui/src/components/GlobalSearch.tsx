@@ -7,6 +7,7 @@ import { useTenantSearch } from "../hooks/useTenantSearch";
 const SEARCH_TYPES = [
   "policy",
   "compliance",
+  "configuration",
   "device",
   "app",
   "script",
@@ -64,6 +65,7 @@ export function GlobalSearch() {
     setOpen(false);
     setHintsOpen(false);
     setQuery("");
+    inputRef.current?.blur();
     navigate(href);
   }
 
@@ -100,7 +102,7 @@ export function GlobalSearch() {
   const showHints = hintsOpen && !showPanel;
 
   return (
-    <div className="shell-search" ref={rootRef}>
+    <div className={`shell-search${open || hintsOpen ? " is-open" : ""}`} ref={rootRef}>
       <div className="shell-search-field">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <circle cx="11" cy="11" r="7" />
@@ -110,7 +112,7 @@ export function GlobalSearch() {
           ref={inputRef}
           type="search"
           className="shell-search-input"
-          placeholder="Search devices, policies, apps…"
+          placeholder="Search…"
           value={query}
           aria-label="Search devices, policies, and apps"
           onChange={(event) => {

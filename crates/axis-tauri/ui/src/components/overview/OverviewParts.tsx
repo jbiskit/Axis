@@ -8,6 +8,7 @@ import { PageHeader } from "../ui/PageChrome";
 export type Tone = "bad" | "warn" | "quiet";
 
 export type Kpi = {
+  source?: { fetchedAt: string | null; loading: boolean; truncated: boolean; error: string | null };
   label: string;
   base: string;
   value: string;
@@ -71,6 +72,7 @@ export function OverviewHeader({
   gapNoun = "query issue",
   loading,
   onRefresh,
+  actions,
 }: {
   eyebrow?: string;
   title?: string;
@@ -80,6 +82,7 @@ export function OverviewHeader({
   gapNoun?: string;
   loading: boolean;
   onRefresh: () => void;
+  actions?: ReactNode;
 }) {
   return (
     <PageHeader
@@ -111,6 +114,7 @@ export function OverviewHeader({
           <button type="button" className="axis-btn" onClick={onRefresh} disabled={loading}>
             {loading ? "Refreshing…" : "Refresh"}
           </button>
+          {actions}
         </div>
       }
     />
@@ -120,8 +124,14 @@ export function OverviewHeader({
 export function KpiTiles({ kpis }: { kpis: Kpi[] }) {
   return (
     <section className="ov-kpis" aria-label="Key numbers">
-      {kpis.map((kpi) => (
-        <button key={kpi.label} type="button" className={`ov-card ov-kpi is-${kpi.tone}`} title={kpi.tip} onClick={() => navigate(kpi.href)}>
+      {kpis.map((item) => {
+        const source = item.source;
+        const unavailable = !source ? "" : source.loading ? "Checking…" : source.truncated ? "Partial inventory" :
+          source.error || !source.fetchedAt ? "Unavailable" : "";
+        const kpi = unavailable ? { ...item, value: "—", unit: unavailable, tone: "quiet",
+          foot: "", state: item.state === "No access" ? item.state : "", fill: 0, tick: undefined } : item;
+        const tip = [source?.error || kpi.tip, source?.fetchedAt && new Date(source.fetchedAt).toLocaleString()].filter(Boolean).join(" · ");
+        return <button key={kpi.label} type="button" className={`ov-card ov-kpi is-${kpi.tone}`} title={tip} onClick={() => navigate(kpi.href)}>
           <span className="ov-row-line ov-muted">
             <span>{kpi.label}</span>
             <span>{kpi.base}</span>
@@ -130,7 +140,7 @@ export function KpiTiles({ kpis }: { kpis: Kpi[] }) {
             <span>{kpi.value}</span>
             <span className="ov-muted">{kpi.unit}</span>
           </span>
-          <span className="ov-bullet">
+          <span className="ov-bullet" style={kpi.value === "—" ? { visibility: "hidden" } : undefined}>
             <span className="ov-bullet-fill" style={{ width: `${Math.max(0, Math.min(100, kpi.fill))}%` }} />
             {kpi.tick != null ? <span className="ov-bullet-tick" style={{ left: `${kpi.tick}%` }} /> : null}
           </span>
@@ -138,8 +148,8 @@ export function KpiTiles({ kpis }: { kpis: Kpi[] }) {
             <span className="ov-muted">{kpi.foot}</span>
             <span className="ov-kpi-state">{kpi.state}</span>
           </span>
-        </button>
-      ))}
+        </button>;
+      })}
     </section>
   );
 }
@@ -148,20 +158,22 @@ const SEVERITY = { bad: 0, warn: 1 };
 
 export function AttentionTable({
   issues,
+  title = "Needs attention",
   countLabel = "Devices",
   loading,
   incomplete = false,
 }: {
   issues: Issue[];
+  title?: string;
   countLabel?: string;
   loading?: boolean;
   incomplete?: boolean;
 }) {
   const sorted = [...issues].sort((a, b) => SEVERITY[a.tone] - SEVERITY[b.tone]);
   return (
-    <section className="ov-card ov-attention" aria-label="Needs attention">
+    <section className="ov-card ov-attention" aria-label={title}>
       <div className="ov-card-head">
-        <h2>Needs attention</h2>
+        <h2>{title}</h2>
         <span>{sorted.length === 0 ? (loading ? "Checking…" : incomplete ? "Incomplete" : "Nothing") : plural(sorted.length, "item")}</span>
       </div>
       {sorted.length === 0 ? (

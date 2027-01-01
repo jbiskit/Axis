@@ -98,6 +98,7 @@ pub struct WriteLogRow {
     pub entry: WriteLogEntry,
     /// Why undo is not offered. `None` when it is.
     pub undo_blocked: Option<String>,
+    pub recovery: Option<Recovery>,
     /// Id of the entry that reverted this one.
     pub undone_by: Option<String>,
 }
@@ -136,7 +137,7 @@ pub(crate) struct WriteRecord<'a> {
     pub created_id: Option<String>,
     pub state_tracked: bool,
     pub status: Option<u16>,
-    pub error: Option<String>,
+    pub failed: bool,
 }
 
 struct WriteLog {
@@ -276,8 +277,12 @@ pub(crate) fn record(write: WriteRecord<'_>) {
         undoes: UNDOES.try_with(Clone::clone).ok(),
         state_tracked: write.state_tracked,
         status: write.status,
-        ok: write.error.is_none(),
-        error: write.error,
+        ok: !write.failed,
+        // Provider messages can echo unredacted request bodies and URLs.
+        error: write.failed.then(|| match write.status {
+            Some(status) => format!("Write failed (HTTP {status})"),
+            None => "Write outcome unverified".into(),
+        }),
     };
     let Ok(line) = serde_json::to_string(&entry) else {
         return;
@@ -339,16 +344,22 @@ pub fn list_write_log(tenant_id: &str, limit: usize) -> Vec<WriteLogRow> {
         .take(limit)
         .map(|entry| {
             let undone = undone_by.get(&entry.id).cloned();
+            let mut recovery = None;
             let undo_blocked = if undone.is_some() {
                 Some("Already undone.".to_string())
             } else if !state_tracking() {
                 Some("Undo is turned off in Settings.".to_string())
             } else {
-                undo_plan(&entry).err()
+                match undo_plan(&entry) {
+                    Ok(Action::Recover(plan)) => { recovery = Some(plan); None }
+                    Ok(Action::Reverse(_)) => None,
+                    Err(reason) => Some(reason),
+                }
             };
             WriteLogRow {
                 entry,
                 undo_blocked,
+                recovery,
                 undone_by: undone,
             }
         })
@@ -362,6 +373,121 @@ pub fn write_log_dir() -> Option<PathBuf> {
 
 /* ── Undo ─────────────────────────────────────────────────────────── */
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Recovery {
+    Recreate { collection: String, body: Value },
+    Settings { rows: Vec<Value> },
+}
+
+enum Action {
+    Reverse(UndoPlan),
+    Recover(Recovery),
+}
+
+const CONFIG_POLICIES: &str = "/deviceManagement/configurationPolicies";
+const ACCESS_POLICIES: &str = "/identity/conditionalAccess/policies";
+
+fn require_saved_values(body: &Value) -> Result<(), String> {
+    let text = body.to_string();
+    if text.contains(REDACTED) || text.contains(TRUNCATED_KEY) {
+        return Err("A required value was redacted or too large to save. Recovery would write incomplete data.".into());
+    }
+    Ok(())
+}
+
+fn recreate(entry: &WriteLogEntry, before: &Value) -> Result<Recovery, String> {
+    let (collection, id) = bare_path(&entry.path).rsplit_once('/').ok_or("Missing object path.")?;
+    require_saved_values(before)?;
+    if id.is_empty() || before["id"].as_str() != Some(id) {
+        return Err("The saved object ID does not match the deleted object.".into());
+    }
+    let body = match collection {
+        CONFIG_POLICIES => {
+            let rows = before["settings"].as_array().ok_or("No saved settings for this policy.")?;
+            if before["settingCount"].as_u64() != Some(rows.len() as u64)
+                || !before["platforms"].is_string() || !before["technologies"].is_string()
+                || !before["roleScopeTagIds"].is_array() || rows.iter().any(|row| !row["settingInstance"].is_object())
+            {
+                return Err("The saved policy is missing settings or metadata. Use a complete snapshot.".into());
+            }
+            crate::settings_catalog::policy_settings_body(before, rows).map_err(|error| error.to_string())?
+        }
+        ACCESS_POLICIES if before["conditions"].is_object() => {
+            let mut policy = before.clone();
+            crate::ca_coverage::sanitize_policy(&mut policy).map_err(|error| error.to_string())?;
+            policy["state"] = json!("disabled");
+            policy
+        }
+        crate::assignment_filters::FILTERS_PATH if before["rule"].is_string() && before["platform"].is_string()
+            && before["assignmentFilterManagementType"].is_string() => {
+            let mut filter = crate::assignment_filters::filter_object(before);
+            if let Some(tags) = before.get("roleScopeTagIds") {
+                filter["roleScopeTagIds"] = tags.clone();
+            }
+            filter
+        }
+        _ => return Err("This object type cannot be recreated from its saved fields. Check Compare & restore for a complete backup.".into()),
+    };
+    if body.get("name").or_else(|| body.get("displayName")).and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+        return Err("The saved object has no name.".into());
+    }
+    Ok(Recovery::Recreate { collection: collection.into(), body })
+}
+
+// Only a pure removal can be undone by adding rows. Mixed edits still use checked full undo.
+fn removed_settings(before: &Value, sent: &Map<String, Value>) -> Option<Vec<Value>> {
+    let old = before["settings"].as_array()?;
+    let kept = sent.get("settings")?.as_array()?;
+    if old.len() <= kept.len() || before["settingCount"].as_u64()? != old.len() as u64
+        || sent.iter().any(|(key, value)| key != "settings" && before.get(key) != Some(value))
+    {
+        return None;
+    }
+    crate::settings_catalog::validate_setting_collection(kept).ok()?;
+    let mut remaining = HashMap::new();
+    for row in kept {
+        let instance = &row["settingInstance"];
+        remaining.insert(instance["settingDefinitionId"].as_str()?, instance);
+    }
+    let mut removed = Vec::new();
+    for row in old {
+        let instance = &row["settingInstance"];
+        match remaining.remove(instance["settingDefinitionId"].as_str()?) {
+            Some(saved) if saved != instance => return None,
+            Some(_) => {}
+            None => removed.push(row.clone()),
+        }
+    }
+    remaining.is_empty().then_some(removed)
+}
+
+async fn recover(access_token: &str, entry: &WriteLogEntry, recovery: Recovery) -> Result<(), String> {
+    let (_, id) = bare_path(&entry.path).rsplit_once('/').ok_or("Missing object ID.")?;
+    match recovery {
+        Recovery::Settings { rows } => {
+            crate::settings_catalog::restore_removed_settings(access_token, id, rows).await.map_err(|e| e.to_string())
+        }
+        Recovery::Recreate { collection, body } => {
+            let key = if collection == CONFIG_POLICIES { "name" } else { "displayName" };
+            let name = body[key].as_str().ok_or("Missing saved name.")?.trim();
+            let client = GraphClient::new();
+            let path = format!("{collection}?$select=id,{key}");
+            let live = client.fetch_all_pages::<Value>(access_token, &path, &entry.version, usize::MAX)
+                .await.map_err(|e| e.to_string())?;
+            for row in live {
+                let current = row[key].as_str().ok_or("Cannot verify existing object names.")?;
+                let current_id = row["id"].as_str().ok_or("Cannot verify existing object IDs.")?;
+                if current.trim().to_lowercase() == name.to_lowercase() || current_id.eq_ignore_ascii_case(id) {
+                    return Err(format!("An object with this ID or name already exists ({name}). Nothing was created."));
+                }
+            }
+            let _: Value = client.post(access_token, &collection, &entry.version, &body).await.map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    }
+}
+
 struct UndoPlan {
     method: Method,
     path: String,
@@ -371,7 +497,7 @@ struct UndoPlan {
     expected: Option<Value>,
 }
 
-fn undo_plan(entry: &WriteLogEntry) -> Result<UndoPlan, String> {
+fn undo_plan(entry: &WriteLogEntry) -> Result<Action, String> {
     if entry.version == "exchange" || entry.version == "compliance" {
         return Err("Defender for Office and Purview changes can't be undone from Axis. Change the setting back instead.".into());
     }
@@ -399,18 +525,18 @@ fn undo_plan(entry: &WriteLogEntry) -> Result<UndoPlan, String> {
 
     if let Some(created_id) = &entry.created_id {
         let object_path = format!("{bare}/{}", urlencoding::encode(created_id));
-        return Ok(UndoPlan {
+        return Ok(Action::Reverse(UndoPlan {
             method: Method::DELETE,
             check_path: object_state_path(&object_path),
             path: object_path,
             body: None,
             expected: entry.after.clone(),
-        });
+        }));
     }
 
     let not_undoable = || -> String {
         if method == Method::DELETE {
-            "A deleted object cannot be brought back by undo. Its last state is under Before this write; use Compare & restore to recreate it.".into()
+            "This deletion has no recoverable object snapshot.".into()
         } else if bare == "/$batch" {
             "Batch writes are not undoable yet.".into()
         } else {
@@ -418,13 +544,13 @@ fn undo_plan(entry: &WriteLogEntry) -> Result<UndoPlan, String> {
         }
     };
     let check_path = state_path(&method, &entry.path).ok_or_else(not_undoable)?;
-    if method == Method::DELETE {
-        return Err(not_undoable());
-    }
     let before = entry
         .before
         .as_ref()
         .ok_or("Axis could not read the object before this write, so there is nothing to put back.")?;
+    if method == Method::DELETE {
+        return recreate(entry, before).map(Action::Recover);
+    }
     let sent = entry
         .request_body
         .as_ref()
@@ -442,17 +568,21 @@ fn undo_plan(entry: &WriteLogEntry) -> Result<UndoPlan, String> {
     } else {
         revert_object_body(&method, sent, before)?
     };
-    let text = body.to_string();
-    if text.contains(REDACTED) || text.contains(TRUNCATED_KEY) {
-        return Err("A value this would put back was redacted or too large to save, so undo could write the wrong value.".into());
+    require_saved_values(&body)?;
+    if method == Method::PUT && bare.rsplit_once('/').is_some_and(|(path, id)| {
+        path == CONFIG_POLICIES && before["id"].as_str() == Some(id)
+    }) {
+        if let Some(rows) = removed_settings(before, sent) {
+            return Ok(Action::Recover(Recovery::Settings { rows }));
+        }
     }
-    Ok(UndoPlan {
+    Ok(Action::Reverse(UndoPlan {
         method,
         path: bare,
         body: Some(body),
         check_path,
         expected: entry.after.clone(),
-    })
+    }))
 }
 
 /// PATCH or PUT: the fields that were sent, with the values they had before.
@@ -508,7 +638,9 @@ fn revert_assign_body(sent: &Map<String, Value>, before: &Value) -> Result<Value
         "enrollmentConfigurationAssignments" => "enrollmentConfiguration",
         _ => "configurationPolicy",
     };
-    crate::assignments::checked_assignment_targets(kind, None, previous)
+    // The /assign request owns only direct targets. Inherited rows belong to their policy sets.
+    let previous: Vec<_> = previous.iter().filter(|row| !crate::assignments::assignment_from_policy_set(row)).cloned().collect();
+    crate::assignments::checked_assignment_targets(kind, None, &previous)
         .map_err(|error| format!("Cannot restore the saved assignments. {error}"))?;
     // App assignments need their type; Graph does not always return it.
     let sent_type = sent_items
@@ -543,6 +675,9 @@ fn revert_assign_body(sent: &Map<String, Value>, before: &Value) -> Result<Value
 
 /// Reverse a logged write. Stops when the object changed since, unless `force`.
 pub async fn undo_write(access_token: &str, entry_id: &str, force: bool) -> UndoOutcome {
+    // Serialize the log check and write across inspector windows.
+    static UNDO_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = UNDO_LOCK.lock().await;
     if !enabled() {
         return UndoOutcome::failed("The write log is not available.");
     }
@@ -562,7 +697,15 @@ pub async fn undo_write(access_token: &str, entry_id: &str, force: bool) -> Undo
         return UndoOutcome::failed("This write was already undone.");
     }
     let plan = match undo_plan(entry) {
-        Ok(plan) => plan,
+        Ok(Action::Reverse(plan)) => plan,
+        Ok(Action::Recover(plan)) => {
+            let label = format!("Recover from {} {}", entry.method, bare_path(&entry.path));
+            let run = recover(access_token, entry, plan);
+            return match UNDOES.scope(entry.id.clone(), OPERATION.scope(label, run)).await {
+                Ok(()) => UndoOutcome { ok: true, conflicts: vec![], unverified: false, error: None },
+                Err(error) => UndoOutcome::failed(error),
+            };
+        }
         Err(reason) => return UndoOutcome::failed(reason),
     };
 

@@ -131,8 +131,6 @@ fn base_scopes() -> Vec<String> {
         // Conditional Access review: role and application names.
         "RoleManagement.Read.Directory".to_string(),
         "Application.Read.All".to_string(),
-        "BitlockerKey.Read.All".to_string(),
-        "DeviceLocalCredential.Read.All".to_string(),
         "DeviceManagementConfiguration.Read.All".to_string(),
         "DeviceManagementApps.Read.All".to_string(),
         "DeviceManagementRBAC.Read.All".to_string(),
@@ -172,12 +170,42 @@ fn write_scopes() -> Vec<String> {
 /// assuming the request was honoured. Never request `.default`.
 pub fn scopes_for_mode(mode: SessionMode) -> Vec<String> {
     let mut scopes = base_scopes();
+    if mode == SessionMode::Discovery {
+        scopes.push("Reports.Read.All".to_string());
+    } else {
+        scopes.push("BitlockerKey.Read.All".to_string());
+        scopes.push("DeviceLocalCredential.Read.All".to_string());
+    }
     if mode == SessionMode::Admin {
         scopes.extend(write_scopes());
+        scopes.push("WindowsUpdates.ReadWrite.All".to_string());
+    } else {
+        scopes.push("WindowsUpdates.Read.All".to_string());
     }
     scopes.sort();
     scopes.dedup();
     scopes
+}
+
+// Entra can return previously consented permissions even with an explicit request.
+fn validate_discovery_scopes(mode: SessionMode, scp: Option<&str>) -> Result<(), AuthError> {
+    if mode != SessionMode::Discovery {
+        return Ok(());
+    }
+    let granted = scp.filter(|value| !value.trim().is_empty()).ok_or_else(|| {
+        AuthError::Message("Axis could not verify the Discovery token permissions.".into())
+    })?;
+    let allowed = scopes_for_mode(mode);
+    let excess: Vec<_> = granted.split_whitespace()
+        .filter(|scope| !is_oidc_scope(scope) && !allowed.iter().any(|s| s.eq_ignore_ascii_case(scope)))
+        .collect();
+    if !excess.is_empty() {
+        return Err(AuthError::Message(format!(
+            "Discovery sign-in blocked. Entra returned additional permissions ({}). Use a dedicated app registration with the Discovery manifest.",
+            excess.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 /// Split a Connect-MgGraph-style `-Scopes` string (comma, space, or newline).
@@ -229,6 +257,9 @@ fn scope_parameter(scopes: &[String]) -> String {
 
 pub fn scopes_for_mode_with_extras(mode: SessionMode, extras: &[String]) -> Vec<String> {
     let mut scopes = scopes_for_mode(mode);
+    if mode == SessionMode::Discovery {
+        return scopes;
+    }
     if mode == SessionMode::Read {
         // Enforce strictly read-only: do not request write scopes even if provided in extras
         scopes.extend(
@@ -263,6 +294,15 @@ pub struct StoredSignIn {
     pub mode: SessionMode,
     pub extra_scopes: Vec<String>,
     pub graph_command_line: bool,
+}
+
+/// Scope names are available for review only. Tokens stay in the pending browser flow.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantConnectionPreview {
+    #[serde(flatten)]
+    pub sign_in: StoredSignIn,
+    pub granted_scopes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,6 +372,14 @@ struct BrowserFlow {
     client_id: String,
     extra_scopes: Vec<String>,
     mode: SessionMode,
+    // Hold a Portfolio connection in memory until the operator confirms the directory.
+    review: Option<ConnectionReview>,
+}
+
+struct ConnectionReview {
+    session: DeviceSession,
+    preview: StoredSignIn,
+    editing: bool,
 }
 
 #[derive(Clone)]
@@ -436,7 +484,7 @@ impl AuthManager {
         let Some(session) = current.as_ref() else {
             return false;
         };
-        if effective_session_mode(session.mode) != SessionMode::Read {
+        if effective_session_mode(session.mode) == SessionMode::Admin {
             return false;
         }
         let Some(access_token) = session.access_token.as_deref() else {
@@ -469,7 +517,11 @@ impl AuthManager {
         client_id: Option<&str>,
     ) -> Result<BrowserSignIn, AuthError> {
         let mode = effective_session_mode(requested.unwrap_or_default());
-        let extra_scopes = parse_extra_scopes(extra_scopes.unwrap_or(""));
+        let extra_scopes = if mode == SessionMode::Discovery {
+            Vec::new()
+        } else {
+            parse_extra_scopes(extra_scopes.unwrap_or(""))
+        };
         let client_id = match client_id.map(str::trim).filter(|value| !value.is_empty()) {
             Some(value) => parse_app_registration_client_id(value)?,
             None => device_code_client_id(),
@@ -523,6 +575,7 @@ impl AuthManager {
                 client_id,
                 extra_scopes,
                 mode,
+                review: None,
             },
         );
 
@@ -532,61 +585,38 @@ impl AuthManager {
         })
     }
 
-    pub async fn wait_browser_sign_in(&self, flow_id: &str) -> Result<PollResult, AuthError> {
+    async fn browser_session(&self, flow_id: &str) -> Result<DeviceSession, AuthError> {
+        let expired = || AuthError::Message("Sign-in expired or cancelled. Try again.".into());
         let callback = {
             let mut pending = self.pending.lock().await;
-            let Some(flow) = pending.get_mut(flow_id) else {
-                return Ok(PollResult::Failed {
-                    error: "Sign-in request expired. Try again.".into(),
-                });
-            };
-            let Some(callback) = flow.callback.take() else {
-                return Ok(PollResult::Failed {
-                    error: "Sign-in request expired. Try again.".into(),
-                });
-            };
-            callback
+            pending.get_mut(flow_id).and_then(|flow| flow.callback.take()).ok_or_else(expired)?
         };
-
-        let code = match callback.await {
-            Ok(Ok(code)) => code,
-            Ok(Err(error)) => {
-                self.pending.lock().await.remove(flow_id);
-                return Ok(PollResult::Failed { error });
-            }
-            Err(_) => {
-                self.pending.lock().await.remove(flow_id);
-                return Ok(PollResult::Failed {
-                    error: "Sign-in cancelled.".into(),
-                });
-            }
-        };
-        let Some(flow) = self.pending.lock().await.remove(flow_id) else {
-            return Ok(PollResult::Failed {
-                error: "Sign-in cancelled.".into(),
-            });
+        let code = callback.await.map_err(|_| expired())?.map_err(AuthError::Message)?;
+        let (body, mode, client_id, extra_scopes) = {
+            let pending = self.pending.lock().await;
+            let flow = pending.get(flow_id).ok_or_else(expired)?;
+            let body = format!(
+                "grant_type=authorization_code&client_id={}&code={}&redirect_uri={}&code_verifier={}",
+                urlencoding_helper(&flow.client_id),
+                urlencoding_helper(&code),
+                urlencoding_helper(&flow.redirect_uri),
+                urlencoding_helper(&flow.code_verifier),
+            );
+            (body, flow.mode, flow.client_id.clone(), flow.extra_scopes.clone())
         };
 
         let response = self
             .client
             .post(format!("{}/token", authority_base()))
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(format!(
-                "grant_type=authorization_code&client_id={}&code={}&redirect_uri={}&code_verifier={}",
-                urlencoding_helper(&flow.client_id),
-                urlencoding_helper(&code),
-                urlencoding_helper(&flow.redirect_uri),
-                urlencoding_helper(&flow.code_verifier),
-            ))
+            .body(body)
             .send()
             .await?;
 
         let status = response.status();
         let json: serde_json::Value = response.json().await?;
         if !status.is_success() {
-            return Ok(PollResult::Failed {
-                error: describe_error(&json, "Sign-in failed."),
-            });
+            return Err(AuthError::Message(describe_error(&json, "Sign-in failed.")));
         }
 
         let access_token = json["access_token"]
@@ -598,28 +628,140 @@ impl AuthManager {
         let expires_on = now_ms() + (expires_in * 1000) as i64;
 
         let claims = decode_access_token_claims(&access_token);
-        let account_name = claims.name.clone().or(claims.upn.clone());
-        let tenant_id = claims.tid.clone();
-
-        self.commit_session(DeviceSession {
+        validate_discovery_scopes(mode, claims.scp.as_deref())?;
+        Ok(DeviceSession {
             refresh_token,
-            access_token: Some(access_token.clone()),
+            access_token: Some(access_token),
             access_token_expires_on: Some(expires_on),
-            account_name: account_name.clone(),
-            tenant_id: tenant_id.clone(),
-            mode: flow.mode,
-            client_id: flow.client_id,
-            extra_scopes: flow.extra_scopes,
+            account_name: claims.name.or(claims.upn),
+            tenant_id: claims.tid,
+            mode,
+            client_id,
+            extra_scopes,
         })
-        .await;
+    }
 
-        Ok(PollResult::SignedIn {
-            access_token,
-            expires_on,
-            account_name,
-            tenant_id,
-            mode: flow.mode,
-        })
+    pub async fn wait_browser_sign_in(&self, flow_id: &str) -> Result<PollResult, AuthError> {
+        let result = self.browser_session(flow_id).await;
+        if self.pending.lock().await.remove(flow_id).is_none() {
+            return Ok(PollResult::Failed { error: "Sign-in cancelled.".into() });
+        }
+        let session = match result {
+            Ok(session) => session,
+            Err(AuthError::Message(error)) => return Ok(PollResult::Failed { error }),
+            Err(error) => return Err(error),
+        };
+        // This path changes access within a workspace. Tenant changes go via Portfolio.
+        if !matches_tenant(self.session_tenant_id().await.as_deref(), session.tenant_id.as_deref()) {
+            return Err(AuthError::Message(
+                "Choose an account in the current directory, or switch tenants from Portfolio.".into(),
+            ));
+        }
+        check_saved_directory(&session)?;
+        let result = PollResult::SignedIn {
+            access_token: session.access_token.clone().unwrap_or_default(),
+            expires_on: session.access_token_expires_on.unwrap_or_default(),
+            account_name: session.account_name.clone(),
+            tenant_id: session.tenant_id.clone(),
+            mode: session.mode,
+        };
+        self.commit_session(session, None).await?;
+        Ok(result)
+    }
+
+    /// Verify a new Portfolio connection without selecting the tenant or persisting credentials.
+    pub async fn preview_tenant_connection(
+        &self,
+        flow_id: &str,
+        expected_tenant: Option<&str>,
+        edit_client_id: Option<&str>,
+    ) -> Result<TenantConnectionPreview, AuthError> {
+        let session = self.browser_session(flow_id).await?;
+        let tenant_id = session.tenant_id.as_deref()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| AuthError::Message("Microsoft did not return a directory ID.".into()))?;
+        if !matches_tenant(expected_tenant, Some(tenant_id)) {
+            return Err(AuthError::Message("The signed-in directory does not match the selected tenant. Choose the correct Microsoft account.".into()));
+        }
+        if session.refresh_token.is_empty() {
+            return Err(AuthError::Message("Microsoft did not return a refresh token. Sign in again to save this connection.".into()));
+        }
+        let editing = edit_client_id.is_some();
+        if edit_client_id.is_some_and(|id| !id.eq_ignore_ascii_case(&session.client_id)) {
+            return Err(AuthError::Message("Sign in with the selected application to edit permissions.".into()));
+        }
+        Self::check_connection_target(&session, self.session.lock().await.as_ref(), editing)?;
+        let token = session.access_token.as_deref().unwrap_or_default();
+        let claims = decode_access_token_claims(token);
+        let granted_scopes = claims.scp.as_deref().map(|scopes| {
+            scopes.split_whitespace().filter(|s| !is_oidc_scope(s)).map(str::to_string).collect()
+        });
+        let label = fetch_tenant_label(&self.client, token).await;
+        let preview = StoredSignIn {
+            tenant_id: Some(tenant_id.to_string()),
+            tenant_name: label.as_ref().and_then(|value| value.name.clone()),
+            tenant_domain: label.and_then(|value| value.domain),
+            account_name: claims.upn.or_else(|| session.account_name.clone()),
+            client_id: session.client_id.clone(),
+            graph_command_line: is_graph_command_line_tools_client(&session.client_id),
+            mode: session.mode,
+            extra_scopes: session.extra_scopes.clone(),
+        };
+        let mut pending = self.pending.lock().await;
+        let flow = pending.get_mut(flow_id)
+            .ok_or_else(|| AuthError::Message("Sign-in cancelled.".into()))?;
+        flow.review = Some(ConnectionReview { session, preview: preview.clone(), editing });
+        Ok(TenantConnectionPreview { sign_in: preview, granted_scopes })
+    }
+
+    fn check_connection_target(
+        session: &DeviceSession,
+        active: Option<&DeviceSession>,
+        editing: bool,
+    ) -> Result<(), AuthError> {
+        if editing {
+            let saved = session_store::find_client(&session.client_id)
+                .and_then(|client| client.tenant_id);
+            if !saved.is_some_and(|id| id.eq_ignore_ascii_case(session.tenant_id.as_deref().unwrap_or_default())) {
+                return Err(AuthError::Message("The saved connection changed. Reopen it from Tenants.".into()));
+            }
+        }
+        if let Some(current) = active.filter(|s| s.client_id.eq_ignore_ascii_case(&session.client_id)) {
+            if !editing || !matches_tenant(current.tenant_id.as_deref(), session.tenant_id.as_deref()) {
+                return Err(AuthError::Message("This application is open. Use Edit permissions on the current connection.".into()));
+            }
+        }
+        check_saved_directory(session)
+    }
+
+    pub async fn save_tenant_connection(&self, flow_id: &str, replace: bool) -> Result<StoredSignIn, AuthError> {
+        let ConnectionReview { session, preview, editing } = self.pending.lock().await.remove(flow_id)
+            .and_then(|flow| flow.review)
+            .ok_or_else(|| AuthError::Message("Connection preview expired. Sign in again.".into()))?;
+        if session.access_token_expires_on.unwrap_or_default() <= now_ms() {
+            return Err(AuthError::Message("The Microsoft session expired. Sign in again.".into()));
+        }
+        let mut active = self.session.lock().await;
+        Self::check_connection_target(&session, active.as_ref(), editing)?;
+        if !replace && session_store::find_client(&session.client_id).is_some() {
+            return Err(AuthError::Message("That application is already saved. Review the existing connection before replacing it.".into()));
+        }
+        if !session_store::replace_client_token(&persisted_session(&session), None) {
+            return Err(AuthError::Message(
+                "Could not save the connection in Credential Manager. Check Windows storage and retry.".into(),
+            ));
+        }
+        session_store::set_tenant_label(
+            preview.tenant_id.as_deref().unwrap_or_default(),
+            preview.tenant_name.as_deref(),
+            preview.tenant_domain.as_deref(),
+        );
+        if editing && active.as_ref().is_some_and(|s| s.client_id.eq_ignore_ascii_case(&session.client_id)) {
+            self.exchange.lock().await.clear();
+            session_store::save_preferred_mode(session.mode);
+            *active = Some(session);
+        }
+        Ok(preview)
     }
 
     pub async fn cancel_browser_sign_in(&self, flow_id: &str) {
@@ -643,7 +785,7 @@ impl AuthManager {
         let mode = effective_session_mode(current.mode);
 
         if current.refresh_token.is_empty() {
-            self.clear_session().await;
+            self.clear_session(&current.refresh_token).await;
             return Ok(None);
         }
 
@@ -670,7 +812,7 @@ impl AuthManager {
             let description = describe_error(&json, "refresh failed");
             if is_fatal_refresh_error(error) {
                 eprintln!("axis auth: refresh token rejected ({error}); clearing stored session");
-                self.clear_session().await;
+                self.clear_session(&current.refresh_token).await;
             } else {
                 eprintln!("axis auth: refresh failed but keeping stored session: {description}");
             }
@@ -691,6 +833,10 @@ impl AuthManager {
         let expires_on = now_ms() + (expires_in * 1000) as i64;
 
         let claims = decode_access_token_claims(&access_token);
+        validate_discovery_scopes(mode, claims.scp.as_deref())?;
+        if !matches_tenant(current.tenant_id.as_deref(), claims.tid.as_deref()) {
+            return Err(AuthError::Message("The refreshed account belongs to a different tenant. Reconnect from Portfolio.".into()));
+        }
         let account_name = claims
             .name
             .clone()
@@ -707,8 +853,7 @@ impl AuthManager {
             mode,
             client_id: current.client_id,
             extra_scopes: current.extra_scopes,
-        })
-        .await;
+        }, Some(&current.refresh_token)).await?;
 
         Ok(Some(SessionTokens {
             access_token,
@@ -740,6 +885,9 @@ impl AuthManager {
         let Some(current) = self.session.lock().await.clone() else {
             return Ok(None);
         };
+        if current.mode == SessionMode::Discovery {
+            return Err(AuthError::Message("Discovery uses Microsoft Graph only. Exchange and Compliance PowerShell are unavailable.".into()));
+        }
         if is_graph_command_line_tools_client(&current.client_id) {
             return Err(AuthError::Message(EXCHANGE_NEEDS_APP_REGISTRATION.into()));
         }
@@ -833,8 +981,11 @@ impl AuthManager {
     }
 
     pub async fn end_session(&self) {
+        let mut session = self.session.lock().await;
         session_store::mark_signed_out();
-        *self.session.lock().await = None;
+        *session = None;
+        drop(session);
+        self.exchange.lock().await.clear();
     }
 
     pub fn remember_tenant_name(&self, tenant_id: &str, tenant_name: &str) {
@@ -842,7 +993,14 @@ impl AuthManager {
     }
 
     pub async fn list_stored_sign_ins(&self) -> Vec<StoredSignIn> {
-        self.backfill_tenant_labels().await;
+        if !self.discovery_active().await {
+            self.backfill_tenant_labels().await;
+        }
+        self.saved_connections()
+    }
+
+    /// Portfolio must be able to open the account chooser even when Microsoft is offline.
+    pub fn saved_connections(&self) -> Vec<StoredSignIn> {
         session_store::list_clients()
             .into_iter()
             .map(|client| StoredSignIn {
@@ -880,6 +1038,33 @@ impl AuthManager {
         &self,
         client_id: &str,
     ) -> Result<StoredSignInOutcome, AuthError> {
+        self.use_saved_connection(client_id, false).await
+    }
+
+    /// A failed switch must leave the interactive tenant and its credentials intact.
+    pub async fn open_tenant_connection(&self, client_id: &str, expected_tenant: Option<&str>) -> Result<StoredSignInOutcome, AuthError> {
+        let candidate = Self::detached();
+        let outcome = candidate.use_stored_sign_in(client_id).await?;
+        if let StoredSignInOutcome::SignedIn { .. } = &outcome {
+            let session = candidate.session.lock().await.take()
+                .ok_or_else(|| AuthError::Message("The saved session expired.".into()))?;
+            if !matches_tenant(expected_tenant, session.tenant_id.as_deref()) {
+                return Err(AuthError::Message("Saved connection belongs to another tenant. Refresh Portfolio.".into()));
+            }
+            self.commit_session(session, None).await?;
+        }
+        Ok(outcome)
+    }
+
+    pub async fn discovery_active(&self) -> bool {
+        self.session.lock().await.as_ref().is_some_and(|s| s.mode == SessionMode::Discovery)
+    }
+
+    pub async fn use_saved_connection(
+        &self,
+        client_id: &str,
+        discovery_only: bool,
+    ) -> Result<StoredSignInOutcome, AuthError> {
         let Some(saved) = session_store::find_client(client_id) else {
             return Err(AuthError::Message(
                 "That saved sign-in is no longer stored.".into(),
@@ -893,6 +1078,9 @@ impl AuthManager {
         let Some(stored) = session_store::load_client(client_id) else {
             return Ok(needs_browser());
         };
+        if discovery_only && stored.mode != SessionMode::Discovery {
+            return Err(AuthError::Message("Connect this tenant in Discovery mode first.".into()));
+        }
         if stored.refresh_token.is_empty() || !stored.is_restorable(&device_code_tenant()) {
             return Ok(needs_browser());
         }
@@ -922,9 +1110,10 @@ impl AuthManager {
                 Ok(needs_browser())
             }
             Err(error) => {
-                let still_stored = session_store::load_client(client_id).is_some();
-                *self.session.lock().await = None;
-                if still_stored {
+                // A rejected grant clears the in-memory session. Detached managers leave
+                // the saved credential alone, so presence in the store cannot tell us this.
+                let rejected = self.session.lock().await.take().is_none();
+                if !rejected {
                     if !self.detached {
                         session_store::mark_signed_out();
                     }
@@ -948,20 +1137,38 @@ impl AuthManager {
             .and_then(|session| session.tenant_id.clone())
     }
 
-    async fn commit_session(&self, session: DeviceSession) {
+    async fn commit_session(
+        &self,
+        session: DeviceSession,
+        refreshed_from: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let mut active = self.session.lock().await;
+        if let Some(source) = refreshed_from {
+            let same = active.as_ref().filter(|current| {
+                current.client_id == session.client_id && current.mode == session.mode
+                    && matches_tenant(current.tenant_id.as_deref(), session.tenant_id.as_deref())
+            }).ok_or_else(|| AuthError::Message("The active connection changed during refresh.".into()))?;
+            if same.refresh_token != source {
+                // A concurrent refresh already rotated this connection.
+                return Ok(());
+            }
+        } else {
+            self.exchange.lock().await.clear();
+        }
         if self.detached {
-            session_store::replace_client_token(&persisted_session(&session));
+            session_store::replace_client_token(&persisted_session(&session), refreshed_from);
         } else {
             session_store::save_preferred_mode(session.mode);
             session_store::save(&persisted_session(&session));
         }
-        if let Some(tenant_id) = session.tenant_id.clone() {
-            if let Some(access_token) = session.access_token.as_deref() {
-                self.remember_readable_tenant(&tenant_id, access_token)
-                    .await;
+        *active = Some(session.clone());
+        drop(active);
+        if !self.detached {
+            if let (Some(tenant_id), Some(token)) = (session.tenant_id.as_deref(), session.access_token.as_deref()) {
+                self.remember_readable_tenant(tenant_id, token).await;
             }
         }
-        *self.session.lock().await = Some(session);
+        Ok(())
     }
 
     async fn remember_readable_tenant(&self, tenant_id: &str, access_token: &str) {
@@ -1037,6 +1244,10 @@ impl AuthManager {
             .to_string();
         let expires_in = json["expires_in"].as_u64().unwrap_or(3600);
         let claims = decode_access_token_claims(&access_token);
+        validate_discovery_scopes(mode, claims.scp.as_deref()).ok()?;
+        if !matches_tenant(stored.tenant_id.as_deref(), claims.tid.as_deref()) {
+            return None;
+        }
         session_store::replace_client_token(&PersistedSession::new(
             refresh_token,
             stored.client_id,
@@ -1050,25 +1261,40 @@ impl AuthManager {
             Some(now_ms() + (expires_in * 1000) as i64),
             mode,
             stored.extra_scopes,
-        ));
+        ), Some(&stored.refresh_token));
         Some(access_token)
     }
 
-    async fn clear_session(&self) {
-        let client_id = self
-            .session
-            .lock()
-            .await
-            .as_ref()
-            .map(|session| session.client_id.clone());
-        // Dropping a token also signs the app out; a detached manager leaves that to the app.
-        if self.detached {
-        } else if let Some(client_id) = client_id {
-            session_store::drop_refresh_token(&client_id);
-        } else {
-            session_store::mark_signed_out();
+    async fn clear_session(&self, rejected_token: &str) {
+        let mut active = self.session.lock().await;
+        let Some(current) = active.as_ref() else { return };
+        if current.refresh_token != rejected_token {
+            return;
         }
-        *self.session.lock().await = None;
+        if !self.detached {
+            session_store::drop_refresh_token(&current.client_id);
+        }
+        *active = None;
+    }
+}
+
+// Credential Manager has one entry per application ID, including the shared Graph client.
+fn check_saved_directory(session: &DeviceSession) -> Result<(), AuthError> {
+    let saved = session_store::find_client(&session.client_id)
+        .and_then(|client| client.tenant_id)
+        .or_else(|| session_store::load_client(&session.client_id).and_then(|client| client.tenant_id));
+    if !matches_tenant(saved.as_deref(), session.tenant_id.as_deref()) {
+        return Err(AuthError::Message(
+            "This application already belongs to another saved tenant. Use a separate app registration to keep both connections.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn matches_tenant(expected: Option<&str>, actual: Option<&str>) -> bool {
+    match expected.filter(|id| !id.trim().is_empty()) {
+        Some(id) => actual.is_some_and(|value| value.eq_ignore_ascii_case(id)),
+        None => true,
     }
 }
 

@@ -1,70 +1,52 @@
 import type { SessionMode } from "../types/glance";
-import { CloseButton } from "./ui/CloseButton";
+import { SignInLink } from "./SignInLink";
+import { ModalBackdrop, ModalClose } from "./ui/ModalBackdrop";
 
 export function ContextSwapDialog({
   targetMode,
+  url,
   onCancel,
 }: {
   targetMode: SessionMode;
+  url: string;
   onCancel: () => void;
 }) {
   const elevating = targetMode === "admin";
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel();
-      }}
-    >
+    <ModalBackdrop onDismiss={onCancel}>
       <div className="axis-modal context-swap-dialog" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Swap context</p>
             <h2>{elevating ? "Read & Write sign-in" : "Read-only sign-in"}</h2>
           </div>
-          <button type="button" className="axis-btn" onClick={onCancel}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
         </div>
-        <p className="muted" style={{ margin: 0 }}>
-          {elevating
-            ? "Finish sign-in in the browser. Axis will unlock create, edit, and device actions after the token is issued."
-            : "Finish sign-in in the browser. Write actions in Axis will lock down again."}
-        </p>
-        <p className="muted context-swap-status" role="status">
-          Waiting for the browser sign-in to finish…
-        </p>
+        <SignInLink url={url} />
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
 export function MissingContextDialog({
   targetMode,
-  onSignInWithGraph,
-  onSignOutToCreate,
+  onAddRegistration,
   onClose,
 }: {
   targetMode: SessionMode;
-  onSignInWithGraph: () => void;
-  onSignOutToCreate: () => void;
+  onAddRegistration: () => void;
   onClose: () => void;
 }) {
   const elevating = targetMode === "admin";
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose}>
       <div className="axis-modal context-swap-dialog" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Swap context</p>
-            <h2>No additional context</h2>
+            <h2>Add {elevating ? "Read & Write" : "read-only"} access</h2>
           </div>
-          <CloseButton onClick={onClose} />
+          <ModalClose />
         </div>
         <p className="muted" style={{ margin: 0 }}>
           {elevating
@@ -72,19 +54,15 @@ export function MissingContextDialog({
             : "This tenant has no saved read-only app registration to switch to."}
         </p>
         <p className="muted" style={{ margin: "0.75rem 0 0" }}>
-          {elevating
-            ? "Request write scopes with Microsoft Graph, or create a Read & Write app registration and sign in with it. After that registration is saved, swap context will switch to it."
-            : "Request read-only scopes with Microsoft Graph, or create a read-only app registration and sign in with it. After that registration is saved, swap context will switch to it."}
+          Choose an app registration or Microsoft Graph in Portfolio → Tenants. Your current session stays open during setup.
         </p>
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn axis-btn-primary" onClick={onSignInWithGraph}>
-            Sign in with Microsoft Graph
-          </button>
-          <button type="button" className="axis-btn" onClick={onSignOutToCreate}>
-            Sign out and create new App Registration
+          <ModalClose>Cancel</ModalClose>
+          <button type="button" className="axis-btn axis-btn-primary" onClick={onAddRegistration}>
+            Add connection in Tenants
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

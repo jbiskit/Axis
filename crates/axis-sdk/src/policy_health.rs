@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use crate::graph::{GraphClient, GraphError};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PolicyHealth {
     pub policy_id: String,
     pub policy_name: String,
@@ -52,29 +53,45 @@ const REPORT_PATHS: &[&str] = &[
     "/deviceManagement/reports/getConfigurationPolicyNonComplianceSummaryReport",
 ];
 
-const SELECT: &[&str] = &[
-    "PolicyId",
-    "PolicyName",
-    "PolicyPlatformType",
-    "UnifiedPolicyPlatformType",
+const POLICY_COUNTS: &[&str] = &[
     "NumberOfCompliantDevices",
     "NumberOfNonCompliantDevices",
     "NumberOfErrorDevices",
     "NumberOfConflictDevices",
     "NumberOfNotApplicableDevices",
-    "NumberOfNonCompliantOrErrorDevices",
 ];
 
 pub async fn fetch_configuration_policy_health(
     access_token: &str,
 ) -> Result<Vec<PolicyHealth>, GraphError> {
+    fetch_policy_health(
+        access_token,
+        REPORT_PATHS,
+        &["PolicyId", "PolicyName", "PolicyPlatformType", "UnifiedPolicyPlatformType"],
+    ).await
+}
+
+pub async fn fetch_compliance_policy_health(access_token: &str) -> Result<Vec<PolicyHealth>, GraphError> {
+    fetch_policy_health(
+        access_token,
+        &["/deviceManagement/reports/getCompliancePolicyNonComplianceSummaryReport"],
+        &["PolicyId", "PolicyName", "PolicyPlatformType"],
+    ).await
+}
+
+async fn fetch_policy_health(
+    access_token: &str,
+    paths: &[&str],
+    metadata: &[&str],
+) -> Result<Vec<PolicyHealth>, GraphError> {
     let client = GraphClient::new();
+    let select = [metadata, POLICY_COUNTS].concat();
     let mut last_error = None;
-    for path in REPORT_PATHS {
-        match fetch_report_pages(&client, access_token, path, SELECT, "").await {
+    for path in paths {
+        match fetch_report_pages(&client, access_token, path, &select, "").await {
             Ok(rows) => {
                 return rows.into_iter().map(|row| {
-                    validate_report_counts(path, &row, &SELECT[4..9])?;
+                    validate_report_counts(path, &row, POLICY_COUNTS)?;
                     map_health(row).ok_or_else(|| incomplete_report(path, "A row is missing its identity"))
                 }).collect();
             }
@@ -85,7 +102,7 @@ pub async fn fetch_configuration_policy_health(
     Err(last_error.unwrap_or_else(|| GraphError::Request {
         status: 500,
         code: None,
-        message: "Configuration policy noncompliance report was not available.".into(),
+        message: "Policy noncompliance report was not available.".into(),
         permission_related: false,
     }))
 }
@@ -122,7 +139,8 @@ pub fn lookup_policy_health<'a>(
     None
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppInstallHealth {
     pub app_id: String,
     pub app_name: String,
@@ -155,9 +173,14 @@ pub async fn fetch_app_install_health(
     for path in APP_REPORT_PATHS {
         match fetch_report_pages(&client, access_token, path, APP_SELECT, "").await {
             Ok(rows) => {
+                let mut ids = std::collections::HashSet::new();
                 return rows.into_iter().map(|row| {
                     validate_report_counts(path, &row, &APP_SELECT[2..])?;
-                    map_app_install(row).ok_or_else(|| incomplete_report(path, "A row is missing its identity"))
+                    let app = map_app_install(row).ok_or_else(|| incomplete_report(path, "A row is missing its identity"))?;
+                    if !app.app_id.is_empty() && !ids.insert(app.app_id.to_ascii_lowercase()) {
+                        return Err(incomplete_report(path, "A repeated application ID may hide a missing app. Refresh the report"));
+                    }
+                    Ok(app)
                 }).collect();
             }
             Err(error) if error.can_try_alternate_query() => last_error = Some(error),
@@ -193,9 +216,8 @@ pub fn lookup_app_install<'a>(
 ) -> Option<&'a AppInstallHealth> {
     let id = id.trim();
     if !id.is_empty() {
-        if let Some(row) = index.get(&id.to_ascii_lowercase()) {
-            return Some(row);
-        }
+        // Different app packages can share a display name.
+        return index.get(&id.to_ascii_lowercase());
     }
     let name = name.trim();
     if !name.is_empty() {
@@ -227,24 +249,89 @@ pub(crate) async fn fetch_report_rows(access_token: &str, path: &str, filter: &s
     fetch_report_pages(&GraphClient::new(), access_token, path, &[], filter).await
 }
 
-/// Per-device status of one classic device configuration (update rings included), from the report
-/// behind the portal's Device status. `deviceStatusOverview` stays at zero for rings, so it isn't used.
-pub async fn fetch_device_configuration_devices(access_token: &str, policy_id: &str) -> Result<Vec<Value>, GraphError> {
-    // The id is spliced into the report filter, so only a GUID gets through.
-    if !is_guid(policy_id) {
-        return Err(GraphError::Request {
-            status: 400,
-            code: None,
-            message: format!("Not a policy id: {policy_id}"),
-            permission_related: false,
-        });
+const DEVICE_INSTALL_SELECT: &[&str] = &[
+    "AppInstallState",
+    "AppInstallStateDetails",
+    "ApplicationId",
+    "AppVersion",
+    "AssignmentFilterIdsExist",
+    "AssignmentFilterIdsList",
+    "DeviceId",
+    "DeviceName",
+    "ErrorCode",
+    "HexErrorCode",
+    "InstallState",
+    "InstallStateDetail",
+    "LastModifiedDateTime",
+    "Platform",
+    "UserName",
+    "UserId",
+    "UserPrincipalName",
+];
+
+const USER_INSTALL_SELECT: &[&str] = &[
+    "UserName",
+    "UserPrincipalName",
+    "FailedCount",
+    "InstalledCount",
+    "PendingInstallCount",
+    "NotInstalledCount",
+    "NotApplicableCount",
+    "UserId",
+    "ApplicationId",
+];
+
+/// The portal's per-device reports, including rings whose deviceStatusOverview stays at zero.
+pub async fn fetch_deployment_status(access_token: &str, kind: &str, id: &str) -> Result<Vec<Value>, GraphError> {
+    let invalid = |message| GraphError::Request {
+        status: 400, code: None, message, permission_related: false,
+    };
+    if !is_guid(id) {
+        return Err(invalid(format!("Not a deployment id: {id}")));
     }
-    fetch_report_rows(
-        access_token,
-        "/deviceManagement/reports/getConfigurationPolicyDevicesReport",
-        &format!("(PolicyId eq '{policy_id}') and (PolicyBaseTypeName eq 'DeviceConfiguration')"),
-    )
-    .await
+    let (path, field, rows) = if matches!(kind, "mobileApp" | "mobileAppUsers") {
+        let (path, select) = if kind == "mobileApp" {
+            ("/deviceManagement/reports/retrieveDeviceAppInstallationStatusReport", DEVICE_INSTALL_SELECT)
+        } else {
+            ("/deviceManagement/reports/getUserInstallStatusReport", USER_INSTALL_SELECT)
+        };
+        let filter = format!("(ApplicationId eq '{id}')");
+        let rows = match fetch_report_pages(&GraphClient::new(), access_token, path, select, &filter).await {
+            Err(error) if error.status() == Some(400) => fetch_report_rows(access_token, path, &filter).await?,
+            result => result?,
+        };
+        (path, "ApplicationId", rows)
+    } else {
+        let base_type = match kind {
+            "deviceConfiguration" | "windowsUpdate:rings" => "DeviceConfiguration",
+            "configurationPolicy" => "DeviceManagementConfigurationPolicy",
+            "groupPolicyConfiguration" => "DeviceConfigurationAdmxPolicy",
+            _ => return Err(invalid(format!("No deployment report for {kind}"))),
+        };
+        let path = "/deviceManagement/reports/getConfigurationPolicyDevicesReport";
+        let filter = |base: &str| format!("(PolicyId eq '{id}') and (PolicyBaseTypeName eq '{base}')");
+        let result = fetch_report_rows(access_token, path, &filter(base_type)).await;
+        // Classic profiles can use the fully qualified type used by the device's policy report.
+        let rows = if base_type == "DeviceConfiguration" && (result.as_ref().is_ok_and(Vec::is_empty)
+            || result.as_ref().is_err_and(|error| error.status() == Some(400)))
+        {
+            let qualified = filter("Microsoft.Management.Services.Api.DeviceConfiguration");
+            match fetch_report_rows(access_token, path, &qualified).await {
+                Err(error) if error.status() == Some(400) => result?,
+                alternate => alternate?,
+            }
+        } else {
+            result?
+        };
+        (path, "PolicyId", rows)
+    };
+    for row in &rows {
+        let reported_id = report_string(row, field);
+        if !reported_id.is_empty() && !reported_id.eq_ignore_ascii_case(id) {
+            return Err(incomplete_report(path, "A row belongs to a different object"));
+        }
+    }
+    Ok(rows)
 }
 
 fn is_guid(value: &str) -> bool {
@@ -274,11 +361,21 @@ async fn fetch_report_pages(
     let mut schema: Vec<ReportColumn> = Vec::new();
     let mut total = None;
     let mut seen = std::collections::HashSet::new();
+    let mut body = json!({ "select": select, "filter": filter, "top": 50 });
+    if APP_REPORT_PATHS.contains(&path) {
+        // Display names are not unique. Unordered Intune pages can overlap despite a valid total.
+        body["orderBy"] = json!(["ApplicationId asc"]);
+        body["top"] = json!(100);
+    }
     loop {
-        let body = json!({
-            "select": select, "filter": filter, "skip": rows.len(), "top": 50,
-        });
-        let mut page: IntuneReportPayload = client.post_intune_report(access_token, path, &body).await?;
+        body["skip"] = json!(rows.len());
+        let mut page: IntuneReportPayload = client.post_intune_report(access_token, path, &body).await
+            .map_err(|mut error| {
+                if let GraphError::Request { message, .. } = &mut error {
+                    *message = format!("POST {path}: {message}");
+                }
+                error
+            })?;
         if let Some(count) = page.total_row_count.filter(|count| *count >= 0) {
             if total.is_some_and(|previous| previous != count) {
                 return Err(incomplete_report(path, "The reported total changed while reading pages"));

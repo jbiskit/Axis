@@ -32,6 +32,7 @@ import {
   rememberCompare,
   sameLocalPath,
 } from "./packCompare";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 const CREATE_PLATFORMS = [
   ["windows", "Windows"],
@@ -58,12 +59,15 @@ export function packHref(sourceId: string): string {
 
 /** Library › Policy Packs landing: every pack as a card with its last tenant comparison. */
 export function PacksLibrary({
+  portfolioHref,
   signedIn,
   organizationName,
 }: {
   signedIn: boolean;
   organizationName: string | null;
+  portfolioHref?: string;
 }) {
+  const open = (id: string) => navigate(portfolioHref ? portfolioHref + "&items=" + encodeURIComponent(id) : packHref(id));
   const [sources, setSources] = useState<BaselineReferenceSourceInput[]>(() =>
     loadStoredSources().filter((source) => !isLegacyBuiltinSource(source)),
   );
@@ -147,7 +151,7 @@ export function PacksLibrary({
       const folder = await pickLocalPackFolder("Open a policy pack folder");
       if (!folder) return;
       const entry = await addLocal(folder);
-      if (entry.id) navigate(packHref(entry.id));
+      if (entry.id) open(entry.id);
     });
 
   const exportTenant = () =>
@@ -156,7 +160,7 @@ export function PacksLibrary({
       const result = await exportTenantPack({ packName });
       if (!result) return;
       const entry = await addLocal(result.root, packName);
-      if (entry.id) navigate(packHref(entry.id));
+      if (entry.id) open(entry.id);
     });
 
   function removeSource(source: BaselineReferenceSourceInput) {
@@ -178,20 +182,20 @@ export function PacksLibrary({
     { title: "GitHub repository", sub: "Public or private, read-only in Axis", onPick: () => setDialog("github") },
     { title: "Local folder", sub: "Open a pack that is already on disk", onPick: () => void openLocalFolder() },
     { title: "New local pack", sub: "Create an empty pack with kits", onPick: () => setDialog("create") },
-    {
+    ...(portfolioHref ? [] : [{
       title: `Export ${organizationName ?? "this tenant"} as a pack`,
       sub: signedIn ? "Snapshot the tenant into a folder" : "Sign in to export",
       onPick: () => void exportTenant(),
       disabled: !signedIn,
-    },
+    }]),
   ];
 
   return (
     <div className="stack packs-library">
       <PageHeader
-        eyebrow="Library"
-        title="Policy Packs"
-        description="Reusable sets of policies. Open a pack to compare it with this tenant and apply what is missing."
+        eyebrow={portfolioHref ? "Portfolio" : "Library"}
+        title={portfolioHref ? "Pack library" : "Policy Packs"}
+        description={portfolioHref ? "Browse shared policy packs and edit kits across tenants." : "Reusable sets of policies. Open a pack to compare it with this tenant and apply what is missing."}
         actions={
           <div className="packs-library-actions">
             <label className="packs-search">
@@ -204,7 +208,7 @@ export function PacksLibrary({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button type="button" className="axis-btn" onClick={() => navigate("/intune/packs?view=items")}>
+            <button type="button" className="axis-btn" onClick={() => portfolioHref ? open("") : navigate("/intune/packs?view=items")}>
               Browse all items
             </button>
             <div className="packs-add" ref={menuRef}>
@@ -247,7 +251,7 @@ export function PacksLibrary({
       {sources.length === 0 ? (
         <section className="axis-panel axis-panel-padded packs-empty">
           <p className="packs-empty-title">No policy packs yet</p>
-          <p className="muted">Add a GitHub repository, open a local folder, or export this tenant as your first pack.</p>
+          <p className="muted">Add a GitHub repository or open a local folder.</p>
         </section>
       ) : null}
 
@@ -275,7 +279,7 @@ export function PacksLibrary({
                   {local ? source.localPath : `${source.owner}/${source.repo}`}
                 </p>
               </div>
-              {cached && total > 0 ? (
+              {portfolioHref ? null : cached && total > 0 ? (
                 <div className="packs-coverage">
                   <div className="packs-coverage-bar" aria-hidden="true">
                     <span className="is-match" style={{ flex: cached.counts.match }} />
@@ -305,11 +309,11 @@ export function PacksLibrary({
                   type="button"
                   className="axis-btn axis-btn-primary"
                   disabled={!source.id}
-                  onClick={() => source.id && navigate(packHref(source.id))}
+                  onClick={() => source.id && open(source.id)}
                 >
                   Open
                 </button>
-                {canCompareSource(source) ? (
+                {!portfolioHref && canCompareSource(source) ? (
                   <button
                     type="button"
                     className="axis-btn"
@@ -324,7 +328,7 @@ export function PacksLibrary({
                   <button
                     type="button"
                     className="axis-btn"
-                    onClick={() => navigate(`/intune/packs?kits=${encodeURIComponent(source.id!)}`)}
+                    onClick={() => navigate((portfolioHref ? portfolioHref + "&" : "/intune/packs?") + "kits=" + encodeURIComponent(source.id!))}
                   >
                     Edit kits
                   </button>
@@ -342,7 +346,7 @@ export function PacksLibrary({
             </article>
           );
         })}
-        <button
+        {!portfolioHref && <button
           type="button"
           className="packs-card packs-card-export"
           disabled={!signedIn || busy}
@@ -350,7 +354,7 @@ export function PacksLibrary({
         >
           <Icon d={EXPORT_ICON} />
           <span>Export {organizationName ?? "this tenant"} as a pack</span>
-        </button>
+        </button>}
       </div>
 
       {dialog === "github" ? (
@@ -359,7 +363,7 @@ export function PacksLibrary({
           onAdd={(source) => {
             persist([...sources.filter((row) => !(row.owner === source.owner && row.repo === source.repo)), source]);
             setDialog(null);
-            if (source.id) navigate(packHref(source.id));
+            if (source.id) open(source.id);
           }}
         />
       ) : null}
@@ -370,7 +374,7 @@ export function PacksLibrary({
           onCreated={(root, name) => {
             setDialog(null);
             void addLocal(root, name).then((entry) => {
-              if (entry.id) navigate(packHref(entry.id));
+              if (entry.id) open(entry.id);
             });
           }}
         />
@@ -382,34 +386,31 @@ export function PacksLibrary({
 function DialogShell({
   kicker,
   title,
+  draft,
+  busy,
   onClose,
   children,
 }: {
   kicker: string;
   title: string;
+  draft: unknown;
+  busy?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} draft={draft}>
       <div className="axis-modal packs-dialog" role="dialog" aria-modal="true" aria-label={title}>
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">{kicker}</p>
             <h2>{title}</h2>
           </div>
-          <button type="button" className="axis-btn" onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
         </div>
         {children}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 
@@ -433,7 +434,7 @@ function GitHubPackDialog({
   }
 
   return (
-    <DialogShell kicker="Add pack" title="GitHub repository" onClose={onClose}>
+    <DialogShell kicker="Add pack" title="GitHub repository" draft={draft} onClose={onClose}>
       <label className="packs-field">
         <span>Repository URL or owner/repo</span>
         <input
@@ -521,7 +522,7 @@ function CreatePackDialog({
   }
 
   return (
-    <DialogShell kicker="Add pack" title="New local pack" onClose={onClose}>
+    <DialogShell kicker="Add pack" title="New local pack" draft={[name, platforms]} busy={busy} onClose={onClose}>
       <p className="muted packs-dialog-copy">
         Axis creates a folder under the parent you choose, with <code className="mono-code">axis-pack.json</code>,{" "}
         <code className="mono-code">kits/</code> and a folder per platform.

@@ -3,13 +3,14 @@ import {
   autopilotDeviceNameProblem,
   autopilotProfileNameProblem,
   defaultAutopilotProfileDraft,
+  draftsEqualAutopilot,
   toCreateAutopilotInput,
   type AutopilotProfileDraft,
 } from "../../lib/autopilotProfile";
 import { createAutopilotProfile } from "../../lib/tauri";
 import type { AutopilotProfile } from "../../types/inventory";
 import { AutopilotProfileForm } from "./AutopilotProfileForm";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export function CreateAutopilotProfileDialog({
   open,
@@ -61,12 +62,7 @@ export function CreateAutopilotProfileDialog({
   if (!open) return null;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={!draftsEqualAutopilot(draft, defaultAutopilotProfileDraft())}>
       <div
         className="axis-modal axis-modal-wide"
         role="dialog"
@@ -82,7 +78,7 @@ export function CreateAutopilotProfileDialog({
               later. Assign groups after create.
             </p>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div style={{ maxHeight: "min(70vh, 40rem)", overflow: "auto", paddingRight: "0.25rem" }}>
@@ -93,9 +89,7 @@ export function CreateAutopilotProfileDialog({
           />
         </div>
         <div className="device-actions" style={{ marginTop: "1rem", justifyContent: "flex-end" }}>
-          <button type="button" className="axis-btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -106,6 +100,6 @@ export function CreateAutopilotProfileDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

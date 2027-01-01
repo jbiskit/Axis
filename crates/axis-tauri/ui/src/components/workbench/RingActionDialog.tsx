@@ -6,8 +6,8 @@ import {
   type RingChannel,
 } from "../../lib/tauri";
 import type { RingChannelState, RingUpdateState } from "../../types/inventory";
-import { CloseButton } from "../ui/CloseButton";
 import { BooleanToggle } from "./BooleanToggle";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 /** A pause lasts this long from when it is set or extended. */
 const PAUSE_DAYS = 35;
@@ -143,12 +143,7 @@ export function RingActionDialog({
   const applied = (results?.length ?? 0) - failed - skipped;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={!results && (acknowledged || channel !== "quality")}>
       <div className="axis-modal axis-modal-wide object-action-pane" role="alertdialog" aria-modal="true">
         <div className="assignment-dialog-head">
           <div>
@@ -157,7 +152,7 @@ export function RingActionDialog({
               {TITLES[action]} on {rings.length} {rings.length === 1 ? "ring" : "rings"}
             </h2>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
 
         <div className="stack" style={{ gap: "0.4rem" }}>
@@ -243,14 +238,10 @@ export function RingActionDialog({
           <span />
           <div className="device-actions">
             {results ? (
-              <button type="button" className="axis-btn axis-btn-primary" onClick={onClose}>
-                Close
-              </button>
+              <ModalClose className="axis-btn axis-btn-primary">Close</ModalClose>
             ) : (
               <>
-                <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-                  Cancel
-                </button>
+                <ModalClose>Cancel</ModalClose>
                 <button
                   type="button"
                   className={destructive ? "axis-btn axis-btn-danger" : "axis-btn axis-btn-primary"}
@@ -267,6 +258,6 @@ export function RingActionDialog({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

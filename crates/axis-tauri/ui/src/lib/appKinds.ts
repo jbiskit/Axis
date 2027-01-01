@@ -52,6 +52,11 @@ export function classifyMobileApp(odataType?: string | null): GraphAppType | nul
   return GRAPH_APP_TYPES.find((entry) => entry.odataType.toLowerCase() === needle) ?? null;
 }
 
+// Device reports can substitute a display name when the application ID is missing.
+export function isMobileAppId(value: string): boolean {
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
+
 export function isAppKind(value: string | null): value is AppKind {
   return APP_KIND_SLUGS.includes(value as AppKind);
 }

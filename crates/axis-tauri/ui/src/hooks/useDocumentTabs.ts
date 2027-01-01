@@ -96,11 +96,9 @@ export function useDocumentTabs(
   }, [storageKey, titles]);
 
   const close = useCallback((id: string): string | null => {
-    let remaining: string[] = [];
-    setOpenIds((ids) => {
-      remaining = ids.filter((item) => item !== id);
-      return remaining;
-    });
+    // React may defer the state updater. Compute the next active tab before navigating.
+    const remaining = openIds.filter((item) => item !== id);
+    setOpenIds(remaining);
     setTitles((current) => {
       if (!(id in current)) return current;
       const next = { ...current };
@@ -110,7 +108,7 @@ export function useDocumentTabs(
     if (id === activeId) suppressReopenId.current = id;
     if (id !== activeId) return activeId;
     return remaining[remaining.length - 1] ?? null;
-  }, [activeId]);
+  }, [activeId, openIds]);
 
   const reorder = useCallback((fromId: string, toId: string, place: TabDropPlace) => {
     setOpenIds((ids) => reorderOpenIds(ids, fromId, toId, place));

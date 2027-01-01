@@ -10,17 +10,25 @@ const INDEX_ACCOUNT: &str = "entra-session-index";
 const LEGACY_SERVICES: &[&str] = &["dev.policyforge.desktop", "com.policyforge.desktop"];
 const VERSION: u32 = 1;
 
+// Portfolio inventory and an interactive sign-in can update the same credential index.
+fn index_write_guard() -> std::sync::MutexGuard<'static, ()> {
+    static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITES.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionMode {
     #[default]
     Admin,
     Read,
+    Discovery,
 }
 
 impl SessionMode {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "discovery" => Ok(Self::Discovery),
             "read" | "readonly" | "read-only" => Ok(Self::Read),
             "admin" | "write" | "readwrite" => Ok(Self::Admin),
             other => Err(format!("Unknown session mode: {other}")),
@@ -30,6 +38,7 @@ impl SessionMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Read => "read",
+            Self::Discovery => "discovery",
             Self::Admin => "admin",
         }
     }
@@ -139,6 +148,7 @@ fn log_store(message: &str) {
 }
 
 pub fn save(session: &PersistedSession) {
+    let _guard = index_write_guard();
     if session.refresh_token.is_empty() || session.client_id.is_empty() {
         log_store("skip save: empty refresh token or client id");
         return;
@@ -210,6 +220,7 @@ pub fn find_client(client_id: &str) -> Option<StoredClient> {
 }
 
 pub fn mark_signed_out() {
+    let _guard = index_write_guard();
     let mut index = load_index();
     index.signed_out = true;
     if write_index(&index).is_err() {
@@ -219,6 +230,7 @@ pub fn mark_signed_out() {
 
 /// Drop one app's refresh token and keep it on the sign-in list.
 pub fn drop_refresh_token(client_id: &str) {
+    let _guard = index_write_guard();
     delete_account(SERVICE, &client_account(client_id));
     delete_legacy_if_client(client_id);
     let mut index = load_index();
@@ -229,6 +241,7 @@ pub fn drop_refresh_token(client_id: &str) {
 }
 
 pub fn forget_client(client_id: &str) {
+    let _guard = index_write_guard();
     delete_account(SERVICE, &client_account(client_id));
     delete_legacy_if_client(client_id);
     let mut index = load_index();
@@ -285,6 +298,7 @@ pub fn set_tenant_name(tenant_id: &str, tenant_name: &str) {
 
 /// Remember a readable tenant name and default domain for every saved app in that tenant.
 pub fn set_tenant_label(tenant_id: &str, tenant_name: Option<&str>, tenant_domain: Option<&str>) {
+    let _guard = index_write_guard();
     let name = tenant_name.map(str::trim).filter(|value| !value.is_empty());
     let domain = tenant_domain.map(str::trim).filter(|value| !value.is_empty());
     if tenant_id.trim().is_empty() || (name.is_none() && domain.is_none()) {
@@ -317,21 +331,38 @@ pub fn set_tenant_label(tenant_id: &str, tenant_name: Option<&str>, tenant_domai
     }
 }
 
-/// Replace one app's refresh token without changing which session is active.
-pub fn replace_client_token(session: &PersistedSession) {
+/// Save a Portfolio connection without changing the selected workspace or sign-out state.
+/// A background refresh may only rotate the credential it started with.
+pub fn replace_client_token(session: &PersistedSession, refreshed_from: Option<&str>) -> bool {
     if session.refresh_token.is_empty() || session.client_id.is_empty() {
-        return;
+        return false;
     }
-    write_session_secret(&client_account(&session.client_id), session);
+    let _guard = index_write_guard();
+    let previous = load_client(&session.client_id);
+    if let Some(token) = refreshed_from {
+        if previous.as_ref().map(|saved| saved.refresh_token.as_str()) != Some(token) {
+            return false;
+        }
+    }
     let mut index = load_index();
-    let signed_out = index.signed_out;
-    let last_client_id = index.last_client_id.clone();
-    upsert_client(&mut index, session);
-    index.signed_out = signed_out;
-    index.last_client_id = last_client_id;
-    if write_index(&index).is_err() {
-        log_store("failed to update a saved sign-in token");
+    let account = client_account(&session.client_id);
+    write_session_secret(&account, session);
+    if !load_client(&session.client_id).is_some_and(|saved| saved.refresh_token == session.refresh_token
+        && saved.tenant_id == session.tenant_id && saved.mode == session.mode) {
+        return false;
     }
+    upsert_client(&mut index, session);
+    if write_index(&index).is_ok() {
+        return true;
+    }
+    // A failed index write must not leave an orphaned or silently replaced sign-in.
+    if let Some(previous) = previous {
+        write_session_secret(&account, &previous);
+    } else {
+        delete_account(SERVICE, &account);
+    }
+    log_store("failed to update the saved sign-in list");
+    false
 }
 
 fn write_session_secret(account: &str, session: &PersistedSession) {

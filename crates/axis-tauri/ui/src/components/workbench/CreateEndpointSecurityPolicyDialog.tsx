@@ -25,7 +25,7 @@ import { SettingDescription } from "./SettingDescription";
 import { SettingDraftEditor } from "./SettingDraftEditor";
 import { SettingValueDiff } from "./SettingValueDiff";
 import { templateDisplayLabel } from "../../lib/catalogPolicyProfile";
-import { CloseButton } from "../ui/CloseButton";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 type PendingEdit = {
   detail: CatalogSettingDetail;
@@ -152,14 +152,6 @@ export function CreateEndpointSecurityPolicyDialog({
       cancelled = true;
     };
   }, [templateId]);
-
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
 
   const byId = useMemo(() => {
     const map: Record<string, CatalogSettingDetail> = {};
@@ -396,20 +388,18 @@ export function CreateEndpointSecurityPolicyDialog({
     );
   }
 
+  const hasChanges = !!name || !!description || pending.length > 0 ||
+    (!!templateId && profiles?.length !== 1);
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={hasChanges}>
       <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true" aria-labelledby="create-es-policy-title">
         <div className="assignment-dialog-head">
           <div>
             <p className="axis-kicker">Create Endpoint Security policy</p>
             <h2 id="create-es-policy-title">New policy</h2>
           </div>
-          <CloseButton onClick={onClose} disabled={busy} />
+          <ModalClose />
         </div>
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         {profilesError ? <div className="axis-alert axis-alert-danger">{profilesError}</div> : null}
@@ -500,9 +490,7 @@ export function CreateEndpointSecurityPolicyDialog({
           </div>
         ) : null}
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -513,6 +501,6 @@ export function CreateEndpointSecurityPolicyDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

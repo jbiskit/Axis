@@ -6,6 +6,7 @@ import {
   featureUpdateProblem,
   useFeatureUpdateCatalog,
 } from "./FeatureUpdateProfileFields";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export function CreateFeatureUpdateProfileDialog({
   open,
@@ -58,11 +59,9 @@ export function CreateFeatureUpdateProfileDialog({
   if (!open) return null;
 
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
+    <ModalBackdrop
+      onDismiss={onClose}
+      disabled={busy} dirty={(touched && JSON.stringify(profile) !== JSON.stringify(draftFeatureUpdateProfile()))}
     >
       <div className="axis-modal axis-modal-wide" role="dialog" aria-modal="true">
         <div className="assignment-dialog-head">
@@ -88,9 +87,7 @@ export function CreateFeatureUpdateProfileDialog({
         ) : null}
 
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -102,6 +99,6 @@ export function CreateFeatureUpdateProfileDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

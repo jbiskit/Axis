@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Dropdown } from "./ui/Dropdown";
 import type {
   CatalogCategory,
   CatalogIndexState,
@@ -38,6 +39,9 @@ import {
 import { INTUNE_PLATFORM_LABELS } from "../lib/platforms";
 import { SettingSearchHit } from "./workbench/SettingSearchHit";
 import { SettingConfigureDialog } from "./workbench/SettingConfigureDialog";
+import { SettingsSearchView } from "./SettingsSearchView";
+import { clearSettingUsage, type SettingUsageLookup } from "../hooks/useSettingUsage";
+import { useSessionRequest } from "../hooks/useSessionRequest";
 
 type CartItem = {
   detail: CatalogSettingDetail;
@@ -147,6 +151,7 @@ function CategoryTree({
 
 export function BrowseCatalogPanel({
   platform,
+  usage,
   policies,
   focusSettingId,
   focusCategoryId,
@@ -156,6 +161,7 @@ export function BrowseCatalogPanel({
   onSettingsAdded,
 }: {
   platform: SettingsCatalogPlatform;
+  usage?: SettingUsageLookup;
   policies: CatalogPolicySummary[];
   focusSettingId?: string | null;
   focusCategoryId?: string | null;
@@ -186,17 +192,10 @@ export function BrowseCatalogPanel({
   const [dependents, setDependents] = useState<Record<string, CatalogSettingDetail>>({});
   const [draft, setDraft] = useState<SettingValueDraft | null>(null);
   const [configureOpen, setConfigureOpen] = useState(false);
+  const beginSelection = useSessionRequest(platform);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [targetMode, setTargetMode] = useState<"new" | "existing">("new");
   const [targetPolicyId, setTargetPolicyId] = useState("");
-  const [policyFilter, setPolicyFilter] = useState("");
-  const [policyListOpen, setPolicyListOpen] = useState(false);
-  const [policyListRect, setPolicyListRect] = useState<{
-    left: number;
-    width: number;
-    bottom: number;
-  } | null>(null);
-  const policyFieldRef = useRef<HTMLDivElement | null>(null);
   const [newName, setNewName] = useState(`New ${platformLabel} catalog policy`);
   const [globalQuery, setGlobalQuery] = useState("");
   const [globalResults, setGlobalResults] = useState<CatalogSettingSummary[]>([]);
@@ -212,14 +211,6 @@ export function BrowseCatalogPanel({
     () => policies.filter((policy) => isFreeformSettingsCatalogPolicyForPlatform(policy, platform)),
     [policies, platform],
   );
-
-  const filteredPolicies = useMemo(() => {
-    const needle = policyFilter.trim().toLowerCase();
-    if (!needle) return freeformPolicies;
-    return freeformPolicies.filter((policy) => policy.name.toLowerCase().includes(needle));
-  }, [freeformPolicies, policyFilter]);
-
-  const selectedPolicy = freeformPolicies.find((policy) => policy.id === targetPolicyId) ?? null;
 
   // "Configured" means already on the target policy, so load that policy's
   // settings whenever the target changes.
@@ -242,29 +233,6 @@ export function BrowseCatalogPanel({
     };
   }, [targetPolicyId]);
 
-  // The list is `position: fixed` so it floats over the catalog tree instead of
-  // being clipped by the footer. Anchor it to the field's viewport rect.
-  const positionPolicyList = useCallback(() => {
-    const rect = policyFieldRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setPolicyListRect({
-      left: rect.left,
-      width: rect.width,
-      bottom: window.innerHeight - rect.top + 4,
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!policyListOpen) return;
-    positionPolicyList();
-    window.addEventListener("resize", positionPolicyList);
-    window.addEventListener("scroll", positionPolicyList, true);
-    return () => {
-      window.removeEventListener("resize", positionPolicyList);
-      window.removeEventListener("scroll", positionPolicyList, true);
-    };
-  }, [policyListOpen, positionPolicyList]);
-
   useEffect(() => {
     setFocusHandledFor(null);
     setNewName(`New ${INTUNE_PLATFORM_LABELS[platform]} catalog policy`);
@@ -276,8 +244,6 @@ export function BrowseCatalogPanel({
     setDetail(null);
     setDraft(null);
     setTargetPolicyId("");
-    setPolicyFilter("");
-    setPolicyListOpen(false);
   }, [platform]);
 
   useEffect(() => {
@@ -436,8 +402,43 @@ export function BrowseCatalogPanel({
     return rows;
   }, [cart, configuredIds, settings, settingFilter, statusFilter]);
 
-  function openSetting(setting: CatalogSettingDetail) {
-    const bundled = bundleFromCategoryMap(setting.id, byId) ?? {
+  async function selectSearchSetting(setting: CatalogSettingSummary, configure: boolean) {
+    const current = beginSelection();
+    setActiveId(setting.id);
+    setDetail(null);
+    setDraft(null);
+    setError(null);
+    setLoadingSettings(true);
+    try {
+      const queued = cart.find(item => item.detail.id === setting.id);
+      if (queued) {
+        setDetail(queued.detail);
+        setDependents(queued.dependents);
+        setDraft(queued.draft);
+        setConfigureOpen(configure);
+        return;
+      }
+      if (!setting.categoryId) throw new Error("Graph did not return a category for this setting.");
+      let definitions = byId;
+      if (!definitions[setting.id]) {
+        const response = await loadCategorySettings(setting.categoryId, platform);
+        if (!current()) return;
+        if (response.error) throw new Error(response.error);
+        definitions = response.load?.byId ?? {};
+        setById(definitions);
+      }
+      const selected = definitions[setting.id];
+      if (!selected) throw new Error("Could not load this setting from its catalog category.");
+      openSetting(selected, definitions, configure);
+    } catch (err) {
+      if (current()) setError(String(err));
+    } finally {
+      if (current()) setLoadingSettings(false);
+    }
+  }
+
+  function openSetting(setting: CatalogSettingDetail, definitions = byId, configure = true) {
+    const bundled = bundleFromCategoryMap(setting.id, definitions) ?? {
       detail: setting,
       dependents: {},
     };
@@ -446,7 +447,7 @@ export function BrowseCatalogPanel({
     setDependents(bundled.dependents);
     const existing = cart.find((item) => item.detail.id === setting.id);
     setDraft(existing?.draft ?? defaultDraftForSetting(bundled.detail, bundled.dependents));
-    setConfigureOpen(true);
+    setConfigureOpen(configure);
   }
 
   async function revealSetting(setting: CatalogSettingSummary) {
@@ -512,6 +513,7 @@ export function BrowseCatalogPanel({
           settings: instances,
         });
         if (response.error || !response.policy) throw new Error(response.error ?? "Create failed");
+        clearSettingUsage();
         onPolicyCreated(response.policy.id, response.policy.name);
         setMessage(`Created “${response.policy.name}” with ${instances.length} setting(s)`);
       } else {
@@ -524,6 +526,7 @@ export function BrowseCatalogPanel({
         }
         const response = await addSettingsToPolicy(targetPolicyId, instances);
         if (response.error) throw new Error(response.error);
+        clearSettingUsage();
         onSettingsAdded(targetPolicyId);
         setMessage(`Added ${instances.length} setting(s) to the policy`);
       }
@@ -562,6 +565,26 @@ export function BrowseCatalogPanel({
       {message ? <div className="axis-alert axis-alert-info catalog-banner">{message}</div> : null}
 
       <div className="catalog-grid">
+        {usage ? (
+          <SettingsSearchView
+            platform={platform}
+            categories={categories}
+            usage={usage}
+            indexHint={indexHint}
+            indexComplete={catalogIndex?.complete}
+            selectedId={activeId}
+            detail={detail}
+            picked={new Map(cart.map(item => [item.detail.id, item.detail]))}
+            onSelect={setting => void selectSearchSetting(setting, false)}
+            onTogglePick={setting => {
+              if (cart.some(item => item.detail.id === setting.id)) {
+                setCart(current => current.filter(item => item.detail.id !== setting.id));
+              } else {
+                void selectSearchSetting(setting, true);
+              }
+            }}
+          />
+        ) : <>
         <aside className="catalog-pane">
           <div className="catalog-pane-head">
             <h3>Categories</h3>
@@ -774,6 +797,7 @@ export function BrowseCatalogPanel({
           </div>
         </section>
 
+        </>}
         <aside className="catalog-pane catalog-inspector">
           <div className="catalog-pane-head">
             <h3>Configure</h3>
@@ -797,7 +821,7 @@ export function BrowseCatalogPanel({
               </>
             ) : (
               <p className="muted" style={{ margin: 0 }}>
-                Open a setting to configure a value, then add it to a new or existing policy.
+                {loadingSettings ? "Loading setting…" : "Open a setting to configure a value, then add it to a new or existing policy."}
               </p>
             )}
           </div>
@@ -815,7 +839,11 @@ export function BrowseCatalogPanel({
                   {cart.map((item) => (
                     <li key={item.detail.id}>
                       <div>
-                        <strong>{item.detail.displayName}</strong>
+                        {usage ? (
+                          <button type="button" className="axis-link" onClick={() => void selectSearchSetting(item.detail, true)}>
+                            {item.detail.displayName}
+                          </button>
+                        ) : <strong>{item.detail.displayName}</strong>}
                         <span className="muted">
                           {draftValueSummary(item.detail, item.draft, item.dependents)}
                         </span>
@@ -868,77 +896,10 @@ export function BrowseCatalogPanel({
             <label htmlFor="catalog-policy-combobox">
               Freeform {platformLabel} policy
             </label>
-            <div className="catalog-policy-picker" ref={policyFieldRef}>
-              <input
-                id="catalog-policy-combobox"
-                className="axis-input"
-                type="text"
-                role="combobox"
-                autoComplete="off"
-                value={policyFilter}
-                disabled={writeDisabled}
-                placeholder={selectedPolicy?.name ?? "Select or filter a policy…"}
-                aria-expanded={policyListOpen}
-                aria-controls="catalog-policy-listbox"
-                aria-autocomplete="list"
-                onChange={(event) => {
-                  setPolicyFilter(event.target.value);
-                  setPolicyListOpen(true);
-                }}
-                onFocus={() => setPolicyListOpen(true)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") setPolicyListOpen(false);
-                }}
-              />
-              <button
-                type="button"
-                className="catalog-policy-chevron"
-                disabled={writeDisabled}
-                aria-label="Show policies"
-                onClick={() => setPolicyListOpen((value) => !value)}
-              >
-                <span aria-hidden="true">▾</span>
-              </button>
-              {policyListOpen ? (
-                <div
-                  id="catalog-policy-listbox"
-                  className="catalog-policy-list"
-                  role="listbox"
-                  style={
-                    policyListRect
-                      ? {
-                          left: policyListRect.left,
-                          width: policyListRect.width,
-                          bottom: policyListRect.bottom,
-                        }
-                      : undefined
-                  }
-                >
-                  {filteredPolicies.length === 0 ? (
-                    <p className="catalog-policy-empty">No policies matched.</p>
-                  ) : (
-                    filteredPolicies.map((policy) => (
-                      <button
-                        key={policy.id}
-                        type="button"
-                        role="option"
-                        aria-selected={policy.id === targetPolicyId}
-                        className={`catalog-policy-option${
-                          policy.id === targetPolicyId ? " is-selected" : ""
-                        }`}
-                        onClick={() => {
-                          setTargetPolicyId(policy.id);
-                          setPolicyFilter("");
-                          setPolicyListOpen(false);
-                        }}
-                      >
-                        {policy.name}
-                      </button>
-                    ))
-                  )}
-                </div>
-              ) : null}
-            </div>
+            <Dropdown id="catalog-policy-combobox" label={`Freeform ${platformLabel} policy`}
+              placeholder="Select or filter a policy…" disabled={writeDisabled}
+              value={targetPolicyId} onChange={setTargetPolicyId}
+              options={freeformPolicies.map(policy => ({ value: policy.id, label: policy.name }))} />
           </div>
         )}
         <div className="catalog-footer-actions">
@@ -967,18 +928,12 @@ export function BrowseCatalogPanel({
             categoryBreadcrumb(categories, detail.categoryId)
           }
           source={catalogSettingSourceLabel(detail)}
-          onChange={(next) => {
-            setDraft(next);
-            setCart((current) => {
-              const index = current.findIndex((item) => item.detail.id === detail.id);
-              if (index < 0) return current;
-              const copy = [...current];
-              copy[index] = { ...copy[index], draft: next };
-              return copy;
-            });
-          }}
+          onChange={setDraft}
           onApply={addActiveToCart}
-          onClose={() => setConfigureOpen(false)}
+          onClose={() => {
+            setDraft(cart.find(item => item.detail.id === detail.id)?.draft ?? defaultDraftForSetting(detail, dependents));
+            setConfigureOpen(false);
+          }}
         />
       ) : null}
     </div>

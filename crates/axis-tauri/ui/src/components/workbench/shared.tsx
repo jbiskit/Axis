@@ -1,6 +1,7 @@
 import {
   Fragment,
   useCallback,
+  useEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -123,25 +124,38 @@ export function WorkspaceSplit({
   master,
   inspector,
   inspectorPrimary = false,
+  widthKey = INSPECTOR_WIDTH_KEY,
+  maxShare = INSPECTOR_MAX_SHARE,
+  minListWidth = LIST_MIN_WIDTH,
 }: {
   master: ReactNode;
+  widthKey?: string;
+  maxShare?: number;
+  minListWidth?: number;
   inspector?: ReactNode | null;
   /** Give the inspector the majority width (list shrinks). Used when a device is selected. */
   inspectorPrimary?: boolean;
 }) {
   const showInspector = inspector != null;
   const splitRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState<number | null>(readInspectorWidth);
+  const [width, setWidth] = useState<number | null>(() => readInspectorWidth(widthKey));
   const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    // Tabbed inspectors can stay mounted with just a placeholder after the last tab closes.
+    if (expanded && (!inspector || splitRef.current?.querySelector(":scope > .workspace-inspector > .inspector-empty:only-child"))) {
+      setExpanded(false);
+    }
+  }, [expanded, inspector]);
   const clamp = (px: number) => {
     const total = splitRef.current?.clientWidth ?? 1600;
-    return Math.round(Math.min(Math.max(px, INSPECTOR_MIN_WIDTH), total * INSPECTOR_MAX_SHARE));
+    const listMin = Math.min(total / 2, minListWidth);
+    return Math.round(Math.min(Math.max(px, INSPECTOR_MIN_WIDTH), total * maxShare, total - listMin));
   };
   const save = (px: number | null) => {
     setWidth(px);
     try {
-      if (px == null) localStorage.removeItem(INSPECTOR_WIDTH_KEY);
-      else localStorage.setItem(INSPECTOR_WIDTH_KEY, String(px));
+      if (px == null) localStorage.removeItem(widthKey);
+      else localStorage.setItem(widthKey, String(px));
     } catch {
       // Width is a convenience; without storage it lasts until the window closes.
     }
@@ -169,7 +183,8 @@ export function WorkspaceSplit({
     handle.addEventListener("pointercancel", up);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const current = width ?? splitRef.current?.querySelector(".workspace-inspector")?.clientWidth ?? 480;
+    if (expanded || event.target !== event.currentTarget) return;
+    const current = splitRef.current?.querySelector(".workspace-inspector")?.clientWidth ?? width ?? 480;
     if (event.key === "ArrowLeft") save(clamp(current + 32));
     else if (event.key === "ArrowRight") save(clamp(current - 32));
     else return;
@@ -191,7 +206,7 @@ export function WorkspaceSplit({
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize inspector. Arrow keys change the width; double-click resets it."
-          tabIndex={0}
+          tabIndex={expanded ? -1 : 0}
           onPointerDown={onPointerDown}
           onKeyDown={onKeyDown}
           onDoubleClick={() => save(null)}
@@ -220,7 +235,10 @@ export function WorkspaceSplit({
       {showInspector ? (
         <aside
           className="workspace-inspector"
-          style={sized ? { flex: `0 0 ${width}px`, maxWidth: `${INSPECTOR_MAX_SHARE * 100}%` } : undefined}
+          style={sized ? {
+            flex: `0 0 ${width}px`,
+            maxWidth: `min(${maxShare * 100}%, max(50%, 100% - ${minListWidth}px))`,
+          } : undefined}
         >
           {inspector}
         </aside>
@@ -231,11 +249,12 @@ export function WorkspaceSplit({
 
 const INSPECTOR_WIDTH_KEY = "axis.inspectorWidth";
 const INSPECTOR_MIN_WIDTH = 320;
+const LIST_MIN_WIDTH = 340;
 const INSPECTOR_MAX_SHARE = 0.7;
 
-function readInspectorWidth(): number | null {
+function readInspectorWidth(key: string): number | null {
   try {
-    const value = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    const value = Number(localStorage.getItem(key));
     return Number.isFinite(value) && value >= INSPECTOR_MIN_WIDTH ? value : null;
   } catch {
     return null;

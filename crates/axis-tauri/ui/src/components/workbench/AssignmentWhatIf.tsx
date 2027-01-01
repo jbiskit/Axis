@@ -537,17 +537,19 @@ export function AssignmentWhatIf({ devices }: { devices: ManagedDeviceSummary[] 
       <div className="axis-panel axis-panel-padded">
         <p className="axis-kicker">1 · Who are we evaluating?</p>
         <div className="whatif-row" style={{ marginTop: "0.6rem" }}>
-          <div className="seg" style={{ marginLeft: 0 }}>
+          <div className="axis-seg">
             <button
               type="button"
-              className={`seg-btn${subject === "device" ? " is-active" : ""}`}
+              className={`axis-seg-btn${subject === "device" ? " is-active" : ""}`}
+              aria-pressed={subject === "device"}
               onClick={() => setSubject("device")}
             >
               A device
             </button>
             <button
               type="button"
-              className={`seg-btn${subject === "user" ? " is-active" : ""}`}
+              className={`axis-seg-btn${subject === "user" ? " is-active" : ""}`}
+              aria-pressed={subject === "user"}
               onClick={() => setSubject("user")}
             >
               A user

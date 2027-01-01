@@ -1,0 +1,54 @@
+.axis-assessment-report {
+  padding: clamp(18px, 3vw, 48px);
+  color: #192937;
+  background: #fff;
+  font: 14px/1.5 "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+  color-scheme: light;
+}
+.axis-assessment-report header {
+  padding: 0 0 20px;
+  border-bottom: 3px solid #087680;
+  color: #07626b;
+  font-weight: 600;
+}
+.axis-assessment-report h1 { margin: 6px 0; font-size: 30px; color: #192937; }
+.axis-assessment-report h2 { margin: 28px 0 0; font-size: 20px; color: #192937; }
+.axis-assessment-report .baseline-references a { display: block; color: #07626b; text-decoration: underline; }
+.axis-assessment-report p { color: #476071; margin: 6px 0 14px; font-weight: 400; }
+.axis-assessment-report .outcomes { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 14px; }
+.axis-assessment-report b { color: #455867; }
+.axis-assessment-report b[data-outcome="Passed"] { color: #146642; }
+.axis-assessment-report b[data-outcome="Failed"] { color: #a1122c; }
+.axis-assessment-report b:is([data-outcome="Investigate"], [data-outcome="Verify evidence"], [data-outcome="Manual evidence"]) { color: #884500; }
+.axis-assessment-report summary { cursor: pointer; font-weight: bold; margin-top: .5rem; }
+.axis-assessment-report details small { padding-block: .4rem; border-bottom: 1px solid #cbd5e1; }
+.axis-assessment-report .report-priority { display: block; white-space: normal; margin-bottom: 4px; }
+.axis-assessment-report .report-priority:is([data-severity="Critical"], [data-severity="High"]) strong { color: #a1122c; }
+.axis-assessment-report .report-priority[data-severity="Medium"] strong { color: #884500; }
+.axis-assessment-report .report-action > div + div { margin-top: 5px; }
+.axis-assessment-report .report-action + .report-action { border-top: 1px solid #d4dee1; margin-top: 8px; padding-top: 8px; }
+.axis-assessment-report small { display: block; margin-top: 4px; color: #476071; font-size: 12px; }
+.axis-assessment-report table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 14px; font: inherit; }
+.axis-assessment-report th, .axis-assessment-report td {
+  padding: 10px;
+  border-bottom: 1px solid #d4dee1;
+  vertical-align: top;
+  text-align: left;
+}
+.axis-assessment-report th { background: #edf5f6; color: #185761; }
+.axis-assessment-report th:nth-child(2) { width: 16%; }
+.axis-assessment-report th:nth-child(3) { width: 26%; }
+.axis-assessment-report th:nth-child(4) { width: 34%; }
+.axis-assessment-report .workload-coverage { margin: 14px 0 24px; }
+.axis-assessment-report .workload-coverage :is(th, td) { padding: 4px 6px; width: auto; font-size: .9em; }
+.axis-assessment-report .workload-coverage th:first-child { width: 24%; }
+.axis-assessment-report .workload-coverage tbody th { color: inherit; background: transparent; font-weight: 500; }
+.axis-assessment-report ul { padding-left: 16px; margin: 6px 0; }
+.axis-assessment-report li { margin: 4px 0; }
+@media print {
+  .axis-assessment-report { padding: 0; font-size: 10pt; }
+  .axis-assessment-report small { font-size: 8pt; }
+  .axis-assessment-report tr { break-inside: avoid; }
+  .axis-assessment-report section + section { break-before: page; }
+}

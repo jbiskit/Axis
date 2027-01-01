@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createCompliancePolicy } from "../../lib/tauri";
 import { BooleanToggle } from "./BooleanToggle";
 import type { CatalogPolicySummary } from "../../types/inventory";
+import { ModalBackdrop, ModalClose } from "../ui/ModalBackdrop";
 
 export type ComplianceCreatePlatform =
   | "windows"
@@ -102,15 +103,6 @@ export function CreateCompliancePolicyDialog({
     setError(null);
   }, [initialFamily, open]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose, open]);
-
   const settingRows = settingsForPlatform(platform);
   const grace = Number.parseInt(graceHours, 10);
   const canCreate = useMemo(
@@ -158,13 +150,11 @@ export function CreateCompliancePolicyDialog({
 
   if (!open) return null;
 
+  const hasChanges = family !== initialFamily || platform !== defaultPlatform(initialFamily) ||
+    !!name || !!description || graceHours !== "0" || Object.values(settings).some(Boolean);
+
   return (
-    <div
-      className="axis-modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
+    <ModalBackdrop onDismiss={onClose} disabled={busy} dirty={hasChanges}>
       <div
         className="axis-modal axis-modal-wide create-script-dialog"
         role="dialog"
@@ -274,9 +264,7 @@ export function CreateCompliancePolicyDialog({
 
         {error ? <div className="axis-alert axis-alert-danger">{error}</div> : null}
         <div className="axis-modal-actions">
-          <button type="button" className="axis-btn" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
+          <ModalClose>Cancel</ModalClose>
           <button
             type="button"
             className="axis-btn axis-btn-primary"
@@ -287,6 +275,6 @@ export function CreateCompliancePolicyDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

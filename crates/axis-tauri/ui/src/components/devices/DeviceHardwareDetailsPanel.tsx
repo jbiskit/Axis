@@ -72,17 +72,26 @@ export function DeviceHardwareDetailsPanel({ device }: { device: ManagedDeviceDe
 
   return (
     <div className="stack">
-      <p className="muted">Physical device details and key Intune / Entra management fields.</p>
+      <DetailSection
+        title="Device information"
+        rows={[
+          { label: "Assigned user", value: display(device.userPrincipalName || device.emailAddress) },
+          { label: "Operating system", value: [device.operatingSystem, device.osVersion].filter(Boolean).join(" · ") || "—" },
+          { label: "Model", value: [device.manufacturer, device.model].filter(Boolean).join(" ") || "—" },
+          { label: "Last check-in", value: formatDate(device.lastSyncDateTime) },
+          { label: "Intune device ID", value: <CopyableValue value={device.id} /> },
+        ]}
+      />
+      <details className="device-hardware">
+        <summary>Hardware and enrollment</summary>
       <DetailSection
         title="System"
         rows={[
           { label: "Device name", value: device.deviceName },
           { label: "Management name", value: display(hw.managedDeviceName) },
-          { label: "Intune device ID", value: <CopyableValue value={device.id} /> },
           { label: "Registered in Microsoft Entra", value: formatBool(hw.azureAdRegistered) },
           { label: "Microsoft Entra device ID", value: <CopyableValue value={device.azureADDeviceId} /> },
           { label: "Serial number", value: <CopyableValue value={hw.serialNumber} /> },
-          { label: "Last check-in", value: formatDate(device.lastSyncDateTime) },
         ]}
       />
       <DetailSection
@@ -161,6 +170,7 @@ export function DeviceHardwareDetailsPanel({ device }: { device: ManagedDeviceDe
           { label: "Ownership", value: display(hw.managedDeviceOwnerType) },
         ]}
       />
+      </details>
     </div>
   );
 }

@@ -104,13 +104,17 @@ const isPermanent = (row: ReviewRow) => text(expiry(row).type) === "noExpiration
 function assignmentState(row: ReviewRow) {
   if (row.state === "Eligible") return "Eligible";
   if (row.assignmentType === "Activated") return "Active (activated)";
-  if (!row.scheduleInfo) return "Active";
+  if (!expiry(row).type) return "Active (duration unknown)";
   return isPermanent(row) ? "Active (permanent)" : "Active (time-bound)";
 }
 
 const scope = (row: ReviewRow) => (text(row.directoryScopeId) === "/" ? "Directory" : text(row.directoryScopeId));
 
 function roleHeadline(rows: ReviewRow[]) {
+  if (rows.some(row => row.state === "Active" && (typeof role(row).isPrivileged !== "boolean" ||
+    (role(row).isPrivileged && row.assignmentType !== "Activated" && !expiry(row).type)))) {
+    return <p className="muted">Permanent access cannot be determined from the available role and schedule data.</p>;
+  }
   const standing = rows.filter((row) => row.state === "Active" && role(row).isPrivileged && isPermanent(row) && row.assignmentType !== "Activated").length;
   const eligible = rows.filter((row) => row.state === "Eligible").length;
   return (

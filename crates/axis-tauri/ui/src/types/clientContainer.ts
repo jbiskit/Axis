@@ -127,6 +127,7 @@ export type RestoreCandidate = {
 };
 
 export type RestorePlanItem = {
+  assignmentReview?: { expected: string[] | null; live: string[] | null };
   key: string;
   kind: string;
   displayName: string;

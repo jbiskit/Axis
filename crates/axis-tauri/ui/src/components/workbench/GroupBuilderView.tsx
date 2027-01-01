@@ -3,6 +3,7 @@ import type { DirectoryGroup, GroupMembershipKind } from "../../types/inventory"
 import {
   addDirectoryGroupMember,
   deleteGraphObject,
+  fetchGraphObjectDetail,
   listDirectoryGroupMembers,
   listDirectoryGroups,
   removeDirectoryGroupMember,
@@ -14,6 +15,31 @@ import {
 import type { DirectoryGroupMember } from "../../lib/tauri";
 import { useWriteGate, WriteActionButton } from "../../lib/readOnly";
 import { CreateEntraGroupPanel } from "./CreateEntraGroupPanel";
+import { WorkspaceSplit } from "./shared";
+import { CloseButton } from "../ui/CloseButton";
+import { TrashIcon } from "./ObjectListMenu";
+
+function GroupJson({ id }: { id: string }) {
+  const [raw, setRaw] = useState("");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open || raw) return;
+    let cancelled = false;
+    void fetchGraphObjectDetail("directoryGroup", id).then(({ detail, error }) => {
+      if (!cancelled) setRaw(detail ? JSON.stringify(detail.object, null, 2) : error || "No object returned.");
+    }).catch(error => {
+      if (!cancelled) setRaw(String(error));
+    });
+    return () => { cancelled = true; };
+  }, [id, open, raw]);
+  return (
+    <details onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Raw JSON</summary>
+      <code>GET /beta/groups/{id}</code>
+      <pre className="inspector-code">{raw || "Loading…"}</pre>
+    </details>
+  );
+}
 
 function membershipLabel(kind?: GroupMembershipKind | null): string {
   if (kind === "dynamicDevice") return "Dynamic device";
@@ -47,6 +73,7 @@ export function GroupBuilderView() {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | GroupMembershipKind>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [refreshId, setRefreshId] = useState(0);
   const [created, setCreated] = useState<DirectoryGroup[]>([]);
   const [members, setMembers] = useState<DirectoryGroupMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
@@ -63,6 +90,29 @@ export function GroupBuilderView() {
   const [addHits, setAddHits] = useState<{ id: string; label: string; meta: string }[]>([]);
   const [addSearching, setAddSearching] = useState(false);
   const [deviceSearchError, setDeviceSearchError] = useState<string | null>(null);
+
+  function selectGroup(id: string | null) {
+    if (id === selectedId) return;
+    setEditing(false);
+    setConfirmDelete(false);
+    setActionError(null);
+    setAddQuery("");
+    setAddHits([]);
+    setMemberQuery("");
+    setMembers([]);
+    setSelectedId(id);
+  }
+
+  function deleteButton(group: DirectoryGroup) {
+    return (
+      <button type="button" className="axis-btn axis-btn-icon object-delete-icon"
+        aria-label={`Delete ${group.displayName}`} disabled={writeDisabled || busy}
+        title={writeDisabled ? writeHint : `Delete ${group.displayName}`}
+        onClick={() => { selectGroup(group.id); setConfirmDelete(true); }}>
+        <TrashIcon />
+      </button>
+    );
+  }
 
   // Enumerate every group once; the search box filters this list locally.
   const loadAll = useCallback(async () => {
@@ -82,7 +132,7 @@ export function GroupBuilderView() {
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+  }, [loadAll, refreshId]);
 
   // Fall back to a Graph search when the local list is incomplete or empty.
   useEffect(() => {
@@ -114,7 +164,7 @@ export function GroupBuilderView() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, refreshId]);
 
   // Groups created in this session stay visible even if they don't match the query.
   const listed = useMemo(() => {
@@ -145,7 +195,6 @@ export function GroupBuilderView() {
     let cancelled = false;
     setMembersLoading(true);
     setMembersError(null);
-    setMemberQuery("");
     void listDirectoryGroupMembers(selectedId)
       .then((response) => {
         if (cancelled) return;
@@ -161,7 +210,7 @@ export function GroupBuilderView() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, refreshId]);
 
   const filteredMembers = useMemo(() => {
     const needle = memberQuery.trim().toLowerCase();
@@ -279,7 +328,7 @@ export function GroupBuilderView() {
       });
       if (!response.ok) throw new Error(response.error ?? "Update failed.");
       setEditing(false);
-      await loadAll();
+      setRefreshId(id => id + 1);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Update failed.");
     } finally {
@@ -294,9 +343,9 @@ export function GroupBuilderView() {
       const response = await deleteGraphObject("directoryGroup", group.id);
       if (!response.ok) throw new Error(response.error ?? "Delete failed.");
       setConfirmDelete(false);
-      setSelectedId(null);
+      selectGroup(null);
       setCreated((current) => current.filter((row) => row.id !== group.id));
-      await loadAll();
+      setRefreshId(id => id + 1);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Delete failed.");
     } finally {
@@ -309,7 +358,7 @@ export function GroupBuilderView() {
       <div className="axis-panel axis-panel-padded">
         <div className="assignment-list-head">
           <p className="axis-kicker">All groups</p>
-          <button type="button" className="axis-btn" onClick={() => void loadAll()} disabled={allLoading}>
+          <button type="button" className="axis-btn" onClick={() => setRefreshId(id => id + 1)} disabled={allLoading || busy}>
             {allLoading ? "Loading…" : "Refresh"}
           </button>
         </div>
@@ -354,39 +403,44 @@ export function GroupBuilderView() {
         ) : null}
       </div>
 
-      <div className="group-builder-grid">
-        <div className="axis-panel">
-          <div className="panel-head" style={{ padding: "0.75rem 0.9rem" }}>
-            <h2 style={{ margin: 0, fontSize: "0.9rem", fontWeight: 600 }}>Groups</h2>
-          </div>
-          <ul className="group-list">
-            {filtered.length === 0 ? (
-              <li className="muted" style={{ padding: "0.75rem" }}>
-                Nothing to show.
-              </li>
-            ) : (
-              filtered.map((group) => (
-                <li key={group.id}>
-                  <button
-                    type="button"
-                    className={`group-list-item${group.id === selectedId ? " is-selected" : ""}`}
-                    onClick={() => setSelectedId(group.id)}
-                  >
-                    <span className="group-list-name">{group.displayName}</span>
-                    <span className={membershipPillClass(group.membership)}>
-                      {membershipLabel(group.membership)}
-                    </span>
-                  </button>
-                </li>
-              ))
-            )}
-          </ul>
-        </div>
-
-        <div className="axis-panel axis-panel-padded">
-          {selected ? (
-            <div className="stack" style={{ gap: "0.7rem" }}>
-              <div className="assignment-list-head">
+      <div className="group-workspace">
+        <WorkspaceSplit
+          master={
+            <div className="axis-panel group-inventory">
+              <div className="panel-head" style={{ padding: "0.75rem 0.9rem" }}>
+                <h2 style={{ margin: 0, fontSize: "0.9rem", fontWeight: 600 }}>Groups</h2>
+              </div>
+              <ul className="group-list">
+                {filtered.length === 0 ? (
+                  <li className="muted" style={{ padding: "0.75rem" }}>
+                    Nothing to show.
+                  </li>
+                ) : (
+                  filtered.map((group) => (
+                    <li key={group.id} className="group-list-row">
+                      <button
+                        type="button"
+                        className={`group-list-item${group.id === selectedId ? " is-selected" : ""}`}
+                        aria-pressed={group.id === selectedId}
+                        disabled={busy}
+                        title={group.displayName}
+                        onClick={() => selectGroup(group.id)}
+                      >
+                        <span className="group-list-name">{group.displayName}</span>
+                        <span className={membershipPillClass(group.membership)}>
+                          {membershipLabel(group.membership)}
+                        </span>
+                      </button>
+                      {deleteButton(group)}
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
+          }
+          inspector={selected ? (
+            <div className="stack" key={selected.id}>
+              <div className="device-inspector-head">
                 <div>
                   <p className="axis-kicker">Group</p>
                   <h2 style={{ margin: "0.2rem 0 0", fontSize: "1rem", fontWeight: 600 }}>
@@ -394,6 +448,9 @@ export function GroupBuilderView() {
                   </h2>
                 </div>
                 <div className="assignment-actions">
+                  <button type="button" className="axis-btn" disabled={allLoading || membersLoading || busy}
+                    onClick={() => setRefreshId(id => id + 1)}>Refresh</button>
+                  <CloseButton disabled={busy} onClick={() => selectGroup(null)} />
                   {editing ? null : (
                     <button
                       type="button"
@@ -405,224 +462,215 @@ export function GroupBuilderView() {
                       Edit
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="axis-btn axis-btn-danger"
-                    disabled={writeDisabled || busy}
-                    title={writeDisabled ? writeHint : undefined}
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    Delete
-                  </button>
+                  {deleteButton(selected)}
                 </div>
               </div>
 
-              {actionError ? (
-                <p className="axis-alert axis-alert-danger" style={{ margin: 0 }}>
-                  {actionError}
-                </p>
-              ) : null}
-
-              {confirmDelete ? (
-                <div className="axis-alert axis-alert-danger">
-                  <p style={{ margin: "0 0 0.5rem" }}>
-                    Delete “{selected.displayName}”? Assignments that target this group stop
-                    applying. This cannot be undone.
+              <div className="stack inspector-scroll" key={confirmDelete ? "confirm" : "detail"}>
+                {actionError ? (
+                  <p className="axis-alert axis-alert-danger" style={{ margin: 0 }}>
+                    {actionError}
                   </p>
-                  <div className="assignment-actions">
-                    <button
-                      type="button"
-                      className="axis-btn axis-btn-danger"
-                      disabled={busy}
-                      onClick={() => void removeGroup(selected)}
-                    >
-                      {busy ? "Deleting…" : "Delete group"}
-                    </button>
-                    <button
-                      type="button"
-                      className="axis-btn"
-                      disabled={busy}
-                      onClick={() => setConfirmDelete(false)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : null}
+                ) : null}
 
-              {editing ? (
-                <>
-                  <label className="device-field">
-                    Display name
-                    <input
-                      className="axis-input"
-                      value={editName}
-                      disabled={busy}
-                      onChange={(event) => setEditName(event.target.value)}
-                    />
-                  </label>
-                  {selected.membershipRule ? (
-                    <label className="device-field">
-                      Membership rule
-                      <textarea
-                        className="axis-input create-group-rule-input"
-                        value={editRule}
+                {confirmDelete ? (
+                  <div className="axis-alert axis-alert-danger">
+                    <p style={{ margin: "0 0 0.5rem" }}>
+                      Delete “{selected.displayName}”? Assignments that target this group stop
+                      applying. This cannot be undone.
+                    </p>
+                    <div className="assignment-actions">
+                      <button
+                        type="button"
+                        className="axis-btn axis-btn-danger"
                         disabled={busy}
-                        onChange={(event) => setEditRule(event.target.value)}
-                      />
-                    </label>
-                  ) : null}
-                  <div className="assignment-actions">
-                    <WriteActionButton
-                      type="button"
-                      className="axis-btn axis-btn-primary"
-                      disabled={busy || !editName.trim()}
-                      onClick={() => void saveEdit(selected)}
-                    >
-                      {busy ? "Saving…" : "Save changes"}
-                    </WriteActionButton>
-                    <button
-                      type="button"
-                      className="axis-btn"
-                      disabled={busy}
-                      onClick={() => setEditing(false)}
-                    >
-                      Cancel
-                    </button>
+                        onClick={() => void removeGroup(selected)}
+                      >
+                        {busy ? "Deleting…" : "Delete group"}
+                      </button>
+                      <button
+                        type="button"
+                        className="axis-btn"
+                        disabled={busy}
+                        onClick={() => setConfirmDelete(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
-                </>
-              ) : (
-                <dl className="stat-rows">
-                <div>
-                  <dt className="muted">Membership</dt>
-                  <dd style={{ margin: 0 }}>{membershipLabel(selected.membership)}</dd>
-                </div>
-                <div>
-                  <dt className="muted">Object id</dt>
-                  <dd className="mono-code" style={{ margin: 0, wordBreak: "break-all" }}>
-                    {selected.id}
-                  </dd>
-                </div>
-              </dl>
-              )}
-              {selected.membershipRule ? (
-                <div>
-                  <p className="axis-kicker">Membership rule</p>
-                  <pre className="group-rule">{selected.membershipRule}</pre>
-                  <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "var(--axis-text-2xs)" }}>
-                    Dynamic membership is evaluated by Entra, not by Axis. A device or user joins
-                    when it matches this rule.
-                  </p>
-                </div>
-              ) : null}
+                ) : null}
 
-              <div>
-                <div className="assignment-list-head">
-                  <p className="axis-kicker">
-                    Members{membersLoading ? "" : ` (${members.length})`}
-                  </p>
-                  {members.length > 0 ? (
-                    <input
-                      className="axis-input"
-                      style={{ maxWidth: "14rem" }}
-                      value={memberQuery}
-                      placeholder="Filter members…"
-                      onChange={(event) => setMemberQuery(event.target.value)}
-                    />
-                  ) : null}
-                </div>
-
-                {selected.membershipRule ? (
-                  <p className="muted" style={{ margin: "0.4rem 0 0", fontSize: "var(--axis-text-2xs)" }}>
-                    This group is dynamic — Entra manages its members. Add or remove users and
-                    devices by editing the rule above.
-                  </p>
-                ) : (
-                  <div style={{ marginTop: "0.5rem" }}>
+                {editing ? (
+                  <>
                     <label className="device-field">
-                      Add a member
+                      Display name
                       <input
                         className="axis-input"
-                        value={addQuery}
-                        placeholder={canAddDevices ? "Search users, groups or devices…" : "Search users or groups…"}
-                        disabled={writeDisabled || busy}
-                        onChange={(event) => setAddQuery(event.target.value)}
+                        value={editName}
+                        disabled={busy}
+                        onChange={(event) => setEditName(event.target.value)}
                       />
                     </label>
-                    {addSearching ? <p className="muted">Searching…</p> : null}
-                    {deviceSearchError ? <p role="alert">Device search failed. {deviceSearchError}</p> : null}
-                    {addHits.length > 0 ? (
-                      <ul className="assignment-hits">
-                        {addHits.map((hit) => (
-                          <li key={hit.id} className="assignment-hit">
-                            <button
-                              type="button"
-                              className="assignment-hit-name assignment-hit-pick"
-                              disabled={writeDisabled || busy}
-                              onClick={() => void addMember(selected, hit.id)}
-                            >
-                              <span>{hit.label}</span>
-                              <span className="muted">{hit.meta}</span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
+                    {selected.membershipRule ? (
+                      <label className="device-field">
+                        Membership rule
+                        <textarea
+                          className="axis-input create-group-rule-input"
+                          value={editRule}
+                          disabled={busy}
+                          onChange={(event) => setEditRule(event.target.value)}
+                        />
+                      </label>
+                    ) : null}
+                    <div className="assignment-actions">
+                      <WriteActionButton
+                        type="button"
+                        className="axis-btn axis-btn-primary"
+                        disabled={busy || !editName.trim()}
+                        onClick={() => void saveEdit(selected)}
+                      >
+                        {busy ? "Saving…" : "Save changes"}
+                      </WriteActionButton>
+                      <button
+                        type="button"
+                        className="axis-btn"
+                        disabled={busy}
+                        onClick={() => setEditing(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <dl className="stat-rows">
+                  <div>
+                    <dt className="muted">Membership</dt>
+                    <dd style={{ margin: 0 }}>{membershipLabel(selected.membership)}</dd>
+                  </div>
+                  <div>
+                    <dt className="muted">Object id</dt>
+                    <dd className="mono-code" style={{ margin: 0, wordBreak: "break-all" }}>
+                      {selected.id}
+                    </dd>
+                  </div>
+                </dl>
+                )}
+                <GroupJson key={refreshId} id={selected.id} />
+                {selected.membershipRule ? (
+                  <div>
+                    <p className="axis-kicker">Membership rule</p>
+                    <pre className="group-rule">{selected.membershipRule}</pre>
+                    <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "var(--axis-text-2xs)" }}>
+                      Dynamic membership is evaluated by Entra, not by Axis. A device or user joins
+                      when it matches this rule.
+                    </p>
+                  </div>
+                ) : null}
+
+                <div>
+                  <div className="assignment-list-head">
+                    <p className="axis-kicker">
+                      Members{membersLoading ? "" : ` (${members.length})`}
+                    </p>
+                    {members.length > 0 ? (
+                      <input
+                        className="axis-input"
+                        style={{ maxWidth: "14rem" }}
+                        value={memberQuery}
+                        placeholder="Filter members…"
+                        onChange={(event) => setMemberQuery(event.target.value)}
+                      />
                     ) : null}
                   </div>
-                )}
 
-                {membersLoading ? (
-                  <p className="muted" style={{ margin: "0.4rem 0 0" }}>
-                    Loading members…
-                  </p>
-                ) : membersError ? (
-                  <p className="muted" style={{ margin: "0.4rem 0 0", color: "var(--axis-danger)" }}>
-                    {membersError}
-                  </p>
-                ) : members.length === 0 ? (
-                  <p className="muted" style={{ margin: "0.4rem 0 0", fontSize: "var(--axis-text-xs)" }}>
-                    {selected.membershipRule
-                      ? "No members match the rule right now."
-                      : "This group has no members."}
-                  </p>
-                ) : (
-                  <ul className="group-members">
-                    {filteredMembers.map((member) => (
-                      <li key={member.id}>
-                        <span className="group-member-name">{member.displayName}</span>
-                        <span className="muted group-member-meta">
-                          {[
-                            member.kind,
-                            member.userPrincipalName,
-                            member.operatingSystem,
-                            member.accountEnabled === false ? "disabled" : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
-                        {selected.membershipRule ? null : (
-                          <button
-                            type="button"
-                            className="axis-btn axis-btn-ghost"
-                            disabled={writeDisabled || busy}
-                            title={writeDisabled ? writeHint : undefined}
-                            onClick={() => void removeMember(selected, member.id)}
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                  {selected.membershipRule ? (
+                    <p className="muted" style={{ margin: "0.4rem 0 0", fontSize: "var(--axis-text-2xs)" }}>
+                      This group is dynamic — Entra manages its members. Add or remove users and
+                      devices by editing the rule above.
+                    </p>
+                  ) : (
+                    <div style={{ marginTop: "0.5rem" }}>
+                      <label className="device-field">
+                        Add a member
+                        <input
+                          className="axis-input"
+                          value={addQuery}
+                          placeholder={canAddDevices ? "Search users, groups or devices…" : "Search users or groups…"}
+                          disabled={writeDisabled || busy}
+                          onChange={(event) => setAddQuery(event.target.value)}
+                        />
+                      </label>
+                      {addSearching ? <p className="muted">Searching…</p> : null}
+                      {deviceSearchError ? <p role="alert">Device search failed. {deviceSearchError}</p> : null}
+                      {addHits.length > 0 ? (
+                        <ul className="assignment-hits">
+                          {addHits.map((hit) => (
+                            <li key={hit.id} className="assignment-hit">
+                              <button
+                                type="button"
+                                className="assignment-hit-name assignment-hit-pick"
+                                disabled={writeDisabled || busy}
+                                onClick={() => void addMember(selected, hit.id)}
+                              >
+                                <span>{hit.label}</span>
+                                <span className="muted">{hit.meta}</span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {membersLoading ? (
+                    <p className="muted" style={{ margin: "0.4rem 0 0" }}>
+                      Loading members…
+                    </p>
+                  ) : membersError ? (
+                    <p className="muted" style={{ margin: "0.4rem 0 0", color: "var(--axis-danger)" }}>
+                      {membersError}
+                    </p>
+                  ) : members.length === 0 ? (
+                    <p className="muted" style={{ margin: "0.4rem 0 0", fontSize: "var(--axis-text-xs)" }}>
+                      {selected.membershipRule
+                        ? "No members match the rule right now."
+                        : "This group has no members."}
+                    </p>
+                  ) : (
+                    <ul className="group-members">
+                      {filteredMembers.map((member) => (
+                        <li key={member.id}>
+                          <span className="group-member-name">{member.displayName}</span>
+                          <span className="muted group-member-meta">
+                            {[
+                              member.kind,
+                              member.userPrincipalName,
+                              member.operatingSystem,
+                              member.accountEnabled === false ? "disabled" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                          {selected.membershipRule ? null : (
+                            <button
+                              type="button"
+                              className="axis-btn axis-btn-ghost"
+                              disabled={writeDisabled || busy}
+                              title={writeDisabled ? writeHint : undefined}
+                              onClick={() => void removeMember(selected, member.id)}
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
             </div>
-          ) : (
-            <p className="muted" style={{ margin: 0 }}>
-              Select a group to inspect its membership type and rule.
-            </p>
-          )}
-        </div>
+          ) : null}
+        />
       </div>
 
       <div className="axis-panel axis-panel-padded">
@@ -633,7 +681,7 @@ export function GroupBuilderView() {
             successHint="and added to the list above."
             onCreated={(group) => {
               setCreated((current) => [group, ...current.filter((row) => row.id !== group.id)]);
-              setSelectedId(group.id);
+              selectGroup(group.id);
             }}
           />
         </div>
